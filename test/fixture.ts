@@ -429,6 +429,32 @@ export function judged(
   return okResult({ auto, reason, criteria });
 }
 
+/**
+ * A reason of more than 600 characters in ten sentences on one line. The first
+ * sentence ends with `<marker>-START`, the last with `<marker>-END`, so a
+ * reason cut anywhere loses a marker. It holds only letters, digits, spaces,
+ * `.`, `,` and `-`: safe as arguments of a shell command.
+ */
+export function longReason(marker: string): string {
+  return [
+    `This cannot be done within the rules of the run ${marker}-START.`,
+    'The request names three different greetings and does not say which of them the change is about.',
+    'The first candidate lives in the source module, the second in the README, the third in a test.',
+    'Changing all three would touch more files than the size limit of the project allows.',
+    'Changing only one of them would leave the other two contradicting the new text.',
+    'The thread gives no hint which reading the requester had in mind.',
+    'A guess would produce a pull request that somebody has to reject and explain.',
+    'The cheaper path is a short answer in the thread that names the greeting meant.',
+    'With that answer the change is one line and one test.',
+    `Until then somebody who knows the product has to decide ${marker}-END.`,
+  ].join(' ');
+}
+
+/** The task's log entries without their timestamps, in order. */
+export function logTexts(task: Pick<Task, 'log'>): string[] {
+  return task.log.map((entry) => entry.replace(/^\S+ /, ''));
+}
+
 /** A marker only the implementer's summary carries. */
 export const SUMMARY_MARKER = 'IMPLEMENTER-SUMMARY-MARKER-7f3a';
 

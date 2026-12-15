@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Channel } from '../../src/channel/channel.js';
 import type { ProjectConfig } from '../../src/config.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
-import { createTaskPipeline, taskSteps } from '../../src/pipeline/task.js';
+import { createTaskPipeline, exitLogLine, taskSteps } from '../../src/pipeline/task.js';
 import type { TaskRunResult } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
@@ -15,6 +15,7 @@ import { openRunDir } from '../../src/runs/rundir.js';
 import type { TimelineEntry } from '../../src/runs/rundir.js';
 import type { GatesArtifact } from '../../src/steps/gates.js';
 import type { ImplementArtifact } from '../../src/steps/implement.js';
+import type { JudgeArtifact } from '../../src/steps/judge.js';
 import { createPrepareStep } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
@@ -32,6 +33,8 @@ import {
   hasPlaceholder,
   implementing,
   judged,
+  logTexts,
+  longReason,
   makeFixture,
   normPath,
   okResult,
@@ -238,6 +241,10 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     assert.ok(index(/run 1.*dry run/i) > index(/judge: auto yes/), log.join('\n'));
   });
 
+  it('logs each of them once: three entries, the last one the exit routine\'s (spec §4.3)', () => {
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'run 1: dry run completed, no pull request']);
+  });
+
   it('writes the criteria from the judge into the task file', () => {
     assert.ok(flow.file.includes('## Acceptance\n1. [test] greet() returns the new greeting.\n2. [human] The greeting reads naturally.\n'), flow.file);
   });
@@ -355,10 +362,7 @@ describe('ending: pull request opened (spec §4.3)', () => {
     const note = at(postTexts(fx), 0);
     assert.ok(note.includes(task.id), note);
     assert.ok(note.includes(url), note);
-    assert.ok(
-      stored.log.some((line) => line.includes('pull request') && line.includes(url)),
-      stored.log.join('\n'),
-    );
+    assert.deepEqual(logTexts(stored), [`run 1: pull request opened — ${url}`]);
   });
 });
 
@@ -395,12 +399,14 @@ describe('ending: filed, not autonomous (spec §4.3, §5)', () => {
     assert.ok(note.includes(REASON), note);
   });
 
-  it('the reason is a log line of the task', () => {
-    assert.ok(
-      flow.task.log.some((line) => line.includes('auto no') && line.includes(REASON)),
-      flow.task.log.join('\n'),
-    );
-    assert.match(flow.file, /## Log\n(- [^\n]*\n)*- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z [^\n]*REASON-MARKER-c4d7/);
+  it('the reason is a log line of the task: the one judge wrote', () => {
+    assert.ok(logTexts(flow.task).includes(`judge: auto no — ${REASON}`), flow.task.log.join('\n'));
+    assert.match(flow.file, /## Log\n(- [^\n]*\n)*- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z judge: auto no — [^\n]*REASON-MARKER-c4d7/);
+  });
+
+  it('the exit routine logs "run 1: stopped at judge" without repeating the reason (spec §4.3: each fact is logged once)', () => {
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', `judge: auto no — ${REASON}`, 'run 1: stopped at judge']);
+    assert.equal(flow.task.log.filter((line) => line.includes(REASON)).length, 1, flow.task.log.join('\n'));
   });
 
   it('nothing is implemented: no further agent call, no worktree, no branch, no report', () => {
@@ -453,9 +459,16 @@ describe('ending: aborted — an agent gives up or fails (spec §2.4, §4.3, §9
         assert.equal(flow.run.status, 'blocked');
         assert.equal(flow.task.status, 'blocked');
         assert.match(flow.file, /^status: blocked$/m);
-        assert.ok(
-          flow.task.log.some((line) => line.includes('aborted') && line.includes(step) && line.includes(flow.run.ending.reason)),
-          `the reason for blocked is a log line:\n${flow.task.log.join('\n')}`,
+        const logged = logTexts(flow.task);
+        assert.equal(
+          at(logged, logged.length - 1),
+          `run 1: aborted at ${step} — ${flow.run.ending.reason}`,
+          `the reason for blocked is the exit routine's log line:\n${flow.task.log.join('\n')}`,
+        );
+        assert.equal(
+          flow.task.log.filter((line) => line.includes(flow.run.ending.reason)).length,
+          1,
+          `the reason is logged once:\n${flow.task.log.join('\n')}`,
         );
 
         // The thread.
@@ -875,10 +888,9 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
 
     assert.equal(flow.run.status, 'blocked');
     assert.equal(flow.task.status, 'blocked');
-    assert.ok(
-      flow.task.log.some((line) => line.includes('aborted') && line.includes('boom') && line.includes('harness error in boom')),
-      flow.task.log.join('\n'),
-    );
+    const logged = logTexts(flow.task);
+    assert.equal(at(logged, logged.length - 1), 'run 1: aborted at boom — harness error in boom', flow.task.log.join('\n'));
+    assert.equal(flow.task.log.filter((line) => line.includes('harness error in boom')).length, 1, flow.task.log.join('\n'));
     const note = lastPost(flow.fx);
     assert.ok(note.includes('FAC-1') && note.includes('boom') && note.includes('harness error in boom'), note);
     assert.deepEqual(await (await openRunDir(flow.run.runDir ?? '')).read('ending'), flow.run.ending);
@@ -965,6 +977,19 @@ describe('ending: suspended (spec §4.1, §10)', () => {
     assert.ok(note.includes(task.id), note);
     assert.ok(note.includes('approval of the plan WAITING-MARKER'), note);
   });
+
+  it('logs "run 1: suspended at <step> — <what it waits for>", once', async () => {
+    const fx = await fixture('task-suspend-log');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    const signOff: Step = {
+      name: 'sign-off',
+      async run() {
+        return { kind: 'suspend', waitingFor: 'approval of the plan WAITING-MARKER' };
+      },
+    };
+    await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [signOff]).run(task.id, THREAD);
+    assert.deepEqual(logTexts(await fx.tasks.read(task.id)), ['run 1: suspended at sign-off — approval of the plan WAITING-MARKER']);
+  });
 });
 
 describe('run directories of one task (spec §6)', () => {
@@ -982,8 +1007,192 @@ describe('run directories of one task (spec §6)', () => {
     assert.deepEqual(await (await openRunDir(second.runDir ?? '')).read('ending'), second.ending);
     assert.equal(second.ending.reason, 'Still too vague.');
     assert.equal(normPath(at(agents.callsTo('judge'), 1).transcriptPath), normPath(join(fx.home, 'runs', task.id, '2', 'agent-judge.jsonl')));
-    const log = (await fx.tasks.read(task.id)).log;
-    assert.ok(log.some((line) => line.includes('run 1')), log.join('\n'));
-    assert.ok(log.some((line) => line.includes('run 2')), log.join('\n'));
+    // Each run logs its own verdict (judge) and its own ending (exit routine), each once.
+    assert.deepEqual(logTexts(await fx.tasks.read(task.id)), [
+      'judge: auto no — Too vague.',
+      'run 1: stopped at judge',
+      'judge: auto no — Still too vague.',
+      'run 2: stopped at judge',
+    ]);
+  });
+
+  it('a second run that ends for the same reason logs that reason again, once per run (spec §4.3)', async () => {
+    const fx = await fixture('task-second-run-same-reason');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    const boom: Step = {
+      name: 'boom',
+      async run() {
+        return { kind: 'abort', reason: 'the same reason SAME-REASON-MARKER' };
+      },
+    };
+    const pipeline = createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [boom]);
+    await pipeline.run(task.id, THREAD);
+    await pipeline.run(task.id, THREAD);
+    assert.deepEqual(logTexts(await fx.tasks.read(task.id)), [
+      'run 1: aborted at boom — the same reason SAME-REASON-MARKER',
+      'run 2: aborted at boom — the same reason SAME-REASON-MARKER',
+    ]);
+  });
+});
+
+describe('reasons are never shortened (spec §4.3)', () => {
+  /** Asserts the reason reached the thread whole and is in exactly one log entry of the task; returns that entry without its timestamp. */
+  function wholeAndLoggedOnce(flow: Flow, reason: string, marker: string): string {
+    assert.ok(reason.length > 600, `the reason has ${reason.length} characters`);
+    const note = lastPost(flow.fx);
+    assert.ok(note.includes('FAC-1'), note);
+    assert.ok(note.includes(reason), `the thread message carries the whole reason:\n${note}`);
+    assert.ok(note.includes(`${marker}-START`) && note.includes(`${marker}-END`), note);
+    assert.ok(!note.includes('…'), note);
+    assert.ok(!note.includes('\n'), 'the task note is one line');
+
+    const lines = flow.task.log.filter((line) => line.includes(reason));
+    assert.equal(lines.length, 1, `the whole reason is in exactly one log entry:\n${flow.task.log.join('\n')}`);
+    assert.equal(flow.task.log.filter((line) => line.includes(`${marker}-START`)).length, 1, flow.task.log.join('\n'));
+    assert.equal(flow.task.log.filter((line) => line.includes(`${marker}-END`)).length, 1, flow.task.log.join('\n'));
+    assert.ok(!flow.task.log.join('\n').includes('…'), flow.task.log.join('\n'));
+    assert.ok(flow.file.includes(reason), 'the task file holds the whole reason');
+    return at(lines, 0).replace(/^\S+ /, '');
+  }
+
+  it('judge, auto no: a long reason arrives whole in the thread message and the log, logged by judge only', async () => {
+    const reason = longReason('JUDGE-NO');
+    const flow = await drive('task-long-judge', (agents) => {
+      agents.queue('judge', judged(false, [{ method: 'inspect', text: 'The greeting names the world.' }], reason));
+    });
+    assert.equal(flow.run.ending.kind, 'stopped');
+    assert.equal(flow.run.ending.step, 'judge');
+    assert.equal(flow.run.ending.reason, reason);
+    assert.equal(flow.task.status, 'triaged');
+    assert.equal(flow.task.auto, false);
+
+    assert.equal(wholeAndLoggedOnce(flow, reason, 'JUDGE-NO'), `judge: auto no — ${reason}`);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', `judge: auto no — ${reason}`, 'run 1: stopped at judge']);
+
+    const artifact = await (await openRunDir(flow.run.runDir ?? '')).read<JudgeArtifact>('judge');
+    assert.equal(artifact.reason, reason);
+    assert.equal(artifact.agent.reason, reason);
+  });
+
+  it('judge, auto no: a reason of several paragraphs keeps every sentence, in one log entry', async () => {
+    const sentences = longReason('JUDGE-PARAGRAPHS').split('. ').map((sentence, index, all) => (index < all.length - 1 ? `${sentence}.` : sentence));
+    assert.equal(sentences.length, 10);
+    const flow = await drive('task-long-judge-paragraphs', (agents) => {
+      agents.queue('judge', judged(false, [], sentences.join('\n\n')));
+    });
+    const note = lastPost(flow.fx);
+    for (const sentence of sentences) assert.ok(note.includes(sentence), `${sentence}\n---\n${note}`);
+    const lines = flow.task.log.filter((line) => line.includes('JUDGE-PARAGRAPHS-START'));
+    assert.equal(lines.length, 1, flow.task.log.join('\n'));
+    for (const sentence of sentences) assert.ok(at(lines, 0).includes(sentence), `${sentence}\n---\n${at(lines, 0)}`);
+    // The task file still parses into the same number of log entries: the reason did not break the Log section.
+    assert.equal(flow.task.log.length, 3, flow.task.log.join('\n'));
+  });
+
+  for (const step of ['judge', 'implement'] as const) {
+    it(`an agent that gives up in ${step}: its long reason arrives whole in the thread message and the log, logged by the exit routine only`, async () => {
+      const reason = longReason('GIVE-UP');
+      const flow = await drive(`task-long-give-up-${step}`, (agents) => {
+        if (step === 'judge') agents.queue('judge', { kind: 'abort', reason });
+        else agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason });
+      });
+      assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+      assert.equal(flow.run.ending.step, step);
+      assert.ok(flow.run.ending.reason.includes(reason), flow.run.ending.reason);
+      assert.equal(flow.task.status, 'blocked');
+
+      const entry = wholeAndLoggedOnce(flow, reason, 'GIVE-UP');
+      assert.equal(entry, `run 1: aborted at ${step} — ${flow.run.ending.reason}`);
+      const logged = logTexts(flow.task);
+      assert.equal(at(logged, logged.length - 1), entry, 'it is the last entry: the exit routine wrote it');
+      assert.ok(lastPost(flow.fx).includes(step), lastPost(flow.fx));
+    });
+  }
+
+  it('a gate abort (red baseline, spec §7.2): a long reason arrives whole in the thread message and the log, logged by the exit routine only', async () => {
+    // The reason of a red baseline is `baseline failed: <command>`; the command carries the long text as arguments it ignores.
+    const text = longReason('BASELINE');
+    const command = `node noisy.js 3 1 ${text}`;
+    const project = fakeProject({ commands: { build: command, test: 'node run-tests.js' } });
+    const flow = await drive('task-long-baseline', (agents) => agents.queue('judge', judged(true)), { project });
+    assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'prepare');
+    assert.equal(flow.run.ending.reason, `baseline failed: ${command}`);
+    assert.equal(flow.task.status, 'blocked');
+
+    const entry = wholeAndLoggedOnce(flow, flow.run.ending.reason, 'BASELINE');
+    assert.equal(entry, `run 1: aborted at prepare — baseline failed: ${command}`);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', entry]);
+    assert.ok(lastPost(flow.fx).includes('prepare'), lastPost(flow.fx));
+  });
+
+  it('a step that aborts with a long reason: the same holds for any step of the array', async () => {
+    const reason = longReason('ANY-STEP');
+    const gate: Step = {
+      name: 'license-gate',
+      async run() {
+        return { kind: 'abort', reason, detail: 'detail that is not the reason DETAIL-MARKER' };
+      },
+    };
+    const flow = await drive('task-long-any-step', () => undefined, {
+      steps: (steps) => {
+        steps.splice(0, steps.length, gate);
+      },
+    });
+    assert.equal(flow.run.ending.reason, reason);
+    assert.equal(wholeAndLoggedOnce(flow, reason, 'ANY-STEP'), `run 1: aborted at license-gate — ${reason}`);
+    assert.ok(!lastPost(flow.fx).includes('DETAIL-MARKER'), 'the detail is not posted');
+    assert.ok(!flow.task.log.join('\n').includes('DETAIL-MARKER'), 'the detail is not logged');
+  });
+});
+
+describe('each fact is logged once (spec §4.3)', () => {
+  it('a judge verdict the harness overrules: judge logs the overrule reason, the exit routine only the ending', async () => {
+    // auto: yes with nothing a test or the diff can check cannot stand (spec §7.1).
+    const flow = await drive('task-overrule', (agents) => {
+      agents.queue('judge', judged(true, [{ method: 'human', text: 'The greeting reads naturally.' }], 'Looks routine. AGENT-REASON-MARKER'));
+    });
+    assert.equal(flow.run.ending.kind, 'stopped');
+    assert.equal(flow.run.ending.step, 'judge');
+    const reason = flow.run.ending.reason;
+    assert.ok(reason.length > 0 && !reason.includes('AGENT-REASON-MARKER'), reason);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', `judge: auto no — ${reason}`, 'run 1: stopped at judge']);
+    assert.ok(lastPost(flow.fx).includes(reason), lastPost(flow.fx));
+  });
+});
+
+describe('exitLogLine — the exit routine\'s log line (spec §4.3)', () => {
+  const REASON = 'the request is too vague EXIT-LINE-MARKER';
+
+  for (const kind of ['stopped', 'aborted', 'suspended'] as const) {
+    it(`${kind}: "run <n>: ${kind} at <step>" followed by the reason when no step logged it`, () => {
+      assert.equal(exitLogLine('run 3', { kind, step: 'gates', reason: REASON }, false), `run 3: ${kind} at gates — ${REASON}`);
+    });
+
+    it(`${kind}: no reason when a step already logged it`, () => {
+      assert.equal(exitLogLine('run 3', { kind, step: 'gates', reason: REASON }, true), `run 3: ${kind} at gates`);
+    });
+  }
+
+  it('the reason is never shortened', () => {
+    const reason = longReason('EXIT-LINE');
+    assert.equal(exitLogLine('run 1', { kind: 'aborted', step: 'implement', reason }, false), `run 1: aborted at implement — ${reason}`);
+  });
+
+  it('the detail of an abort is not part of the line', () => {
+    const line = exitLogLine('run 1', { kind: 'aborted', step: 'gates', reason: REASON, detail: 'sixty lines of output DETAIL-MARKER' }, false);
+    assert.equal(line, `run 1: aborted at gates — ${REASON}`);
+  });
+
+  it('completed with a pull request: the link', () => {
+    const url = 'https://github.com/owner/fake/pull/34';
+    assert.equal(exitLogLine('run 2', { kind: 'completed', step: 'report', reason: 'completed' }, false, { url }), `run 2: pull request opened — ${url}`);
+  });
+
+  it('completed in dry-run: no pull request', () => {
+    assert.equal(
+      exitLogLine('run 2', { kind: 'completed', step: 'report', reason: 'completed' }, false, { url: null, dryRun: true }),
+      'run 2: dry run completed, no pull request',
+    );
   });
 });

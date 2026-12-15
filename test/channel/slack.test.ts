@@ -1,0 +1,323 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { ThreadRef } from '../../src/channel/channel.js';
+import { createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE } from '../../src/channel/slack.js';
+import type { SlackWebApi } from '../../src/channel/slack.js';
+
+// The Web API client is always the fake below: no test opens a connection or
+// calls Slack. Importing the module builds no client.
+
+const THREAD: ThreadRef = { channel: 'C0123ABCD', threadTs: '1734251000.001200' };
+
+/** The identity `auth.test` reports for the bot the fake client is authenticated as. */
+const OWN_USER = 'U0FACTORY';
+const OWN_BOT = 'B0FACTORY';
+
+interface FakeMessage {
+  ts?: string;
+  user?: string;
+  bot_id?: string;
+  text?: string;
+}
+
+interface RepliesCall {
+  channel: string;
+  ts: string;
+  limit?: number;
+  cursor?: string;
+}
+
+interface PostCall {
+  channel: string;
+  thread_ts?: string;
+  text?: string;
+}
+
+interface FakeSlack {
+  client: SlackWebApi;
+  /** Every `conversations.replies` call, in order. */
+  replies: RepliesCall[];
+  /** Every `chat.postMessage` call, in order. */
+  posted: PostCall[];
+  /** How many times `auth.test` was called. */
+  authCalls(): number;
+}
+
+interface FakeSlackOptions {
+  /** The thread as Slack pages it: one array per `conversations.replies` page. */
+  pages?: FakeMessage[][];
+  /** What `auth.test` answers; default the bot's user id and bot id. */
+  identity?: { user_id?: string; bot_id?: string };
+  /** `auth.test` rejects this many times before it answers. Default 0. */
+  authFailures?: number;
+}
+
+/** The cursor the fake hands out for page `index`. */
+function cursorOf(index: number): string {
+  return `cursor-${index}`;
+}
+
+/**
+ * A fake Web API client with the four members the channel uses. `auth.test`
+ * answers the bot's identity; `conversations.replies` serves `pages` one per
+ * call, following the cursor it handed out.
+ */
+function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
+  const pages = options.pages ?? [[]];
+  const identity = options.identity ?? { user_id: OWN_USER, bot_id: OWN_BOT };
+  let failuresLeft = options.authFailures ?? 0;
+  let authCalls = 0;
+  const replies: RepliesCall[] = [];
+  const posted: PostCall[] = [];
+
+  const client = {
+    auth: {
+      async test() {
+        authCalls += 1;
+        if (failuresLeft > 0) {
+          failuresLeft -= 1;
+          throw new Error('auth.test failed AUTH-FAILURE-MARKER');
+        }
+        return { ok: true, ...identity };
+      },
+    },
+    conversations: {
+      async replies(args: RepliesCall) {
+        replies.push({ ...args });
+        const index = args.cursor === undefined ? 0 : Number(args.cursor.slice('cursor-'.length));
+        const next = index + 1 < pages.length ? cursorOf(index + 1) : '';
+        return { ok: true, messages: pages[index] ?? [], has_more: next !== '', response_metadata: { next_cursor: next } };
+      },
+    },
+    chat: {
+      async postMessage(args: PostCall) {
+        posted.push({ ...args });
+        return { ok: true };
+      },
+    },
+    reactions: {
+      async add() {
+        return { ok: true };
+      },
+    },
+  };
+
+  return { client: client as unknown as SlackWebApi, replies, posted, authCalls: () => authCalls };
+}
+
+const HUMAN_1: FakeMessage = { ts: '1734251000.001200', user: 'U1', text: 'The greeting should address the whole world.' };
+const HUMAN_2: FakeMessage = { ts: '1734251090.007700', user: 'U2', text: 'Also the README should mention the greeting.' };
+/** A bot message Slack reports with the bot's user id. */
+const OWN_AS_USER: FakeMessage = { ts: '1734251033.004500', user: OWN_USER, text: 'Filed 1 task:\n- FAC-1 (tweak): Greet the whole world' };
+/** A bot message Slack reports with the bot id only. */
+const OWN_AS_BOT: FakeMessage = { ts: '1734251050.005500', bot_id: OWN_BOT, text: 'FAC-1: aborted at implement — implement gave up' };
+/** A bot message carrying both ids. */
+const OWN_AS_BOTH: FakeMessage = { ts: '1734251060.006600', user: OWN_USER, bot_id: OWN_BOT, text: 'FAC-1: pull request opened' };
+const OTHER_BOT: FakeMessage = { ts: '1734251070.006900', bot_id: 'B0OTHERBOT', text: 'CI failed on main.' };
+
+describe('Slack channel — readThread leaves out the bot\'s own messages (spec §3)', () => {
+  it('returns the messages of other authors and drops those of the bot the client is authenticated as', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT, OWN_AS_BOTH, OTHER_BOT, HUMAN_2]] });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD);
+    assert.deepEqual(messages, [
+      { ts: '1734251000.001200', user: 'U1', text: 'The greeting should address the whole world.' },
+      { ts: '1734251070.006900', user: 'B0OTHERBOT', text: 'CI failed on main.' },
+      { ts: '1734251090.007700', user: 'U2', text: 'Also the README should mention the greeting.' },
+    ]);
+  });
+
+  it('a message with the bot\'s user id is dropped; one with its bot id is dropped; another bot\'s message is kept', async () => {
+    const read = async (message: FakeMessage): Promise<number> =>
+      (await createSlackChannel(fakeSlack({ pages: [[message]] }).client).readThread(THREAD)).length;
+    assert.equal(await read(OWN_AS_USER), 0, 'own user id');
+    assert.equal(await read(OWN_AS_BOT), 0, 'own bot id');
+    assert.equal(await read(OWN_AS_BOTH), 0, 'both ids');
+    assert.equal(await read(OTHER_BOT), 1, 'another bot');
+    assert.equal(await read(HUMAN_1), 1, 'a person');
+  });
+
+  it('a thread holding only the bot\'s messages reads as empty', async () => {
+    const slack = fakeSlack({ pages: [[OWN_AS_USER, OWN_AS_BOT]] });
+    assert.deepEqual(await createSlackChannel(slack.client).readThread(THREAD), []);
+  });
+
+  it('the bot is recognised by its user id alone when auth.test gives no bot id, and by its bot id alone when it gives no user id', async () => {
+    const byUser = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OTHER_BOT]], identity: { user_id: OWN_USER } });
+    assert.deepEqual(
+      (await createSlackChannel(byUser.client).readThread(THREAD)).map((message) => message.user),
+      ['U1', 'B0OTHERBOT'],
+    );
+    const byBot = fakeSlack({ pages: [[HUMAN_1, OWN_AS_BOT, OTHER_BOT]], identity: { bot_id: OWN_BOT } });
+    assert.deepEqual(
+      (await createSlackChannel(byBot.client).readThread(THREAD)).map((message) => message.user),
+      ['U1', 'B0OTHERBOT'],
+    );
+  });
+
+  it('asks auth.test who the bot is, once for any number of reads', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]] });
+    const channel = createSlackChannel(slack.client);
+    assert.equal(slack.authCalls(), 0, 'building the channel calls nothing');
+    assert.equal((await channel.readThread(THREAD)).length, 1);
+    assert.equal((await channel.readThread(THREAD)).length, 1);
+    assert.equal(slack.authCalls(), 1);
+    assert.equal(slack.replies.length, 2);
+  });
+
+  it('a failing auth.test fails the read rather than returning the bot\'s messages; the next read asks again', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]], authFailures: 1 });
+    const channel = createSlackChannel(slack.client);
+    await assert.rejects(channel.readThread(THREAD), /AUTH-FAILURE-MARKER/);
+    assert.deepEqual(
+      (await channel.readThread(THREAD)).map((message) => message.user),
+      ['U1'],
+    );
+    assert.equal(slack.authCalls(), 2);
+  });
+
+  it('an auth.test answer with neither a user id nor a bot id fails the read', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]], identity: {} });
+    await assert.rejects(createSlackChannel(slack.client).readThread(THREAD));
+  });
+});
+
+describe('Slack channel — readThread reads the whole thread, page by page (spec §3)', () => {
+  const PAGES: FakeMessage[][] = [
+    [HUMAN_1, OWN_AS_USER],
+    [OWN_AS_BOT, OTHER_BOT],
+    [HUMAN_2],
+  ];
+
+  it('follows the cursor until Slack gives none and returns the messages of every page, oldest first', async () => {
+    const slack = fakeSlack({ pages: PAGES });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD);
+    assert.deepEqual(
+      messages.map((message) => message.ts),
+      ['1734251000.001200', '1734251070.006900', '1734251090.007700'],
+    );
+    assert.equal(slack.replies.length, 3);
+  });
+
+  it('every page request names the thread; the first has no cursor, each later one the cursor of the page before', async () => {
+    const slack = fakeSlack({ pages: PAGES });
+    await createSlackChannel(slack.client).readThread(THREAD);
+    for (const call of slack.replies) {
+      assert.equal(call.channel, THREAD.channel);
+      assert.equal(call.ts, THREAD.threadTs);
+      assert.equal(call.limit, REPLIES_PAGE_SIZE);
+    }
+    assert.deepEqual(
+      slack.replies.map((call) => call.cursor),
+      [undefined, cursorOf(1), cursorOf(2)],
+    );
+  });
+
+  it('the bot\'s own messages are dropped on every page', async () => {
+    const slack = fakeSlack({ pages: [[OWN_AS_USER], [HUMAN_1, OWN_AS_BOT], [OWN_AS_BOTH, HUMAN_2]] });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD);
+    assert.deepEqual(
+      messages.map((message) => message.user),
+      ['U1', 'U2'],
+    );
+    assert.equal(slack.authCalls(), 1);
+  });
+
+  it('a single page without a cursor is one request', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, HUMAN_2]] });
+    assert.equal((await createSlackChannel(slack.client).readThread(THREAD)).length, 2);
+    assert.equal(slack.replies.length, 1);
+  });
+});
+
+describe('neutraliseSlackText — outgoing text (spec §2.6, §3)', () => {
+  const PR_PREFIX = 'https://github.com/owner/fake/pull/';
+  const PR_URL = 'https://github.com/owner/fake/pull/34';
+
+  it('escapes &, < and >', () => {
+    assert.equal(neutraliseSlackText('a & b < c > d'), 'a &amp; b &lt; c &gt; d');
+    assert.equal(neutraliseSlackText('R&D && <b>bold</b>'), 'R&amp;D &amp;&amp; &lt;b&gt;bold&lt;/b&gt;');
+  });
+
+  it('leaves text without those characters as it is', () => {
+    const text = 'FAC-1: aborted at implement — implement gave up: cannot find the greeting.';
+    assert.equal(neutraliseSlackText(text), text);
+  });
+
+  it('text taken from a thread cannot form a mention, a channel broadcast or a labelled link', () => {
+    assert.equal(neutraliseSlackText('<!channel> wake up'), '&lt;!channel&gt; wake up');
+    assert.equal(neutraliseSlackText('ping <@U0123ABCD>'), 'ping &lt;@U0123ABCD&gt;');
+    assert.equal(neutraliseSlackText('<https://evil.example/x|click here>'), '&lt;https://evil.example/x|click here&gt;');
+  });
+
+  it('an already escaped entity is escaped again, so it shows as typed', () => {
+    assert.equal(neutraliseSlackText('&lt;!here&gt;'), '&amp;lt;!here&amp;gt;');
+  });
+
+  it('keeps a pull request link of a configured prefix clickable', () => {
+    assert.equal(neutraliseSlackText(`FAC-1: pull request opened — ${PR_URL}`, [PR_PREFIX]), `FAC-1: pull request opened — <${PR_URL}>`);
+  });
+
+  it('escapes the rest of a text that holds such a link', () => {
+    assert.equal(neutraliseSlackText(`<b>done</b> & open: ${PR_URL} <!channel>`, [PR_PREFIX]), `&lt;b&gt;done&lt;/b&gt; &amp; open: <${PR_URL}> &lt;!channel&gt;`);
+  });
+
+  it('sentence punctuation after the link stays outside it', () => {
+    assert.equal(neutraliseSlackText(`See ${PR_URL}.`, [PR_PREFIX]), `See <${PR_URL}>.`);
+    assert.equal(neutraliseSlackText(`(see ${PR_URL}), then merge`, [PR_PREFIX]), `(see <${PR_URL}>), then merge`);
+  });
+
+  it('a URL outside the configured prefixes is not made a link', () => {
+    const out = neutraliseSlackText('see https://evil.example/pull/34?a=1&b=2 and <https://evil.example|label>', [PR_PREFIX]);
+    assert.equal(out, 'see https://evil.example/pull/34?a=1&amp;b=2 and &lt;https://evil.example|label&gt;');
+    assert.ok(!out.includes('<'), out);
+  });
+
+  it('without configured prefixes no URL is made a link', () => {
+    assert.equal(neutraliseSlackText(`opened ${PR_URL}`), `opened ${PR_URL}`);
+    assert.equal(neutraliseSlackText(`opened ${PR_URL}`, []), `opened ${PR_URL}`);
+  });
+
+  it('every link of a configured prefix in the text stays clickable', () => {
+    const other = 'https://github.com/owner/other/pull/7';
+    assert.equal(
+      neutraliseSlackText(`${PR_URL} and ${other}`, [PR_PREFIX, 'https://github.com/owner/other/pull/']),
+      `<${PR_URL}> and <${other}>`,
+    );
+  });
+});
+
+describe('Slack channel — post (spec §3)', () => {
+  it('replies in the thread with the neutralised text', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, 'FAC-1: aborted at gates — <!channel> R&D');
+    assert.equal(slack.posted.length, 1);
+    const call = slack.posted[0];
+    assert.ok(call !== undefined);
+    assert.equal(call.channel, THREAD.channel);
+    assert.equal(call.thread_ts, THREAD.threadTs);
+    assert.equal(call.text, 'FAC-1: aborted at gates — &lt;!channel&gt; R&amp;D');
+  });
+
+  it('a pull request link of a configured prefix is posted clickable', async () => {
+    const slack = fakeSlack();
+    const channel = createSlackChannel(slack.client, { linkPrefixes: ['https://github.com/owner/fake/pull/'] });
+    await channel.post(THREAD, 'FAC-1: pull request opened — https://github.com/owner/fake/pull/34');
+    assert.equal(slack.posted[0]?.text, 'FAC-1: pull request opened — <https://github.com/owner/fake/pull/34>');
+  });
+
+  it('a long reason is posted whole (spec §4.3)', async () => {
+    const reason = Array.from({ length: 40 }, (_, i) => `Sentence ${i + 1} of the reason.`).join(' ');
+    assert.ok(reason.length > 600);
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, `FAC-1: aborted at implement — ${reason}`);
+    assert.equal(slack.posted[0]?.text, `FAC-1: aborted at implement — ${reason}`);
+  });
+
+  it('posting does not ask auth.test and reads nothing', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, 'hello');
+    assert.equal(slack.authCalls(), 0);
+    assert.equal(slack.replies.length, 0);
+  });
+});
