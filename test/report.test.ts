@@ -1,0 +1,306 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { renderReport, rewindHistory, slackThreadLink } from '../src/report.js';
+import type { ReportInput, ReviewArtifact } from '../src/report.js';
+import type { TimelineEntry } from '../src/runs/rundir.js';
+import type { GateResult } from '../src/steps/gates.js';
+import type { Task } from '../src/types.js';
+
+const TASK: Task = {
+  id: 'FAC-12',
+  title: 'Empty state on the projects page has no call to action',
+  type: 'tweak',
+  status: 'in-progress',
+  auto: true,
+  project: 'spark',
+  source: 'slack:C0123ABCD/1734251000.001200/1734251033.004500',
+  description: 'The projects page shows nothing when there are no projects.',
+  acceptance: [
+    { n: 1, method: 'test', text: 'Visiting /projects with no projects shows a "Create project" button.' },
+    { n: 2, method: 'inspect', text: 'The button label reads Create project.' },
+    { n: 3, method: 'human', text: 'The button matches the primary button style used elsewhere.' },
+    { n: 4, method: 'human', text: 'The empty state feels inviting.' },
+  ],
+  evidence: '',
+  log: [],
+};
+
+const GATES: GateResult[] = [
+  { name: 'change-exists', passed: true },
+  { name: 'size', passed: true },
+  { name: 'protected', passed: true },
+  { name: 'tests-kept', passed: true },
+  { name: 'tests-added', passed: true },
+  { name: 'build', passed: true, command: 'go build ./...', exitCode: 0, tail: '' },
+  { name: 'lint', passed: true, command: 'go vet ./...', exitCode: 0, tail: '' },
+  { name: 'test', passed: true, command: 'go test ./...', exitCode: 0, tail: 'ok' },
+];
+
+const REVIEW: ReviewArtifact = {
+  criteria: [
+    { n: 1, verdict: 'met', evidence: 'TestProjectsEmptyStateShowsCreateButton' },
+    { n: 2, verdict: 'met', evidence: 'web/projects.tmpl:41' },
+    { n: 3, verdict: 'cannot-tell', evidence: '', manualSteps: 'Open /projects with an empty account and compare the button with the one on /settings.' },
+    { n: 4, verdict: 'cannot-tell', evidence: '', manualSteps: 'Read the empty state copy aloud.' },
+  ],
+  scopeFindings: [],
+  summary: 'The change adds the button and a test for it.',
+};
+
+const THREAD_LINK = 'https://slack.com/archives/C0123ABCD/p1734251000001200';
+
+function input(overrides: Partial<ReportInput> = {}): ReportInput {
+  return {
+    task: TASK,
+    gates: GATES,
+    prove: { ran: true, redExitCode: 1, tail: 'FAIL' },
+    review: REVIEW,
+    rewinds: [],
+    threadLink: THREAD_LINK,
+    ...overrides,
+  };
+}
+
+function reportLines(report: string): string[] {
+  return report.split(/\r?\n/);
+}
+
+/** The single line of the report containing `needle`. */
+function lineWith(report: string, needle: string): string {
+  const found = reportLines(report).filter((line) => line.includes(needle));
+  assert.equal(found.length, 1, `exactly one line contains ${JSON.stringify(needle)}; found ${found.length}`);
+  return found[0]!;
+}
+
+/** The table rows (lines starting with `|`) containing `needle`. */
+function rowsWith(report: string, needle: string): string[] {
+  return reportLines(report).filter((line) => line.trimStart().startsWith('|') && line.includes(needle));
+}
+
+describe('renderReport — the task (spec §7.5)', () => {
+  it('contains the task id, title, type and the link to the Slack thread', () => {
+    const report = renderReport(input());
+    assert.ok(report.includes('FAC-12'));
+    assert.ok(report.includes('Empty state on the projects page has no call to action'));
+    assert.match(report, /\btweak\b/);
+    assert.ok(report.includes(THREAD_LINK));
+  });
+
+  it('shows the type of the task it is given', () => {
+    assert.match(renderReport(input({ task: { ...TASK, type: 'bug' } })), /\bbug\b/);
+    assert.match(renderReport(input({ task: { ...TASK, type: 'feature' } })), /\bfeature\b/);
+  });
+
+  it('is a pure function of its input', () => {
+    assert.equal(renderReport(input()), renderReport(input()));
+  });
+});
+
+describe('renderReport — criteria table (spec §7.5)', () => {
+  it('has one table row per criterion with its method, verdict and evidence', () => {
+    const report = renderReport(input());
+    const first = rowsWith(report, 'shows a "Create project" button');
+    assert.equal(first.length, 1);
+    assert.match(first[0]!, /\btest\b/);
+    assert.match(first[0]!, /\bmet\b/);
+    assert.ok(first[0]!.includes('TestProjectsEmptyStateShowsCreateButton'));
+
+    const second = rowsWith(report, 'The button label reads Create project.');
+    assert.equal(second.length, 1);
+    assert.match(second[0]!, /\binspect\b/);
+    assert.match(second[0]!, /\bmet\b/);
+    assert.ok(second[0]!.includes('web/projects.tmpl:41'));
+
+    const third = rowsWith(report, 'matches the primary button style');
+    assert.equal(third.length, 1);
+    assert.match(third[0]!, /\bhuman\b/);
+    assert.ok(third[0]!.includes('cannot-tell'));
+  });
+
+  it('every criterion of the task has a row', () => {
+    const report = renderReport(input());
+    for (const criterion of TASK.acceptance) {
+      assert.equal(rowsWith(report, criterion.text).length, 1, `criterion ${criterion.n}`);
+    }
+  });
+
+  it('shows a not-met verdict as such', () => {
+    const review: ReviewArtifact = {
+      ...REVIEW,
+      criteria: [{ n: 1, verdict: 'not-met', evidence: 'no test covers the empty state' }, ...REVIEW.criteria.slice(1)],
+    };
+    const row = rowsWith(renderReport(input({ review })), 'shows a "Create project" button')[0]!;
+    assert.ok(row.includes('not-met'));
+    assert.ok(row.includes('no test covers the empty state'));
+  });
+
+  it('matches verdicts to criteria by number, not by position', () => {
+    const review: ReviewArtifact = { ...REVIEW, criteria: [...REVIEW.criteria].reverse() };
+    const report = renderReport(input({ review }));
+    assert.ok(rowsWith(report, 'shows a "Create project" button')[0]!.includes('TestProjectsEmptyStateShowsCreateButton'));
+    assert.ok(rowsWith(report, 'The button label reads Create project.')[0]!.includes('web/projects.tmpl:41'));
+  });
+
+  it('a criterion text with a pipe stays one table row', () => {
+    const task: Task = { ...TASK, acceptance: [{ n: 1, method: 'inspect', text: 'The usage line reads a | b.' }] };
+    const review: ReviewArtifact = { ...REVIEW, criteria: [{ n: 1, verdict: 'met', evidence: 'cli/usage.go:7' }] };
+    const report = renderReport(input({ task, review }));
+    const row = lineWith(report, 'cli/usage.go:7');
+    assert.ok(row.includes('The usage line reads a'));
+    assert.match(row, /\binspect\b/);
+    // Unescaped pipes delimit cells: the row has as many as the other criteria rows have.
+    const cells = (line: string): number => line.replace(/\\\|/g, '').split('|').length;
+    assert.equal(cells(row), cells(rowsWith(renderReport(input()), 'web/projects.tmpl:41')[0]!));
+  });
+});
+
+describe('renderReport — manual check steps (spec §7.5)', () => {
+  it('lists the manual steps of every human criterion as an unchecked checklist item', () => {
+    const report = renderReport(input());
+    const items = reportLines(report).filter((line) => /^\s*- \[ \]/.test(line));
+    assert.equal(items.length, 2);
+    assert.ok(items[0]!.includes('Open /projects with an empty account and compare the button with the one on /settings.'));
+    assert.ok(items[1]!.includes('Read the empty state copy aloud.'));
+  });
+
+  it('has no checklist item for test and inspect criteria', () => {
+    const report = renderReport(input());
+    const items = reportLines(report).filter((line) => /^\s*- \[[ xX]\]/.test(line));
+    assert.ok(items.every((line) => !line.includes('TestProjectsEmptyStateShowsCreateButton') && !line.includes('web/projects.tmpl:41')));
+    assert.ok(items.every((line) => !line.includes('The button label reads Create project.')));
+  });
+
+  it('has no checklist item when the task has no human criterion', () => {
+    const task: Task = { ...TASK, acceptance: TASK.acceptance.slice(0, 2) };
+    const review: ReviewArtifact = { ...REVIEW, criteria: REVIEW.criteria.slice(0, 2) };
+    const report = renderReport(input({ task, review }));
+    assert.equal(reportLines(report).filter((line) => /^\s*- \[[ xX]\]/.test(line)).length, 0);
+  });
+
+  it('multi-line manual steps stay one checklist item', () => {
+    const review: ReviewArtifact = {
+      ...REVIEW,
+      criteria: [...REVIEW.criteria.slice(0, 2), { n: 3, verdict: 'cannot-tell', evidence: '', manualSteps: 'Open /projects.\nCompare the buttons.' }, REVIEW.criteria[3]!],
+    };
+    const items = reportLines(renderReport(input({ review }))).filter((line) => /^\s*- \[ \]/.test(line));
+    assert.equal(items.length, 2);
+    assert.ok(items[0]!.includes('Open /projects.') && items[0]!.includes('Compare the buttons.'));
+  });
+});
+
+describe('renderReport — gate results and the red/green result (spec §7.5)', () => {
+  it('lists every gate with its result; command gates with command and exit code', () => {
+    const report = renderReport(input());
+    for (const gate of GATES) {
+      // The gate's own row starts with its name (a criteria row starts with the criterion number).
+      const rows = rowsWith(report, gate.name).filter((row) => new RegExp(`^\\s*\\|\\s*${gate.name}\\s*\\|`).test(row));
+      assert.equal(rows.length, 1, `one row for gate ${gate.name}`);
+      assert.match(rows[0]!, /passed/);
+      if (gate.command !== undefined) {
+        assert.ok(rows[0]!.includes(gate.command), `command of ${gate.name}`);
+        assert.match(rows[0]!, /\|\s*0\s*\|\s*$/, `exit code of ${gate.name}`);
+      }
+    }
+  });
+
+  it('shows a failed gate as failed with its exit code', () => {
+    const gates: GateResult[] = [...GATES.slice(0, 7), { name: 'test', passed: false, command: 'go test ./...', exitCode: 2, tail: 'FAIL' }];
+    const row = lineWith(renderReport(input({ gates })), 'go test ./...');
+    assert.match(row, /failed/);
+    assert.doesNotMatch(row, /passed/);
+    assert.match(row, /\|\s*2\s*\|\s*$/);
+  });
+
+  it('lists only the gates that ran', () => {
+    const report = renderReport(input({ gates: GATES.slice(0, 5) }));
+    assert.ok(!report.includes('go build ./...'));
+    assert.equal(rowsWith(report, 'tests-added').length, 1);
+  });
+
+  it('the red/green result states that the proof holds, with the red exit code', () => {
+    const withProof = renderReport(input({ prove: { ran: true, redExitCode: 7, tail: 'FAIL' } }));
+    assert.match(withProof, /\b7\b/);
+    assert.doesNotMatch(renderReport(input({ prove: { ran: true, redExitCode: 1, tail: 'FAIL' } })), /\b7\b/);
+    const notRun = renderReport(input({ prove: { ran: false, redExitCode: null, tail: 'not run: the project has no test command' } }));
+    assert.notEqual(withProof, notRun);
+  });
+
+  it('the red/green result says so when the proof did not run, with the reason', () => {
+    const report = renderReport(input({ prove: { ran: false, redExitCode: null, tail: 'not required: no criterion has method test' } }));
+    assert.match(report, /not run/i);
+    assert.ok(report.includes('no criterion has method test'));
+  });
+});
+
+describe('renderReport — rewinds (spec §7.5)', () => {
+  const rewinds = [
+    { from: 'gates', to: 'implement', findings: 'gate lint failed: `go vet ./...` exited 1\nmain.go:12: unreachable code\nmore output' },
+    { from: 'review', to: 'implement', findings: '\ncriterion 2 not met: the label reads New project\nsecond line of the review' },
+  ];
+
+  it('states the number of rewinds the run used', () => {
+    assert.match(renderReport(input({ rewinds })), /rewinds[^\n]*\b2\b/i);
+    assert.match(renderReport(input({ rewinds: rewinds.slice(0, 1) })), /rewinds[^\n]*\b1\b/i);
+  });
+
+  it('states zero rewinds for a run without one', () => {
+    assert.match(renderReport(input({ rewinds: [] })), /rewinds[^\n]*\b0\b/i);
+  });
+
+  it('lists the first line of each rewind\'s findings, and only the first line', () => {
+    const report = renderReport(input({ rewinds }));
+    assert.ok(report.includes('gate lint failed: `go vet ./...` exited 1'));
+    assert.ok(report.includes('criterion 2 not met: the label reads New project'));
+    assert.ok(!report.includes('unreachable code'));
+    assert.ok(!report.includes('more output'));
+    assert.ok(!report.includes('second line of the review'));
+  });
+
+  it('keeps the rewinds in the order they happened', () => {
+    const report = renderReport(input({ rewinds }));
+    assert.ok(report.indexOf('gate lint failed') < report.indexOf('criterion 2 not met'));
+  });
+});
+
+describe('rewindHistory — rewinds of a run timeline (spec §4.1, §7.5)', () => {
+  const entry = (step: string, result: TimelineEntry['result']): TimelineEntry => ({ step, result, startedAt: '2026-12-15T10:00:00.000Z', ms: 5 });
+
+  it('returns the rewind entries in order with the rewinding step, the target and the findings', () => {
+    const timeline: TimelineEntry[] = [
+      entry('prepare', { kind: 'continue' }),
+      entry('implement', { kind: 'continue' }),
+      entry('gates', { kind: 'rewind', to: 'implement', findings: 'gate size failed' }),
+      entry('implement', { kind: 'continue' }),
+      entry('gates', { kind: 'continue' }),
+      entry('prove', { kind: 'rewind', to: 'implement', findings: 'the new tests pass without the change' }),
+      entry('implement', { kind: 'continue' }),
+    ];
+    assert.deepEqual(rewindHistory(timeline), [
+      { from: 'gates', to: 'implement', findings: 'gate size failed' },
+      { from: 'prove', to: 'implement', findings: 'the new tests pass without the change' },
+    ]);
+  });
+
+  it('is empty for a timeline without rewinds; aborts and stops are not rewinds', () => {
+    assert.deepEqual(rewindHistory([]), []);
+    assert.deepEqual(
+      rewindHistory([entry('judge', { kind: 'stop', reason: 'auto: no' }), entry('prepare', { kind: 'abort', reason: 'baseline failed: go test ./...' })]),
+      [],
+    );
+  });
+});
+
+describe('slackThreadLink — the link to the Slack thread (spec §5 source, §7.5)', () => {
+  it('turns a slack source into an https link naming the channel and the thread ts', () => {
+    const link = slackThreadLink('slack:C0123ABCD/1734251000.001200/1734251033.004500');
+    assert.match(link, /^https:\/\//);
+    assert.ok(link.includes('C0123ABCD'));
+    assert.ok(link.includes('1734251000001200'), 'the thread ts, not the message ts');
+    assert.ok(!link.includes('1734251033'));
+  });
+
+  it('returns any other source unchanged', () => {
+    assert.equal(slackThreadLink('console:thread.json'), 'console:thread.json');
+  });
+});
