@@ -95,16 +95,18 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 |---|---|---|
 | `read-thread` | harness | Fetches the thread messages; writes `thread`. |
 | `extract` | agent, no tools | Lists the change requests in the thread, each with its source message ts, a title, a `type` (§5) and a description. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
-| `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed` (the task ids). No new task → `stop` ("no new requests"). |
+| `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (§3). Neither → `stop` ("no new requests"). |
 
-After a completed thread pipeline the harness posts the filed tasks to the
-thread and runs one task pipeline per filed task, sequentially.
+After the thread pipeline the harness posts the filed tasks and the tasks it
+runs again to the thread, then runs one task pipeline per task, sequentially:
+filed tasks first, then the re-runs. A thread whose `extract` finds no request
+still re-runs its tasks that qualify under §3.
 
 **Task pipeline** — once per task:
 
 | Step | Kind | Does |
 |---|---|---|
-| `judge` | agent, read access to the project clone | Decides `auto` and writes the acceptance criteria (§7.1) to the task. `auto: no` → `stop` with the reason. |
+| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one. `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
 | `prepare` | harness | Fetches the project clone, creates a worktree and branch from the base branch, runs the baseline (§7.2). |
 | `implement` | agent, write access to the worktree | Makes the change. The harness commits it afterwards. |
 | `gates` | harness | Runs the deterministic gates (§7.2). |
@@ -120,7 +122,9 @@ thread and runs one task pipeline per filed task, sequentially.
 | Nothing to act on | thread pipeline `stop` | no task | short note |
 | Filed, not autonomous | `judge` → `stop` | `triaged`, `auto: no` | task id, the reason |
 | PR opened | `report` completes | `validation` | task id, PR link |
+| Dry run completed | `report` completes with `dry-run` on | `triaged` | task id, the path of the report |
 | Aborted | any `abort` | `blocked` | task id, the step, the reason |
+| Suspended | any `suspend` | `in-progress` | task id, the step, what it waits for |
 
 Every task-pipeline ending goes through one exit routine in the harness:
 set the task status, append a log line, post to the thread, remove the
@@ -432,10 +436,16 @@ Confirmed against version 0.3.348 (`scratch/slice.ts`):
   The runner checks the abort flag first and discards that output.
 - Without `ANTHROPIC_API_KEY` the SDK uses the machine's Claude Code login.
 - An output that fails validation is retried once, then is an `error`.
-- For `write` access the runner denies `git push`, `git remote` and `gh`
-  shell commands, and removes `GH_TOKEN` / `GITHUB_TOKEN` from the agent's
-  environment. This is a rule, not a sandbox: the implementer runs with the
-  operating-system rights of the factory process.
+- A `PreToolUse` hook on every agent run refuses file-tool paths outside
+  `cwd`, and for `write` access refuses `gh` and any `git` shell command
+  carrying `push` or `remote`. The runner removes `GH_TOKEN` / `GITHUB_TOKEN`
+  from the agent's environment. This is a rule, not a sandbox: the
+  implementer's shell runs with the operating-system rights of the factory
+  process.
+- A step-timeout is enforced with an `AbortController`; a timed-out agent run
+  is an `error`.
+- An agent `error` becomes an abort `agent error in <step>` whose detail is
+  the error message (a usage limit, a crashed process).
 - Every SDK message is appended to `transcriptPath` as a JSON line.
 
 ## 10. Planned steps
@@ -461,7 +471,12 @@ part of the first step that needs it.
 - Git through the `git` CLI, pull requests through the `gh` CLI, both called
   by the harness via one `exec` helper (shell command, cwd, timeout → exit
   code, combined output).
-- One run at a time; mentions that arrive during a run queue in memory.
+- One run at a time per factory process; mentions that arrive during a run
+  queue in memory. Two factory processes never share a factory home.
+- Project commands run in the shell environment the factory process was
+  started from, so the project's toolchain must be on that environment's
+  `PATH`, and the factory runs on an operating system where the project's own
+  test suite passes.
 
 ```
 src/
@@ -479,11 +494,16 @@ src/
   git/workspace.ts      clone/fetch, worktree add/remove, commit, diff, changed files
   git/github.ts         push branch, open PR
   agents/runner.ts      AgentRunner on the Claude Agent SDK
+  agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
   prompts/<step>.md     extract, judge, implement, review
   report.ts             render report.md
-  cli.ts                `factory slack` | `factory run --thread <file> --project <name>`
-test/                   mirrors src/
+  retry.ts              runRetry(taskId, deps): a new run of one task
+  cli.ts                `factory slack` | `factory run` | `factory retry`
+test/                   mirrors src/; fixture.ts builds a temp remote repo, a fake
+                        project and a scripted AgentRunner
+slack-app-manifest.yml  the Slack app definition
+README.md               setup and commands
 ```
 
 `RunContext`:
@@ -514,21 +534,60 @@ interface Channel {
 }
 ```
 
-`factory run --thread <file>` runs the full process on a JSON file of thread
-messages with the console channel, for use without Slack.
+Commands (`npm run factory -- <command>`):
 
-## 12. Build waves
+| Command | Does |
+|---|---|
+| `slack [--config <file>]` | Listens for mentions and runs the process for each. |
+| `run --thread <file> --project <name> [--config <file>] [--dry-run]` | Runs the full process on a JSON file of thread messages with the console channel, without Slack. |
+| `retry <task-id> [--config <file>] [--dry-run]` | Starts a new run of one `blocked` or `triaged` task (§4.3). |
 
-Each wave is implemented, then its tests are written, then run, by separate
-workers. Tests use temporary directories and temporary git repositories with
-a fake project whose commands are `node -e` one-liners; no test calls Slack,
-GitHub or a model.
+Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 
-| Wave | Implementation files | Tests cover |
-|---|---|---|
-| 1 Core | `types.ts`, `config.ts`, `exec.ts`, `tasks/store.ts`, `runs/rundir.ts`, `pipeline/runner.ts`, `channel/channel.ts`, `channel/console.ts`, sample `factory.yml`, `projects/spark.yml`, `tsconfig.json`, package scripts | runner: every `StepResult` kind, rewind budget, thrown step, timeline; task store: create/read/update round-trip, id allocation, log, section format; config: valid and invalid files; exec: exit code, timeout |
-| 2 Git and gates | `git/workspace.ts`, `git/github.ts`, `steps/prepare.ts`, `steps/gates.ts`, `steps/prove.ts`, `steps/open-pr.ts`, `steps/report.ts`, `report.ts` | workspace on a temp repo; each gate passing and failing; baseline failure; prove red and green; report rendering; open-pr in dry-run |
-| 3 Agents and pipelines | `agents/runner.ts`, `steps/read-thread.ts`, `steps/extract.ts`, `steps/file.ts`, `steps/judge.ts`, `steps/implement.ts`, `steps/review.ts`, `prompts/*.md`, `pipeline/thread.ts`, `pipeline/task.ts`, `cli.ts` (`run`) | both pipelines end to end with a fake `AgentRunner` and console channel: all four endings of §4.3, rewind from gates and from review, duplicate-source filing, agent abort |
-| 4 Slack | `channel/slack.ts`, `cli.ts` (`slack`), `slack-app-manifest.yml`, `README.md` (setup) | trivial path: build gate (`tsc --noEmit`) only |
+Both pipelines are built by factory functions that take their dependencies
+(configs, channel, agent runner, clone remote) and expose their step arrays,
+so a step is inserted or replaced without touching the runner, and tests run
+the real pipelines with a scripted agent runner.
 
-Build gate for every wave: `npx tsc --noEmit` exit 0.
+## 12. Testing
+
+`npm test` runs the suite (`node --import tsx --test "test/**/*.test.ts"`);
+`npm run typecheck` runs `tsc --noEmit`. Both must pass before a change to the
+factory is committed.
+
+Tests use temporary directories and temporary git repositories with a fake
+project whose commands are small node scripts. No test calls Slack, GitHub or
+a model: agent steps run against a scripted `AgentRunner`, the Slack channel
+against a fake Web API client, and `open-pr` always in dry-run.
+
+| Area | Covered by tests |
+|---|---|
+| Runner | every `StepResult` kind, the rewind budget, a thrown step, the timeline |
+| Task store, config, exec | file format round-trip, id allocation, invalid config keys, exit codes and timeouts |
+| Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
+| Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
+| Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising |
+
+Not covered by tests, verified only by live runs: the Claude Agent SDK binding
+(`agents/runner.ts`), pushing and opening a pull request (`git/github.ts`),
+and the Slack connection and event delivery.
+
+## 13. Known limits
+
+- **No sandbox.** The implementer's shell is kept from pushing by a rule
+  (§9.1) and runs with the rights of the factory process. It can read any file
+  that process can, including the factory's `.env`.
+- **Proof and build output.** The red/green proof runs `install` and `test` in
+  the base-commit worktree. A project whose tests need `build` output first
+  can show red for that reason alone.
+- **Flaky tests in gates.** Only the baseline is run a second time. A project
+  test that fails intermittently during `gates` sends the change back to the
+  implementer.
+- **Slack message length.** A message over Slack's limit is not split.
+- **Queue persistence.** Mentions queued during a run are lost when the
+  process stops.
+- **Suspended runs.** `suspend` ends a run and records it; nothing resumes it.
+- **Pull request follow-up.** Nothing watches CI or the merge: a task stays
+  `validation` until a person changes it.
+- **Detail lines.** Each line of an abort detail in a thread message is cut at
+  300 characters; the `ending` artifact holds the full text.

@@ -12,6 +12,15 @@ It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
 - The GitHub CLI `gh`, authenticated (`gh auth status`) with push and pull-request rights on them.
 - Claude Code logged in on this machine, or `ANTHROPIC_API_KEY` set in the environment.
 
+## Where to run it
+
+Project commands (`build`, `lint`, `test`) run in the shell environment the factory is started
+from. Start it from a shell that has the project's toolchain on its `PATH`, on an operating system
+where the project's own test suite passes: the factory refuses to work on a project whose tests
+fail before any change. For `spark`, whose suite passes on Linux only, that is WSL or a Linux host.
+
+Run one factory process per factory home.
+
 ## Slack setup
 
 1. Open <https://api.slack.com/apps>, choose **Create New App → From a manifest**, pick the
@@ -121,3 +130,13 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
 ```
 
 A run can be understood from its task file and its run directory alone.
+
+## Development
+
+```
+npm run typecheck
+npm test
+```
+
+Tests call no Slack, GitHub or model. The design, the verification rules and the known limits are
+in [FACTORY_SPEC.md](FACTORY_SPEC.md) (§7 Verification, §13 Known limits).
