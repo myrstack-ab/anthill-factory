@@ -2,7 +2,7 @@ home: ./data
 task-prefix: FAC
 slack:
   channels:            # channel id → project name
-    C0123ABCD: spark
+    C06RZRMSANB: spark
 models:                # model per agent step
   extract: haiku
   judge: sonnet
