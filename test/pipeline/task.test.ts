@@ -1,0 +1,989 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import type { Channel } from '../../src/channel/channel.js';
+import type { ProjectConfig } from '../../src/config.js';
+import { repoPath, worktreePath } from '../../src/git/workspace.js';
+import { createTaskPipeline, taskSteps } from '../../src/pipeline/task.js';
+import type { TaskRunResult } from '../../src/pipeline/task.js';
+import { createThreadPipeline } from '../../src/pipeline/thread.js';
+import type { ThreadRunResult } from '../../src/pipeline/thread.js';
+import { openRunDir } from '../../src/runs/rundir.js';
+import type { TimelineEntry } from '../../src/runs/rundir.js';
+import type { GatesArtifact } from '../../src/steps/gates.js';
+import type { ImplementArtifact } from '../../src/steps/implement.js';
+import { createPrepareStep } from '../../src/steps/prepare.js';
+import type { ProveArtifact } from '../../src/steps/prove.js';
+import { reportStep } from '../../src/steps/report.js';
+import type { RunContext, Step, Task } from '../../src/types.js';
+import {
+  dataBlocks,
+  DEFAULT_CRITERIA,
+  DEFAULT_DESCRIPTION,
+  DEFAULT_TITLE,
+  defaultThread,
+  extracted,
+  fakeProject,
+  gitOut,
+  GOOD_CHANGE,
+  hasPlaceholder,
+  implementing,
+  judged,
+  makeFixture,
+  normPath,
+  okResult,
+  PASSING_REVIEW,
+  pipelineDeps,
+  postTexts,
+  request,
+  reviewed,
+  scriptedAgents,
+  SUMMARY_MARKER,
+  THREAD,
+  TS1,
+  VACUOUS_TEST,
+  withoutDataBlocks,
+  WORLD_SOURCE,
+  WORLD_TEST,
+  writeThread,
+} from '../fixture.js';
+import type { AgentScript, AnyAgentRequest, Fixture, ScriptedAgents } from '../fixture.js';
+
+// Every pipeline here is built from `pipelineDeps`, whose factory config has
+// `dryRun: true`: `open-pr` never pushes and never calls `gh`. The agent
+// runner is always the scripted fake; no test calls a model, Slack or GitHub.
+
+const fixtures: Fixture[] = [];
+
+after(async () => {
+  for (const fx of fixtures) await fx.cleanup();
+});
+
+async function fixture(label: string): Promise<Fixture> {
+  const fx = await makeFixture(label);
+  fixtures.push(fx);
+  return fx;
+}
+
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  assert.ok(item !== undefined, `expected an element at index ${index} (length ${items.length})`);
+  return item;
+}
+
+interface Flow {
+  fx: Fixture;
+  agents: ScriptedAgents;
+  /** The thread run. */
+  result: ThreadRunResult;
+  /** The run of the one task the thread filed, `FAC-1`. */
+  run: TaskRunResult;
+  /** The task as stored after the run. */
+  task: Task;
+  /** The task file as stored after the run. */
+  file: string;
+  /** The timeline of the task run. */
+  timeline: TimelineEntry[];
+}
+
+interface FlowOptions {
+  project?: ProjectConfig;
+  /** Changes the live step array of the task pipeline before the run. */
+  steps?: (steps: Step[]) => void;
+}
+
+/**
+ * Both pipelines end to end over a fresh fixture: a one-message thread, an
+ * `extract` answer with one request, then whatever `script` queues for the
+ * task pipeline's agents.
+ */
+async function drive(label: string, script: (agents: ScriptedAgents) => void, options: FlowOptions = {}): Promise<Flow> {
+  const fx = await fixture(label);
+  await writeThread(fx, defaultThread());
+  const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
+  script(agents);
+  const pipeline = createThreadPipeline(pipelineDeps(fx, agents, options.project));
+  options.steps?.(pipeline.taskPipeline.steps);
+  const result = await pipeline.run(THREAD);
+  assert.deepEqual(result.filed, ['FAC-1'], `the thread files one task (ending: ${JSON.stringify(result.ending)})`);
+  const run = at(result.tasks, 0);
+  assert.ok(run.runDir !== undefined, 'the task run has a run directory');
+  return {
+    fx,
+    agents,
+    result,
+    run,
+    task: await fx.tasks.read('FAC-1'),
+    file: (await readFile(join(fx.home, 'tasks', 'FAC-1.md'), 'utf8')).replace(/\r\n/g, '\n'),
+    timeline: await (await openRunDir(run.runDir)).timeline(),
+  };
+}
+
+function rewindsOf(timeline: TimelineEntry[]): { from: string; to: string; findings: string }[] {
+  const rewinds: { from: string; to: string; findings: string }[] = [];
+  for (const entry of timeline) {
+    if (entry.result.kind === 'rewind') rewinds.push({ from: entry.step, to: entry.result.to, findings: entry.result.findings });
+  }
+  return rewinds;
+}
+
+async function report(flow: Flow): Promise<string> {
+  return readFile(join(flow.run.runDir ?? '', 'report.md'), 'utf8');
+}
+
+function worktreeOf(fx: Fixture, n = 1): string {
+  return worktreePath(fx.home, 'FAC-1', n);
+}
+
+/** Wraps an implement script so the test learns where the agent was sent and whether that directory existed. */
+function observed(script: AgentScript, seen: { cwd: string; existed: boolean }[]): AgentScript {
+  return async (req: AnyAgentRequest) => {
+    seen.push({ cwd: req.cwd ?? '', existed: req.cwd !== undefined && existsSync(req.cwd) });
+    return typeof script === 'function' ? script(req) : script;
+  };
+}
+
+/** The last thread post about the task, after the "filed" note. */
+function lastPost(fx: Fixture): string {
+  const posts = postTexts(fx);
+  return at(posts, posts.length - 1);
+}
+
+describe('task pipeline — its steps (spec §4.2)', () => {
+  it('is the ordered array judge, prepare, implement, gates, prove, review, open-pr, report', () => {
+    assert.deepEqual(
+      taskSteps().map((step) => step.name),
+      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+    );
+  });
+});
+
+describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)', () => {
+  let flow: Flow;
+  const seen: { cwd: string; existed: boolean }[] = [];
+
+  before(async () => {
+    flow = await drive('task-completed', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue('implement', observed(implementing(GOOD_CHANGE), seen))
+        .queue('review', reviewed());
+    });
+  });
+
+  it('the thread pipeline completes and the task pipeline completes at report', () => {
+    assert.equal(flow.result.ending.kind, 'completed');
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'report');
+    assert.equal(flow.result.harnessError, false);
+    assert.deepEqual(flow.run.exitErrors, []);
+  });
+
+  it('runs every step once, in order', () => {
+    assert.deepEqual(
+      flow.timeline.map((entry) => entry.step),
+      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+    );
+    assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
+  });
+
+  it('asks the agents in order: extract, judge, implement, review', () => {
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'implement', 'review']);
+  });
+
+  it('writes the verification report into the run directory', async () => {
+    assert.equal(normPath(flow.run.runDir ?? ''), normPath(join(flow.fx.home, 'runs', 'FAC-1', '1')));
+    const text = await report(flow);
+    for (const part of ['FAC-1', DEFAULT_TITLE, 'greet() returns the new greeting.', 'The greeting reads naturally.', 'tests/world.test.js']) {
+      assert.ok(text.includes(part), part);
+    }
+    assert.match(text, /^\s*- \[ \].*Run the program and read the greeting aloud\./m);
+    assert.ok(text.includes('node run-tests.js'));
+    assert.match(text, /rewinds[^\n]*\b0\b/i);
+  });
+
+  it('sets the Evidence of the task to the report path, without a pull request URL', () => {
+    assert.ok(flow.task.evidence.includes('runs/FAC-1/1/report.md'), flow.task.evidence);
+    assert.doesNotMatch(flow.task.evidence, /https?:\/\//);
+    assert.match(flow.file, /## Evidence\n[^\n]*runs\/FAC-1\/1\/report\.md/);
+  });
+
+  it('posts the filed task, then a note with the task id saying it was a dry run and where the report is', () => {
+    const posts = postTexts(flow.fx);
+    assert.equal(posts.length, 2, posts.join('\n---\n'));
+    assert.ok(at(posts, 0).includes('FAC-1') && at(posts, 0).includes(DEFAULT_TITLE));
+    const note = at(posts, 1);
+    assert.ok(note.includes('FAC-1'), note);
+    assert.match(note, /dry run/i);
+    assert.ok(normPath(note).includes(normPath(join(flow.fx.home, 'runs', 'FAC-1', '1', 'report.md'))), note);
+    assert.doesNotMatch(note, /https?:\/\//);
+    assert.ok(flow.fx.channel.posts.every((post) => post.thread.channel === THREAD.channel && post.thread.threadTs === THREAD.threadTs));
+  });
+
+  it('leaves the task triaged with auto: yes: no pull request is open, so it is not in validation', () => {
+    assert.equal(flow.run.status, 'triaged');
+    assert.equal(flow.task.status, 'triaged');
+    assert.equal(flow.task.auto, true);
+    assert.match(flow.file, /^auto: yes$/m);
+  });
+
+  it('logs the filing, the judgement and the dry-run completion of run 1', () => {
+    const log = flow.task.log;
+    const index = (needle: RegExp): number => log.findIndex((line) => needle.test(line));
+    assert.ok(index(/filed by extract/) >= 0, log.join('\n'));
+    assert.ok(index(/judge: auto yes/) > index(/filed by extract/), log.join('\n'));
+    assert.ok(index(/run 1.*dry run/i) > index(/judge: auto yes/), log.join('\n'));
+  });
+
+  it('writes the criteria from the judge into the task file', () => {
+    assert.ok(flow.file.includes('## Acceptance\n1. [test] greet() returns the new greeting.\n2. [human] The greeting reads naturally.\n'), flow.file);
+  });
+
+  it('gave the implementer the run\'s worktree, and removed it at exit', () => {
+    assert.equal(seen.length, 1);
+    assert.equal(normPath(at(seen, 0).cwd), normPath(worktreeOf(flow.fx)));
+    assert.equal(at(seen, 0).existed, true);
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.equal(existsSync(`${worktreeOf(flow.fx)}-prove`), false);
+  });
+
+  it('keeps the branch with the committed change in the clone and pushes nothing', () => {
+    const repo = repoPath(flow.fx.home, 'fake');
+    const branches = gitOut(repo, ['branch', '--list', 'factory/FAC-1-*', '--format=%(refname:short)']);
+    assert.equal(branches, 'factory/FAC-1-greet-the-whole-world');
+    assert.equal(gitOut(repo, ['log', '-1', '--format=%s', 'factory/FAC-1-greet-the-whole-world']), `FAC-1: ${DEFAULT_TITLE}`);
+    assert.equal(gitOut(flow.fx.origin, ['branch', '--list', 'factory/*']), '');
+  });
+
+  it('the run directory holds the step artifacts, the ending and the timeline (spec §6)', async () => {
+    const dir = flow.run.runDir ?? '';
+    for (const name of ['judge', 'baseline', 'implement', 'gates', 'prove', 'review', 'pr', 'ending', 'run']) {
+      assert.ok(existsSync(join(dir, `${name}.json`)), `${name}.json`);
+    }
+    const run = await openRunDir(dir);
+    assert.deepEqual(await run.read('ending'), flow.run.ending);
+    assert.deepEqual(await run.read('pr'), { url: null, dryRun: true });
+    const gates = await run.read<GatesArtifact>('gates');
+    assert.ok(gates.length > 0 && gates.every((gate) => gate.passed));
+    const prove = await run.read<ProveArtifact>('prove');
+    assert.equal(prove.ran, true);
+    assert.notEqual(prove.redExitCode, 0);
+  });
+
+  it('each agent request carries the access, working directory, model and transcript path of its step (spec §9)', () => {
+    const dir = flow.run.runDir ?? '';
+    const expected = [
+      { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
+      { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
+      { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
+    ];
+    for (const want of expected) {
+      const req = at(flow.agents.callsTo(want.step), 0);
+      assert.equal(req.access, want.access, want.step);
+      assert.equal(normPath(req.cwd ?? ''), normPath(want.cwd), want.step);
+      assert.equal(req.model, want.model, want.step);
+      assert.equal(normPath(req.transcriptPath), normPath(join(dir, `agent-${want.step}.jsonl`)), want.step);
+    }
+  });
+
+  it('every prompt is fully rendered, with the task text inside a delimited data block only (spec §2.6, §9)', () => {
+    for (const step of ['judge', 'implement', 'review']) {
+      const req = at(flow.agents.callsTo(step), 0);
+      assert.equal(hasPlaceholder(req.system), false, step);
+      assert.equal(hasPlaceholder(req.prompt), false, step);
+      const blocks = dataBlocks(req.prompt, 'task');
+      assert.equal(blocks.length, 1, step);
+      assert.ok(at(blocks, 0).includes(DEFAULT_DESCRIPTION), step);
+      assert.ok(!withoutDataBlocks(req.prompt).includes('DESCRIPTION-MARKER-5d1e'), step);
+      assert.ok(!req.system.includes('DESCRIPTION-MARKER-5d1e'), step);
+    }
+  });
+
+  it('the implementer gets the acceptance criteria and, on the first attempt, no findings', () => {
+    const req = at(flow.agents.callsTo('implement'), 0);
+    assert.deepEqual(dataBlocks(req.prompt, 'criteria'), ['1. [test] greet() returns the new greeting.\n2. [human] The greeting reads naturally.']);
+    assert.deepEqual(dataBlocks(req.prompt, 'findings'), []);
+  });
+
+  it('the reviewer gets the task, the criteria, the diff from the base commit, and the gates and prove artifacts (spec §7.4)', () => {
+    const req = at(flow.agents.callsTo('review'), 0);
+    assert.deepEqual(dataBlocks(req.prompt, 'criteria'), ['1. [test] greet() returns the new greeting.\n2. [human] The greeting reads naturally.']);
+    const diff = at(dataBlocks(req.prompt, 'diff'), 0);
+    assert.ok(diff.includes("+  return 'hello, world';"), diff);
+    assert.ok(diff.includes('tests/world.test.js'), diff);
+    const gates = at(dataBlocks(req.prompt, 'gates'), 0);
+    for (const gate of ['change-exists', 'size', 'protected', 'tests-kept', 'tests-added', 'build', 'lint', 'test']) {
+      assert.ok(gates.includes(`"${gate}"`), gate);
+    }
+    const prove = at(dataBlocks(req.prompt, 'prove'), 0);
+    assert.ok(prove.includes('redExitCode'), prove);
+  });
+
+  it('the reviewer\'s request does not contain the implementer\'s summary (spec §2.3, §7.4)', async () => {
+    const implement = await (await openRunDir(flow.run.runDir ?? '')).read<ImplementArtifact>('implement');
+    assert.ok(implement.summary.includes(SUMMARY_MARKER), 'the implementer did return the summary');
+    const req = at(flow.agents.callsTo('review'), 0);
+    assert.ok(!req.prompt.includes(SUMMARY_MARKER));
+    assert.ok(!req.system.includes(SUMMARY_MARKER));
+    assert.ok(!req.prompt.includes('Changed the greeting.'));
+  });
+});
+
+describe('ending: pull request opened (spec §4.3)', () => {
+  it('sets the task to validation and posts the task id with the link', async () => {
+    const fx = await fixture('task-pr-opened');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    const url = 'https://github.com/owner/fake/pull/34';
+    // Stands in for `open-pr` after a real push: only the artifact `report` reads.
+    const opened: Step = {
+      name: 'open-pr',
+      async run(ctx: RunContext) {
+        await ctx.run.write('pr', { url });
+        return { kind: 'continue' };
+      },
+    };
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [opened, reportStep]).run(task.id, THREAD);
+    assert.equal(result.ending.kind, 'completed');
+    assert.equal(result.ending.step, 'report');
+    assert.equal(result.status, 'validation');
+    const stored = await fx.tasks.read(task.id);
+    assert.equal(stored.status, 'validation');
+    assert.equal(fx.channel.posts.length, 1);
+    const note = at(postTexts(fx), 0);
+    assert.ok(note.includes(task.id), note);
+    assert.ok(note.includes(url), note);
+    assert.ok(
+      stored.log.some((line) => line.includes('pull request') && line.includes(url)),
+      stored.log.join('\n'),
+    );
+  });
+});
+
+describe('ending: filed, not autonomous (spec §4.3, §5)', () => {
+  const REASON = 'The request does not say which greeting is meant. REASON-MARKER-c4d7';
+  let flow: Flow;
+
+  before(async () => {
+    flow = await drive('task-auto-no', (agents) => {
+      agents.queue('judge', judged(false, [{ method: 'inspect', text: 'The greeting names the world.' }], REASON));
+    });
+  });
+
+  it('the task pipeline stops at judge with the reason', () => {
+    assert.equal(flow.run.ending.kind, 'stopped');
+    assert.equal(flow.run.ending.step, 'judge');
+    assert.equal(flow.run.ending.reason, REASON);
+    assert.equal(flow.result.harnessError, false);
+  });
+
+  it('the task is triaged with auto: no', () => {
+    assert.equal(flow.run.status, 'triaged');
+    assert.equal(flow.task.status, 'triaged');
+    assert.equal(flow.task.auto, false);
+    assert.match(flow.file, /^status: triaged$/m);
+    assert.match(flow.file, /^auto: no$/m);
+  });
+
+  it('posts the task id and the reason to the thread', () => {
+    const posts = postTexts(flow.fx);
+    assert.equal(posts.length, 2, posts.join('\n---\n'));
+    const note = at(posts, 1);
+    assert.ok(note.includes('FAC-1'), note);
+    assert.ok(note.includes(REASON), note);
+  });
+
+  it('the reason is a log line of the task', () => {
+    assert.ok(
+      flow.task.log.some((line) => line.includes('auto no') && line.includes(REASON)),
+      flow.task.log.join('\n'),
+    );
+    assert.match(flow.file, /## Log\n(- [^\n]*\n)*- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z [^\n]*REASON-MARKER-c4d7/);
+  });
+
+  it('nothing is implemented: no further agent call, no worktree, no branch, no report', () => {
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge']);
+    assert.deepEqual(
+      flow.timeline.map((entry) => entry.step),
+      ['judge'],
+    );
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.equal(gitOut(repoPath(flow.fx.home, 'fake'), ['branch', '--list', 'factory/*']), '');
+    assert.equal(existsSync(join(flow.run.runDir ?? '', 'report.md')), false);
+    assert.equal(flow.task.evidence, '');
+  });
+
+  it('the criteria the judge wrote are kept on the task', () => {
+    assert.deepEqual(flow.task.acceptance, [{ n: 1, method: 'inspect', text: 'The greeting names the world.' }]);
+  });
+});
+
+describe('ending: aborted — an agent gives up or fails (spec §2.4, §4.3, §9)', () => {
+  type Failure = { kind: 'abort'; reason: string } | { kind: 'error'; message: string };
+  const failures: { label: string; failure: Failure; marker: string }[] = [
+    { label: 'abort', failure: { kind: 'abort', reason: 'cannot do this within the rules GIVE-UP-MARKER' }, marker: 'GIVE-UP-MARKER' },
+    { label: 'error', failure: { kind: 'error', message: 'agent output failed validation twice: ERROR-MARKER' }, marker: 'ERROR-MARKER' },
+  ];
+
+  for (const step of ['judge', 'implement', 'review'] as const) {
+    for (const { label, failure, marker } of failures) {
+      it(`an agent ${label} in ${step}: run aborted at ${step}, task blocked, step and reason posted, worktree removed`, async () => {
+        const seen: { cwd: string; existed: boolean }[] = [];
+        const flow = await drive(`task-${label}-${step}`, (agents) => {
+          if (step === 'judge') {
+            agents.queue('judge', failure);
+          } else if (step === 'implement') {
+            agents.queue('judge', judged(true)).queue('implement', observed(failure, seen));
+          } else {
+            agents.queue('judge', judged(true)).queue('implement', observed(implementing(GOOD_CHANGE), seen)).queue('review', failure);
+          }
+        });
+
+        // The ending.
+        assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+        assert.equal(flow.run.ending.step, step);
+        assert.ok(`${flow.run.ending.reason}\n${flow.run.ending.detail ?? ''}`.includes(marker), JSON.stringify(flow.run.ending));
+        assert.deepEqual(await (await openRunDir(flow.run.runDir ?? '')).read('ending'), flow.run.ending);
+        assert.equal(at(flow.timeline, flow.timeline.length - 1).step, step);
+        assert.equal(at(flow.timeline, flow.timeline.length - 1).result.kind, 'abort');
+
+        // The task.
+        assert.equal(flow.run.status, 'blocked');
+        assert.equal(flow.task.status, 'blocked');
+        assert.match(flow.file, /^status: blocked$/m);
+        assert.ok(
+          flow.task.log.some((line) => line.includes('aborted') && line.includes(step) && line.includes(flow.run.ending.reason)),
+          `the reason for blocked is a log line:\n${flow.task.log.join('\n')}`,
+        );
+
+        // The thread.
+        const note = lastPost(flow.fx);
+        assert.ok(note.includes('FAC-1'), note);
+        assert.ok(note.includes(step), note);
+        assert.ok(note.includes(flow.run.ending.reason), note);
+        if (label === 'abort') assert.ok(note.includes(marker), `the agent's reason is posted: ${note}`);
+
+        // The worktree.
+        if (step !== 'judge') {
+          assert.equal(at(seen, 0).existed, true, 'the worktree existed while the run was in progress');
+          assert.equal(normPath(at(seen, 0).cwd), normPath(worktreeOf(flow.fx)));
+        }
+        assert.equal(existsSync(worktreeOf(flow.fx)), false);
+
+        // Nothing after the failing step ran.
+        const laterSteps = { judge: ['implement', 'review'], implement: ['review'], review: [] }[step];
+        for (const later of laterSteps) assert.equal(flow.agents.callsTo(later).length, 0, later);
+        assert.equal(existsSync(join(flow.run.runDir ?? '', 'report.md')), false);
+        assert.equal(flow.task.evidence, '');
+      });
+    }
+  }
+
+  it('a red baseline aborts at prepare before any implementer is asked (spec §7.2)', async () => {
+    const project = fakeProject({ commands: { build: 'node noisy.js 3 1', test: 'node run-tests.js' } });
+    const flow = await drive('task-baseline', (agents) => agents.queue('judge', judged(true)), { project });
+    assert.equal(flow.run.ending.kind, 'aborted');
+    assert.equal(flow.run.ending.step, 'prepare');
+    assert.ok(flow.run.ending.reason.startsWith('baseline failed: '), flow.run.ending.reason);
+    assert.equal(flow.task.status, 'blocked');
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge']);
+    const note = lastPost(flow.fx);
+    assert.ok(note.includes('FAC-1') && note.includes('prepare') && note.includes('baseline failed'), note);
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+  });
+});
+
+describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
+  let flow: Flow;
+
+  before(async () => {
+    flow = await drive('task-rewind-gates', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue(
+          'implement',
+          // First attempt: the right change plus a file that makes the build command fail.
+          implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }, 'First attempt.'),
+          // Second attempt: fixes it.
+          implementing({ remove: ['FAIL_BUILD'] }, 'Second attempt.'),
+        )
+        .queue('review', reviewed());
+    });
+  });
+
+  it('the run completes after one rewind from gates to implement', () => {
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(
+      flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
+      [
+        'judge:continue',
+        'prepare:continue',
+        'implement:continue',
+        'gates:rewind',
+        'implement:continue',
+        'gates:continue',
+        'prove:continue',
+        'review:continue',
+        'open-pr:continue',
+        'report:continue',
+      ],
+    );
+    const rewinds = rewindsOf(flow.timeline);
+    assert.equal(rewinds.length, 1);
+    assert.equal(at(rewinds, 0).from, 'gates');
+    assert.equal(at(rewinds, 0).to, 'implement');
+  });
+
+  it('the findings name the failed gate and carry the command output', () => {
+    const findings = at(rewindsOf(flow.timeline), 0).findings;
+    assert.ok(findings.includes('build'), findings);
+    assert.ok(findings.includes('FAIL_BUILD present'), findings);
+  });
+
+  it('the implementer is asked twice and the second request carries the findings, the first none', () => {
+    const calls = flow.agents.callsTo('implement');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(dataBlocks(at(calls, 0).prompt, 'findings'), []);
+    assert.ok(!at(calls, 0).prompt.includes('FAIL_BUILD present'));
+    const blocks = dataBlocks(at(calls, 1).prompt, 'findings');
+    assert.equal(blocks.length, 1);
+    assert.equal(at(blocks, 0), at(rewindsOf(flow.timeline), 0).findings);
+    assert.ok(withoutDataBlocks(at(calls, 1).prompt).includes('`gates`'), 'the prompt says which step rejected the attempt');
+  });
+
+  it('the second attempt works in the same worktree', () => {
+    const calls = flow.agents.callsTo('implement');
+    assert.equal(normPath(at(calls, 1).cwd ?? ''), normPath(at(calls, 0).cwd ?? ''));
+  });
+
+  it('the reviewer is asked once, about the fixed change', () => {
+    const calls = flow.agents.callsTo('review');
+    assert.equal(calls.length, 1);
+    const diff = at(dataBlocks(at(calls, 0).prompt, 'diff'), 0);
+    assert.ok(diff.includes("+  return 'hello, world';"));
+    assert.ok(!diff.includes('FAIL_BUILD'), diff);
+  });
+
+  it('the rewind count and the first line of its findings show in the report', async () => {
+    const text = await report(flow);
+    assert.match(text, /rewinds[^\n]*\b1\b/i);
+    const firstLine = at(at(rewindsOf(flow.timeline), 0).findings.split('\n'), 0);
+    assert.ok(text.includes(firstLine), `${firstLine}\n---\n${text}`);
+    assert.ok(text.includes('gates'));
+  });
+
+  it('the task ends like any completed dry run', () => {
+    assert.equal(flow.task.status, 'triaged');
+    assert.ok(flow.task.evidence.includes('runs/FAC-1/1/report.md'));
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+  });
+});
+
+describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
+  let flow: Flow;
+  const NOT_MET = 'tests/world.test.js asserts nothing about the greeting NOT-MET-MARKER';
+
+  before(async () => {
+    flow = await drive('task-rewind-review', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue(
+          'implement',
+          implementing(GOOD_CHANGE, 'First attempt.'),
+          implementing({ write: { 'tests/world.test.js': `${WORLD_TEST}// checks the exact greeting\n` } }, 'Second attempt.'),
+        )
+        .queue(
+          'review',
+          reviewed({ criteria: [{ n: 1, verdict: 'not-met', evidence: NOT_MET }, at(PASSING_REVIEW.criteria, 1)] }),
+          reviewed(),
+        );
+    });
+  });
+
+  it('the run completes after one rewind from review to implement', () => {
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(
+      flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
+      [
+        'judge:continue',
+        'prepare:continue',
+        'implement:continue',
+        'gates:continue',
+        'prove:continue',
+        'review:rewind',
+        'implement:continue',
+        'gates:continue',
+        'prove:continue',
+        'review:continue',
+        'open-pr:continue',
+        'report:continue',
+      ],
+    );
+    assert.equal(at(rewindsOf(flow.timeline), 0).to, 'implement');
+  });
+
+  it('the findings carry the failing criterion with the reviewer\'s evidence', () => {
+    const findings = at(rewindsOf(flow.timeline), 0).findings;
+    assert.ok(findings.includes('greet() returns the new greeting.'), findings);
+    assert.ok(findings.includes('not-met'), findings);
+    assert.ok(findings.includes(NOT_MET), findings);
+    assert.ok(!findings.includes('The greeting reads naturally.'), 'the human criterion is not a finding');
+  });
+
+  it('the implementer receives those findings on the second attempt', () => {
+    const calls = flow.agents.callsTo('implement');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(dataBlocks(at(calls, 0).prompt, 'findings'), []);
+    const block = at(dataBlocks(at(calls, 1).prompt, 'findings'), 0);
+    assert.ok(block.includes(NOT_MET), block);
+    assert.ok(withoutDataBlocks(at(calls, 1).prompt).includes('`review`'));
+  });
+
+  it('neither review request contains an implementer summary', () => {
+    const calls = flow.agents.callsTo('review');
+    assert.equal(calls.length, 2);
+    for (const req of calls) {
+      assert.ok(!req.prompt.includes('First attempt.'));
+      assert.ok(!req.prompt.includes('Second attempt.'));
+    }
+    assert.ok(at(dataBlocks(at(calls, 1).prompt, 'diff'), 0).includes('checks the exact greeting'), 'the second review sees the new diff');
+  });
+
+  it('the rewind count shows in the report, with the verdicts of the passing review', async () => {
+    const text = await report(flow);
+    assert.match(text, /rewinds[^\n]*\b1\b/i);
+    const findings = at(rewindsOf(flow.timeline), 0).findings.split('\n');
+    assert.ok(findings.length > 1, 'the findings have more than one line');
+    assert.ok(text.includes(at(findings, 0)), 'the first line of the findings is quoted');
+    assert.ok(!text.includes('NOT-MET-MARKER'), 'later lines of the findings are not quoted, and the verdicts are those of the passing review');
+    assert.ok(text.includes('tests/world.test.js'));
+  });
+});
+
+describe('rewinds past limits.rewinds abort (spec §4.1)', () => {
+  it('a review that keeps failing: the rewind beyond the limit aborts at review with the findings', async () => {
+    const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 1, stepTimeoutMinutes: 1 } });
+    const failing = reviewed({ criteria: [{ n: 1, verdict: 'not-met', evidence: 'STILL-NOT-MET' }, at(PASSING_REVIEW.criteria, 1)] });
+    const flow = await drive(
+      'task-rewind-limit',
+      (agents) => {
+        agents
+          .queue('judge', judged(true))
+          .queue('implement', implementing(GOOD_CHANGE), implementing({}))
+          .queue('review', failing, failing);
+      },
+      { project },
+    );
+
+    assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'review');
+    assert.match(flow.run.ending.reason, /rewind limit/i);
+    assert.ok((flow.run.ending.detail ?? '').includes('STILL-NOT-MET'), 'the abort carries the findings');
+    assert.equal(flow.agents.callsTo('implement').length, 2, 'one attempt plus limits.rewinds retries');
+    assert.equal(flow.agents.callsTo('review').length, 2);
+    assert.equal(rewindsOf(flow.timeline).length, 1);
+
+    assert.equal(flow.task.status, 'blocked');
+    const note = lastPost(flow.fx);
+    assert.ok(note.includes('FAC-1') && note.includes('review'), note);
+    assert.match(note, /rewind limit/i);
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.equal(existsSync(join(flow.run.runDir ?? '', 'report.md')), false);
+    assert.equal(flow.task.evidence, '');
+  });
+
+  it('with limits.rewinds 0 the first failed gate aborts at gates', async () => {
+    const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 0, stepTimeoutMinutes: 1 } });
+    const flow = await drive(
+      'task-rewind-zero',
+      (agents) => {
+        agents.queue('judge', judged(true)).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
+      },
+      { project },
+    );
+    assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'gates');
+    assert.match(flow.run.ending.reason, /rewind limit/i);
+    assert.ok((flow.run.ending.detail ?? '').includes('FAIL_BUILD present'));
+    assert.equal(flow.agents.callsTo('implement').length, 1);
+    assert.equal(flow.agents.callsTo('review').length, 0);
+    assert.equal(flow.task.status, 'blocked');
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+  });
+});
+
+describe('red/green in the pipeline (spec §7.3)', () => {
+  let flow: Flow;
+
+  before(async () => {
+    flow = await drive('task-red-green', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue(
+          'implement',
+          // The change, with a new test that passes without it.
+          implementing({ write: { 'src/greet.js': WORLD_SOURCE, 'tests/world.test.js': VACUOUS_TEST } }, 'First attempt.'),
+          // The same change, with a test that needs it.
+          implementing({ write: { 'tests/world.test.js': WORLD_TEST } }, 'Second attempt.'),
+        )
+        .queue('review', reviewed());
+    });
+  });
+
+  it('a new test that passes without the change passes the gates and is rewound by prove', () => {
+    assert.deepEqual(
+      flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
+      [
+        'judge:continue',
+        'prepare:continue',
+        'implement:continue',
+        'gates:continue',
+        'prove:rewind',
+        'implement:continue',
+        'gates:continue',
+        'prove:continue',
+        'review:continue',
+        'open-pr:continue',
+        'report:continue',
+      ],
+    );
+    const rewind = at(rewindsOf(flow.timeline), 0);
+    assert.equal(rewind.to, 'implement');
+    assert.equal(rewind.findings, 'the new tests pass without the change');
+  });
+
+  it('the implementer receives the finding', () => {
+    const calls = flow.agents.callsTo('implement');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(dataBlocks(at(calls, 1).prompt, 'findings'), ['the new tests pass without the change']);
+    assert.ok(withoutDataBlocks(at(calls, 1).prompt).includes('`prove`'));
+  });
+
+  it('the reviewer is only asked once the proof holds', async () => {
+    assert.equal(flow.agents.callsTo('review').length, 1);
+    const prove = await (await openRunDir(flow.run.runDir ?? '')).read<ProveArtifact>('prove');
+    assert.equal(prove.ran, true);
+    assert.notEqual(prove.redExitCode, 0);
+    assert.notEqual(prove.redExitCode, null);
+  });
+
+  it('the run completes and the report counts the rewind', async () => {
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    const text = await report(flow);
+    assert.match(text, /rewinds[^\n]*\b1\b/i);
+    assert.ok(text.includes('the new tests pass without the change'));
+  });
+});
+
+describe('the review rule in the pipeline (spec §7.4)', () => {
+  it('a human criterion that is not met and a non-blocking scope finding do not block', async () => {
+    const flow = await drive('task-review-human', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue('implement', implementing(GOOD_CHANGE))
+        .queue(
+          'review',
+          reviewed({
+            criteria: [at(PASSING_REVIEW.criteria, 0), { n: 2, verdict: 'not-met', evidence: 'src/greet.js', manualSteps: 'Read it aloud.' }],
+            scopeFindings: [{ text: 'A harmless extra blank line. NON-BLOCKING-MARKER', blocking: false }],
+          }),
+        );
+    });
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.equal(rewindsOf(flow.timeline).length, 0);
+    assert.equal(flow.agents.callsTo('implement').length, 1);
+    assert.equal(flow.agents.callsTo('review').length, 1);
+  });
+
+  it('a blocking scope finding blocks: rewind to implement with the finding, though every criterion is met', async () => {
+    const flow = await drive('task-review-scope', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        .queue('implement', implementing(GOOD_CHANGE), implementing({}))
+        .queue('review', reviewed({ scopeFindings: [{ text: 'README.md:1 rewritten without need. BLOCKING-MARKER', blocking: true }] }), reviewed());
+    });
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    const rewinds = rewindsOf(flow.timeline);
+    assert.equal(rewinds.length, 1);
+    assert.equal(at(rewinds, 0).from, 'review');
+    assert.equal(at(rewinds, 0).to, 'implement');
+    assert.ok(at(rewinds, 0).findings.includes('BLOCKING-MARKER'));
+    assert.ok(!at(rewinds, 0).findings.includes('greet() returns the new greeting.'), 'a met criterion is not a finding');
+    const second = at(flow.agents.callsTo('implement'), 1);
+    assert.ok(at(dataBlocks(second.prompt, 'findings'), 0).includes('BLOCKING-MARKER'));
+  });
+
+  it('an inspect criterion the reviewer cannot tell blocks', async () => {
+    const criteria = [
+      { method: 'inspect' as const, text: 'The greeting names the world.' },
+      { method: 'human' as const, text: 'The greeting reads naturally.' },
+    ];
+    const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 0, stepTimeoutMinutes: 1 } });
+    const flow = await drive(
+      'task-review-inspect',
+      (agents) => {
+        agents
+          .queue('judge', judged(true, criteria))
+          .queue('implement', implementing({ write: { 'src/greet.js': WORLD_SOURCE } }))
+          .queue(
+            'review',
+            okResult({
+              criteria: [
+                { n: 1, verdict: 'cannot-tell', evidence: 'CANNOT-TELL-MARKER' },
+                { n: 2, verdict: 'cannot-tell', evidence: '', manualSteps: 'Read it aloud.' },
+              ],
+              scopeFindings: [],
+              summary: 'Unsure.',
+            }),
+          );
+      },
+      { project },
+    );
+    // With no rewind budget the review's rewind is the abort that carries its findings.
+    assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'review');
+    assert.ok((flow.run.ending.detail ?? '').includes('CANNOT-TELL-MARKER'));
+    assert.ok(!(flow.run.ending.detail ?? '').includes('The greeting reads naturally.'));
+  });
+});
+
+describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
+  it('a step that throws after prepare: aborted with "harness error in <step>", task blocked, posted, logged, worktree removed', async () => {
+    const seen: { path: string; existed: boolean }[] = [];
+    const boom: Step = {
+      name: 'boom',
+      async run(ctx: RunContext) {
+        const path = ctx.workspace?.path ?? '';
+        seen.push({ path, existed: path !== '' && existsSync(path) });
+        throw new Error('kaboom THROW-MARKER');
+      },
+    };
+    const flow = await drive('task-throw', (agents) => agents.queue('judge', judged(true)), {
+      steps: (steps) => {
+        steps.splice(2, 0, boom);
+      },
+    });
+
+    assert.equal(flow.run.ending.kind, 'aborted');
+    assert.equal(flow.run.ending.step, 'boom');
+    assert.equal(flow.run.ending.reason, 'harness error in boom');
+    assert.ok((flow.run.ending.detail ?? '').includes('kaboom THROW-MARKER'));
+    assert.equal(flow.run.harnessError, true);
+    assert.equal(flow.result.harnessError, true);
+
+    assert.equal(flow.run.status, 'blocked');
+    assert.equal(flow.task.status, 'blocked');
+    assert.ok(
+      flow.task.log.some((line) => line.includes('aborted') && line.includes('boom') && line.includes('harness error in boom')),
+      flow.task.log.join('\n'),
+    );
+    const note = lastPost(flow.fx);
+    assert.ok(note.includes('FAC-1') && note.includes('boom') && note.includes('harness error in boom'), note);
+    assert.deepEqual(await (await openRunDir(flow.run.runDir ?? '')).read('ending'), flow.run.ending);
+
+    assert.equal(at(seen, 0).existed, true, 'prepare had created the worktree');
+    assert.equal(normPath(at(seen, 0).path), normPath(worktreeOf(flow.fx)));
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge'], 'no step after the throwing one ran');
+  });
+
+  it('an agent runner that throws inside implement is a harness error in implement, with the same exit', async () => {
+    const flow = await drive('task-throw-agent', (agents) => {
+      agents.queue('judge', judged(true)).queue('implement', () => {
+        throw new Error('runner exploded');
+      });
+    });
+    assert.equal(flow.run.ending.kind, 'aborted');
+    assert.equal(flow.run.ending.step, 'implement');
+    assert.equal(flow.run.ending.reason, 'harness error in implement');
+    assert.equal(flow.task.status, 'blocked');
+    assert.ok(lastPost(flow.fx).includes('FAC-1') && lastPost(flow.fx).includes('implement'));
+    assert.equal(existsSync(worktreeOf(flow.fx)), false);
+  });
+
+  it('the exit routine still sets the status, logs and removes the worktree when posting to the thread fails', async () => {
+    const fx = await fixture('task-exit-post-fails');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const deaf: Channel = {
+      ack: (thread, messageTs) => fx.channel.ack(thread, messageTs),
+      readThread: (thread) => fx.channel.readThread(thread),
+      async post() {
+        throw new Error('slack is down');
+      },
+    };
+    const boom: Step = {
+      name: 'boom',
+      async run() {
+        throw new Error('kaboom');
+      },
+    };
+    const deps = { ...pipelineDeps(fx, scriptedAgents()), channel: deaf };
+    const result = await createTaskPipeline(deps, [createPrepareStep({ remote: fx.origin }), boom]).run(task.id, THREAD);
+
+    assert.equal(result.ending.step, 'boom');
+    assert.equal(result.harnessError, true);
+    assert.ok(result.exitErrors.some((line) => line.includes('slack is down')), result.exitErrors.join('\n'));
+    const stored = await fx.tasks.read(task.id);
+    assert.equal(stored.status, 'blocked');
+    assert.ok(stored.log.some((line) => line.includes('harness error in boom')));
+    assert.equal(existsSync(worktreePath(fx.home, task.id, 1)), false);
+  });
+
+  it('run() does not throw for a task that does not exist: the ending is an aborted harness error', async () => {
+    const fx = await fixture('task-unknown');
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents())).run('FAC-99', THREAD);
+    assert.equal(result.taskId, 'FAC-99');
+    assert.equal(result.ending.kind, 'aborted');
+    assert.match(result.ending.reason, /^harness error/);
+    assert.equal(result.harnessError, true);
+  });
+});
+
+describe('ending: suspended (spec §4.1, §10)', () => {
+  it('leaves the task in-progress and posts what the run waits for', async () => {
+    const fx = await fixture('task-suspend');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const signOff: Step = {
+      name: 'sign-off',
+      async run() {
+        return { kind: 'suspend', waitingFor: 'approval of the plan WAITING-MARKER' };
+      },
+    };
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [createPrepareStep({ remote: fx.origin }), signOff]).run(task.id, THREAD);
+
+    assert.equal(result.ending.kind, 'suspended');
+    assert.equal(result.ending.step, 'sign-off');
+    assert.equal(result.status, 'in-progress');
+    assert.equal(result.harnessError, false, result.exitErrors.join('\n'));
+    assert.equal((await fx.tasks.read(task.id)).status, 'in-progress');
+    assert.equal(fx.channel.posts.length, 1);
+    const note = at(postTexts(fx), 0);
+    assert.ok(note.includes(task.id), note);
+    assert.ok(note.includes('approval of the plan WAITING-MARKER'), note);
+  });
+});
+
+describe('run directories of one task (spec §6)', () => {
+  it('a second run of the same task gets runs/<ID>/2 and its own log line', async () => {
+    const fx = await fixture('task-second-run');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    const agents = scriptedAgents().queue('judge', judged(false, [], 'Too vague.'), judged(false, [], 'Still too vague.'));
+    const pipeline = createTaskPipeline(pipelineDeps(fx, agents));
+    const first = await pipeline.run(task.id, THREAD);
+    const second = await pipeline.run(task.id, THREAD);
+
+    assert.equal(normPath(first.runDir ?? ''), normPath(join(fx.home, 'runs', task.id, '1')));
+    assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', task.id, '2')));
+    assert.deepEqual(await (await openRunDir(first.runDir ?? '')).read('ending'), first.ending);
+    assert.deepEqual(await (await openRunDir(second.runDir ?? '')).read('ending'), second.ending);
+    assert.equal(second.ending.reason, 'Still too vague.');
+    assert.equal(normPath(at(agents.callsTo('judge'), 1).transcriptPath), normPath(join(fx.home, 'runs', task.id, '2', 'agent-judge.jsonl')));
+    const log = (await fx.tasks.read(task.id)).log;
+    assert.ok(log.some((line) => line.includes('run 1')), log.join('\n'));
+    assert.ok(log.some((line) => line.includes('run 2')), log.join('\n'));
+  });
+});

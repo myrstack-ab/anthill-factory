@@ -2,15 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
+import type { ThreadMessage, ThreadRef } from '../src/channel/channel.js';
 import { createConsoleChannel } from '../src/channel/console.js';
 import type { ConsoleChannel } from '../src/channel/console.js';
-import type { ProjectConfig } from '../src/config.js';
+import type { FactoryConfig, ProjectConfig } from '../src/config.js';
 import { branchName, createWorktree, ensureClone, worktreePath } from '../src/git/workspace.js';
 import type { Workspace } from '../src/git/workspace.js';
 import { createTaskRunDir } from '../src/runs/rundir.js';
 import { createTaskStore } from '../src/tasks/store.js';
 import type { TaskStore } from '../src/tasks/store.js';
-import type { CriterionMethod, RunContext, Task } from '../src/types.js';
+import type { PipelineDeps } from '../src/pipeline/task.js';
+import type { ReviewArtifact } from '../src/report.js';
+import type { ExtractedRequest } from '../src/steps/extract.js';
+import type { AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, Task } from '../src/types.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
 // Git configuration for every git process this test process starts, directly or
@@ -307,4 +311,178 @@ export async function addWorkspace(fx: Fixture, ctx: TaskRunContext): Promise<Wo
   });
   ctx.workspace = workspace;
   return workspace;
+}
+
+// ---- Pipelines with a scripted agent runner ----
+
+/** The thread every pipeline test runs on; its ts is the ts of the first message. */
+export const THREAD: ThreadRef = { channel: 'C0123ABCD', threadTs: '1734251000.001200' };
+
+/** Message timestamps of the test thread, in order. `TS1` is the thread ts. */
+export const TS1 = '1734251000.001200';
+export const TS2 = '1734251033.004500';
+export const TS3 = '1734251090.007700';
+
+/** A ts that no message of the test thread has. */
+export const TS_UNKNOWN = '1700000000.000001';
+
+/** A factory config over the fixture's home: dry-run, one distinct model name per agent step. */
+export function factoryConfig(fx: Fixture): FactoryConfig {
+  return {
+    home: fx.home,
+    taskPrefix: 'FAC',
+    slack: { channels: {} },
+    models: { extract: 'model-extract', judge: 'model-judge', implement: 'model-implement', review: 'model-review' },
+    dryRun: true,
+  };
+}
+
+/** Writes the JSON thread file the fixture's console channel reads. */
+export async function writeThread(fx: Fixture, messages: ThreadMessage[]): Promise<void> {
+  await writeFile(join(fx.root, 'thread.json'), JSON.stringify(messages, null, 2), 'utf8');
+}
+
+/** A one-message thread asking for the default change. */
+export function defaultThread(): ThreadMessage[] {
+  return [{ ts: TS1, user: 'U1', text: 'The greeting should address the whole world, not just say hello.' }];
+}
+
+/** The texts posted to the console channel, in order. */
+export function postTexts(fx: Fixture): string[] {
+  return fx.channel.posts.map((post) => post.text);
+}
+
+export type AnyAgentRequest = AgentRequest<unknown>;
+export type AnyAgentResult = AgentResult<unknown>;
+
+/** One scripted answer: a result, or a function that acts on the request (writes files) and returns one. */
+export type AgentScript = AnyAgentResult | ((req: AnyAgentRequest) => AnyAgentResult | Promise<AnyAgentResult>);
+
+/**
+ * A fake `AgentRunner`: answers each request with the next result queued for
+ * its step name and records every request. A request for a step with an empty
+ * queue throws, so an unexpected agent call surfaces as a harness error.
+ */
+export interface ScriptedAgents extends AgentRunner {
+  /** Every request received, in order. */
+  calls: AnyAgentRequest[];
+  /** Appends answers to the queue of a step. */
+  queue(step: string, ...scripts: AgentScript[]): ScriptedAgents;
+  /** The requests received for one step, in order. */
+  callsTo(step: string): AnyAgentRequest[];
+  /** The step names of the requests received, in order. */
+  order(): string[];
+  /** Queued answers of a step not yet consumed. */
+  remaining(step: string): number;
+}
+
+export function scriptedAgents(): ScriptedAgents {
+  const queues = new Map<string, AgentScript[]>();
+  const calls: AnyAgentRequest[] = [];
+  const agents: ScriptedAgents = {
+    calls,
+    queue(step, ...scripts) {
+      const queue = queues.get(step) ?? [];
+      queue.push(...scripts);
+      queues.set(step, queue);
+      return agents;
+    },
+    callsTo: (step) => calls.filter((call) => call.step === step),
+    order: () => calls.map((call) => call.step),
+    remaining: (step) => queues.get(step)?.length ?? 0,
+    async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
+      const request = req as unknown as AnyAgentRequest;
+      calls.push(request);
+      const next = queues.get(req.step)?.shift();
+      if (next === undefined) throw new Error(`scripted agents: no result queued for step ${req.step}`);
+      const result = typeof next === 'function' ? await next(request) : next;
+      return result as AgentResult<T>;
+    },
+  };
+  return agents;
+}
+
+/** An agent `ok` result. */
+export function okResult(output: unknown, costUsd = 0.01): AnyAgentResult {
+  return { kind: 'ok', output, costUsd };
+}
+
+export const DEFAULT_TITLE = 'Greet the whole world';
+export const DEFAULT_DESCRIPTION = 'The greeting should address the whole world. DESCRIPTION-MARKER-5d1e';
+
+/** One extracted request; default the change the fake project's `GOOD_CHANGE` implements. */
+export function request(sourceTs: string, overrides: Partial<ExtractedRequest> = {}): ExtractedRequest {
+  return { sourceTs, title: DEFAULT_TITLE, type: 'tweak', description: DEFAULT_DESCRIPTION, ...overrides };
+}
+
+/** The `extract` agent's answer. */
+export function extracted(...requests: ExtractedRequest[]): AnyAgentResult {
+  return okResult({ requests });
+}
+
+/** The `judge` agent's answer. */
+export function judged(
+  auto: boolean,
+  criteria: { method: CriterionMethod; text: string }[] = DEFAULT_CRITERIA,
+  reason = auto ? 'A one-line change with a test.' : 'The request does not say which greeting is meant.',
+): AnyAgentResult {
+  return okResult({ auto, reason, criteria });
+}
+
+/** A marker only the implementer's summary carries. */
+export const SUMMARY_MARKER = 'IMPLEMENTER-SUMMARY-MARKER-7f3a';
+
+/**
+ * A fake `implement` agent: applies the change to the worktree it is given
+ * (`req.cwd`), leaves it uncommitted and returns a summary.
+ */
+export function implementing(change: Change, summary = `Changed the greeting. ${SUMMARY_MARKER}`): AgentScript {
+  return async (req) => {
+    if (req.cwd === undefined) throw new Error('fake implement: the request has no cwd');
+    await applyChange(req.cwd, change);
+    return okResult({ summary });
+  };
+}
+
+/** A review of `DEFAULT_CRITERIA` that passes: the `test` criterion met, the `human` one left to a person. */
+export const PASSING_REVIEW: ReviewArtifact = {
+  criteria: [
+    { n: 1, verdict: 'met', evidence: 'tests/world.test.js' },
+    { n: 2, verdict: 'cannot-tell', evidence: 'src/greet.js', manualSteps: 'Run the program and read the greeting aloud.' },
+  ],
+  scopeFindings: [],
+  summary: 'The greeting now addresses the world; a test covers it.',
+};
+
+/** The `review` agent's answer: `PASSING_REVIEW` with whole top-level keys replaced. */
+export function reviewed(overrides: Partial<ReviewArtifact> = {}): AnyAgentResult {
+  return okResult({ ...PASSING_REVIEW, ...overrides });
+}
+
+/** A new test file's content that passes at the base commit too: it does not exercise the change. */
+export const VACUOUS_TEST = GREET_TEST;
+
+/** Pipeline dependencies over the fixture: dry-run, the console channel, the local "remote". */
+export function pipelineDeps(fx: Fixture, agents: AgentRunner, project: ProjectConfig = fakeProject()): PipelineDeps {
+  return { factory: factoryConfig(fx), project, channel: fx.channel, agents, tasks: fx.tasks, remote: fx.origin };
+}
+
+/**
+ * The contents of the data blocks with a label in a rendered prompt: the text
+ * between `=====BEGIN <label> <id>=====` and the `=====END <label> <id>=====`
+ * line carrying the same id.
+ */
+export function dataBlocks(text: string, label: string): string[] {
+  const pattern = new RegExp(`^=====BEGIN ${label} (\\S+)=====\\n([\\s\\S]*?)\\n=====END ${label} \\1=====$`, 'gm');
+  return [...text.matchAll(pattern)].map((match) => match[2] ?? '');
+}
+
+/** A rendered prompt with every data block (begin line to matching end line) cut out. */
+export function withoutDataBlocks(text: string): string {
+  return text.replace(/^=====BEGIN (\S+) (\S+)=====\n[\s\S]*?\n=====END \1 \2=====$/gm, '');
+}
+
+/** True when a rendered text still holds a `{{name}}` placeholder. */
+export function hasPlaceholder(text: string): boolean {
+  return /\{\{\s*[A-Za-z][\w-]*\s*\}\}/.test(text);
 }
