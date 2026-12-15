@@ -1,6 +1,6 @@
 #!/usr/bin/env -S npx tsx
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createConsoleChannel } from './channel/console.js';
@@ -9,23 +9,33 @@ import {
   SLACK_BOT_TOKEN,
   SlackConfigError,
   createSlackListener,
+  createSlackTokenChannel,
   readSlackTokens,
 } from './channel/slack.js';
 import type { Mention } from './channel/slack.js';
+import type { Channel } from './channel/channel.js';
 import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
+import { createTaskPipeline } from './pipeline/task.js';
+import type { TaskRunResult } from './pipeline/task.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
+import { parseTaskSource } from './steps/file.js';
+import { createTaskStore } from './tasks/store.js';
 
 const USAGE = `Usage:
   factory slack [--config <factory.yml>]
   factory run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
+  factory retry <task-id> [--config <factory.yml>] [--dry-run]
 
   slack    Listen for mentions of the bot in the Slack channels of factory.yml
            and run the full process on each mentioned thread, one at a time.
            Needs SLACK_BOT_TOKEN and SLACK_APP_TOKEN (environment or ./.env).
   run      Run the full process on a JSON file of thread messages
            ([{ "ts", "user", "text" }, …]); replies are printed to stdout.
+  retry    Start a new run of one task whose status is blocked or triaged. Replies
+           go to the task's source thread: Slack (needs SLACK_BOT_TOKEN), or
+           stdout for a task filed by "run".
 
 Options:
   --thread <file>    the thread file
@@ -44,12 +54,94 @@ function summarise(result: ThreadRunResult, out: (line: string) => void): void {
   out(`thread: ${ending.kind}${ending.kind === 'completed' ? '' : ` at ${ending.step} — ${ending.reason}`}`);
   if (ending.detail !== undefined && ending.kind === 'aborted') out(ending.detail);
   for (const error of result.errors) out(`thread: ${error}`);
-  for (const task of result.tasks) {
-    const e = task.ending;
-    out(`${task.taskId}: ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [status ${task.status}] ${task.runDir ?? ''}`.trimEnd());
-    if (task.harnessError && e.detail !== undefined) out(e.detail);
-    for (const error of task.exitErrors) out(`${task.taskId}: exit routine — ${error}`);
+  for (const task of result.tasks) summariseTask(task, out);
+}
+
+function summariseTask(task: TaskRunResult, out: (line: string) => void): void {
+  const e = task.ending;
+  out(`${task.taskId}: ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [status ${task.status}] ${task.runDir ?? ''}`.trimEnd());
+  if (task.harnessError && e.detail !== undefined) out(e.detail);
+  for (const error of task.exitErrors) out(`${task.taskId}: exit routine — ${error}`);
+}
+
+/**
+ * Takes the Slack token variables out of the environment (after loading `./.env` when it exists)
+ * and returns them: commands and agents the harness starts inherit this process's environment,
+ * and the tokens stay out of it.
+ */
+function takeSlackEnv(): Record<string, string | undefined> {
+  const envFile = resolve('.env');
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  const taken = {
+    [SLACK_BOT_TOKEN]: process.env[SLACK_BOT_TOKEN],
+    [SLACK_APP_TOKEN]: process.env[SLACK_APP_TOKEN],
+  };
+  delete process.env[SLACK_BOT_TOKEN];
+  delete process.env[SLACK_APP_TOKEN];
+  return taken;
+}
+
+/** The statuses `factory retry` accepts. */
+const RETRY_STATUSES: readonly string[] = ['blocked', 'triaged'];
+
+/**
+ * `factory retry`: a new run of the task pipeline for one task whose status is `blocked` or
+ * `triaged` (spec §4.3). Replies go to the task's source thread: stdout when the source channel
+ * is the console channel, the Slack thread otherwise.
+ */
+async function retryCommand(args: string[]): Promise<number> {
+  let values: { config?: string; 'dry-run'?: boolean };
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({
+      args,
+      options: { config: { type: 'string' }, 'dry-run': { type: 'boolean' } },
+      allowPositionals: true,
+    }));
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
   }
+  const [taskId, ...extra] = positionals;
+  if (taskId === undefined) throw new UsageError('retry: <task-id> is required');
+  if (extra.length > 0) throw new UsageError(`retry: unexpected argument: ${extra[0]}`);
+
+  const configFile = resolve(values.config ?? 'factory.yml');
+  const loaded = await loadFactoryConfig(configFile);
+  const factory = values['dry-run'] === true ? { ...loaded, dryRun: true } : loaded;
+
+  const tasks = createTaskStore(factory.home, factory.taskPrefix);
+  if (!existsSync(join(tasks.dir, `${taskId}.md`))) throw new UsageError(`retry: task not found: ${taskId}`);
+  const task = await tasks.read(taskId);
+  if (!RETRY_STATUSES.includes(task.status)) {
+    throw new UsageError(`retry: ${task.id} has status ${task.status}; only a blocked or triaged task can be retried`);
+  }
+  const source = parseTaskSource(task.source);
+  if (source === undefined) throw new UsageError(`retry: ${task.id} has no source thread (source: ${task.source})`);
+
+  const project = await loadProjectConfig(projectConfigPath(configFile, task.project));
+
+  let channel: Channel;
+  if (source.thread.channel === CONSOLE_CHANNEL_ID) {
+    // The task pipeline only posts; the console channel's thread file is never read.
+    channel = createConsoleChannel('');
+  } else {
+    // Posting needs the bot token only; there is no Socket Mode connection.
+    const botToken = takeSlackEnv()[SLACK_BOT_TOKEN]?.trim();
+    if (botToken === undefined || botToken === '') {
+      throw new SlackConfigError(`${SLACK_BOT_TOKEN} is not set (environment or .env)`);
+    }
+    channel = createSlackTokenChannel(botToken, {
+      linkPrefixes: [`https://github.com/${project.repo}/pull/`],
+    });
+  }
+
+  const agents = createSdkAgentRunner({
+    stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+  });
+  const pipeline = createTaskPipeline({ factory, project, channel, agents, tasks });
+  const result = await pipeline.run(task.id, source.thread);
+  summariseTask(result, (line) => console.log(line));
+  return result.harnessError ? 1 : 0;
 }
 
 /** `factory run`: the thread pipeline and the task runs over a thread file, with the console channel. */
@@ -130,13 +222,7 @@ async function slackCommand(args: string[]): Promise<number> {
     projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name)));
   }
 
-  const envFile = resolve('.env');
-  if (existsSync(envFile)) process.loadEnvFile(envFile);
-  const tokens = readSlackTokens();
-  // Commands and agents the harness starts inherit this process's environment; the Slack
-  // tokens stay out of it.
-  delete process.env[SLACK_BOT_TOKEN];
-  delete process.env[SLACK_APP_TOKEN];
+  const tokens = readSlackTokens(takeSlackEnv());
 
   const out = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
   const listener = createSlackListener({
@@ -194,6 +280,9 @@ export async function main(argv: string[]): Promise<number> {
 
       case 'slack':
         return await slackCommand(rest);
+
+      case 'retry':
+        return await retryCommand(rest);
 
       case undefined:
       case 'help':

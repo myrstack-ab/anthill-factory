@@ -1,4 +1,3 @@
-import { oneLine } from '../agents/prompt.js';
 import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
@@ -25,9 +24,20 @@ export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>
   return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
 }
 
+/** The thread message listing the blocked tasks a thread run starts again. */
+export function retryMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>[]): string {
+  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}`);
+  return `Retrying ${tasks.length} blocked ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
+}
+
+/** The text on one line: whitespace runs become one space. Nothing is cut (spec §4.3). */
+function flat(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 /**
  * The thread message for a thread pipeline that did not complete, or
- * undefined for a completed one (which posts `filedMessage` instead).
+ * undefined for a completed one (which posts `filedMessage` and `retryMessage` instead).
  */
 export function threadEndingMessage(ending: RunEnding): string | undefined {
   switch (ending.kind) {
@@ -36,21 +46,26 @@ export function threadEndingMessage(ending: RunEnding): string | undefined {
     case 'stopped':
       if (ending.step === 'extract') return NOTHING_TO_ACT_ON_MESSAGE;
       if (ending.step === 'file') return NO_NEW_REQUESTS_MESSAGE;
-      return `Nothing filed: ${oneLine(ending.reason)}`;
+      return `Nothing filed: ${flat(ending.reason)}`;
     case 'aborted':
-      return `Could not process this thread: ${ending.step} — ${oneLine(ending.reason)}`;
+      return `Could not process this thread: ${ending.step} — ${flat(ending.reason)}`;
     case 'suspended':
-      return `Waiting at ${ending.step} — ${oneLine(ending.reason)}`;
+      return `Waiting at ${ending.step} — ${flat(ending.reason)}`;
   }
 }
 
-/** How one thread run went: the thread pipeline's ending and one result per filed task, in order. */
+/**
+ * How one thread run went: the thread pipeline's ending and one result per task run — the filed
+ * tasks in order, then the retried ones.
+ */
 export interface ThreadRunResult {
   ending: RunEnding;
   /** The thread run directory; undefined when the run failed before one existed. */
   runDir: string | undefined;
   /** Ids of the tasks filed by this run. */
   filed: string[];
+  /** Ids of the thread's blocked tasks this run started again. */
+  retried: string[];
   tasks: TaskRunResult[];
   /** True when harness code failed in the thread pipeline, in a task run, or while posting. */
   harnessError: boolean;
@@ -71,7 +86,7 @@ export interface ThreadPipeline {
   steps: Step[];
   /** The task pipeline each filed task runs through; its `steps` array is live too. */
   taskPipeline: TaskPipeline;
-  /** Runs the thread pipeline, posts its outcome, then runs every filed task. It never throws. */
+  /** Runs the thread pipeline, posts its outcome, then runs every filed task and every blocked task of the thread. It never throws. */
   run(thread: ThreadRef, options?: ThreadRunOptions): Promise<ThreadRunResult>;
 }
 
@@ -79,7 +94,8 @@ export interface ThreadPipeline {
  * Builds both pipelines for a set of dependencies. A run reads the thread,
  * extracts the change requests and files the new ones; it then posts the
  * filed tasks to the thread and runs one task pipeline per filed task,
- * sequentially. A thread pipeline that stops or aborts posts a short note.
+ * sequentially, followed by a new run of every task from the thread whose
+ * status is `blocked` (spec §3). A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -105,6 +121,8 @@ export function createThreadPipeline(
       let ending: RunEnding;
       let filed: string[] = [];
       let filedTasks: Task[] = [];
+      let retried: string[] = [];
+      let retriedTasks: Task[] = [];
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
         const ctx: RunContext = {
@@ -119,12 +137,17 @@ export function createThreadPipeline(
         };
         ending = await runPipeline(steps, ctx);
         if (ending.kind === 'completed') {
-          filed = (await run.read<FiledArtifact>('filed')).taskIds;
+          const artifact = await run.read<FiledArtifact>('filed');
+          filed = artifact.taskIds;
+          retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
+          retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
         }
       } catch (err) {
         filed = [];
         filedTasks = [];
+        retried = [];
+        retriedTasks = [];
         ending = {
           kind: 'aborted',
           step: 'thread-pipeline',
@@ -143,10 +166,13 @@ export function createThreadPipeline(
 
       const note = threadEndingMessage(ending);
       if (note !== undefined) await post(note);
-      else if (filedTasks.length > 0) await post(filedMessage(filedTasks));
+      else {
+        if (filedTasks.length > 0) await post(filedMessage(filedTasks));
+        if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
+      }
 
       const results: TaskRunResult[] = [];
-      for (const taskId of filed) {
+      for (const taskId of [...filed, ...retried]) {
         results.push(await taskPipeline.run(taskId, thread));
       }
 
@@ -154,6 +180,7 @@ export function createThreadPipeline(
         ending,
         runDir: run?.path,
         filed,
+        retried,
         tasks: results,
         harnessError: isHarnessError(ending) || errors.length > 0 || results.some((r) => r.harnessError),
         errors,

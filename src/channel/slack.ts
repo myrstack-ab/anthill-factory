@@ -1,4 +1,4 @@
-import { App } from '@slack/bolt';
+import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
 import type { Channel, ThreadMessage, ThreadRef } from './channel.js';
 
@@ -73,6 +73,7 @@ export interface SlackWebApi {
   reactions: Pick<webApi.WebClient['reactions'], 'add'>;
   conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
   chat: Pick<webApi.WebClient['chat'], 'postMessage'>;
+  auth: Pick<webApi.WebClient['auth'], 'test'>;
 }
 
 export interface SlackChannelOptions {
@@ -94,12 +95,33 @@ function platformError(err: unknown): string | undefined {
 /**
  * The `Channel` over the Slack Web API.
  * - `ack` adds the `eyes` reaction to the message (a reaction that is already there is not an error).
- * - `readThread` returns every message of the thread, oldest first, as `{ ts, user, text }`;
- *   `user` is the author's user id, or the bot id for a bot message.
+ * - `readThread` returns the messages of the thread, oldest first, as `{ ts, user, text }`;
+ *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
+ *   the client is authenticated as are never among them: its identity is resolved with
+ *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
  * - `post` sends the text, neutralised, as a reply in the thread.
  */
 export function createSlackChannel(client: SlackWebApi, options: SlackChannelOptions = {}): Channel {
   const linkPrefixes = options.linkPrefixes ?? [];
+
+  let self: Promise<{ userId: string | undefined; botId: string | undefined }> | undefined;
+  const resolveSelf = (): Promise<{ userId: string | undefined; botId: string | undefined }> => {
+    if (self === undefined) {
+      const pending = client.auth.test().then((identity) => {
+        if (identity.user_id === undefined && identity.bot_id === undefined) {
+          throw new Error('slack: auth.test returned neither a user id nor a bot id');
+        }
+        return { userId: identity.user_id, botId: identity.bot_id };
+      });
+      // A failed lookup is not remembered; the next read asks again.
+      pending.catch(() => {
+        if (self === pending) self = undefined;
+      });
+      self = pending;
+    }
+    return self;
+  };
+
   return {
     async ack(thread: ThreadRef, messageTs: string): Promise<void> {
       try {
@@ -110,6 +132,7 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     },
 
     async readThread(thread: ThreadRef): Promise<ThreadMessage[]> {
+      const own = await resolveSelf();
       const seen = new Set<string>();
       const messages: ThreadMessage[] = [];
       let cursor: string | undefined;
@@ -123,6 +146,8 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
         for (const message of page.messages ?? []) {
           if (message.ts === undefined || seen.has(message.ts)) continue;
           seen.add(message.ts);
+          if (own.userId !== undefined && message.user === own.userId) continue;
+          if (own.botId !== undefined && message.bot_id === own.botId) continue;
           messages.push({
             ts: message.ts,
             user: message.user ?? message.bot_id ?? 'unknown',
@@ -146,6 +171,14 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
       });
     },
   };
+}
+
+/**
+ * The `Channel` over a Web API client built from the bot token alone: no Socket Mode connection,
+ * no listener. Building it makes no network call.
+ */
+export function createSlackTokenChannel(botToken: string, options: SlackChannelOptions = {}): Channel {
+  return createSlackChannel(new slackWebApi.WebClient(botToken), options);
 }
 
 // ---- mentions ----

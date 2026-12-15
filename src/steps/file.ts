@@ -1,10 +1,15 @@
 import type { RunContext, Step, StepResult } from '../types.js';
 import type { RequestsArtifact } from './extract.js';
 
-/** The `filed` artifact: the ids of the tasks created, and the requests skipped because their source already had a task. */
+/**
+ * The `filed` artifact: the ids of the tasks created, the requests skipped because their source
+ * already had a task, and the ids of the thread's `blocked` tasks, which get a new run.
+ */
 export interface FiledArtifact {
   taskIds: string[];
   skipped: { source: string; taskId: string; title: string }[];
+  /** Tasks from this thread whose status was `blocked` when the step started, ordered by id number. */
+  retry?: string[];
 }
 
 export const NO_NEW_REQUESTS = 'no new requests';
@@ -14,10 +19,21 @@ export function taskSource(thread: { channel: string; threadTs: string }, messag
   return `slack:${thread.channel}/${thread.threadTs}/${messageTs}`;
 }
 
+/** The thread and message of a task's `source`, or undefined when the text is not a source. */
+export function parseTaskSource(
+  source: string,
+): { thread: { channel: string; threadTs: string }; messageTs: string } | undefined {
+  const match = /^slack:([^/]+)\/([^/]+)\/([^/]+)$/.exec(source);
+  if (match === null) return undefined;
+  return { thread: { channel: match[1]!, threadTs: match[2]! }, messageTs: match[3]! };
+}
+
 /**
  * The `file` step: writes one task (`status: new`) per request whose source
  * had no task when the step started. Several requests from one message share
- * a source and are all filed in the run that first sees that message.
+ * a source and are all filed in the run that first sees that message. The
+ * thread's `blocked` tasks are listed for a new run (spec §3). With no task
+ * created and none blocked the step stops (`no new requests`).
  */
 export const fileStep: Step = {
   name: 'file',
@@ -25,11 +41,16 @@ export const fileStep: Step = {
     const { requests } = await ctx.run.read<RequestsArtifact>('requests');
 
     const existing = new Map<string, string>();
+    const retry: string[] = [];
     for (const task of await ctx.tasks.list()) {
       if (!existing.has(task.source)) existing.set(task.source, task.id);
+      const from = parseTaskSource(task.source)?.thread;
+      if (task.status === 'blocked' && from?.channel === ctx.thread.channel && from.threadTs === ctx.thread.threadTs) {
+        retry.push(task.id);
+      }
     }
 
-    const artifact: FiledArtifact = { taskIds: [], skipped: [] };
+    const artifact: FiledArtifact = { taskIds: [], skipped: [], retry };
     for (const request of requests) {
       const source = taskSource(ctx.thread, request.sourceTs);
       const taskId = existing.get(source);
@@ -49,7 +70,7 @@ export const fileStep: Step = {
     }
 
     await ctx.run.write('filed', artifact);
-    if (artifact.taskIds.length === 0) return { kind: 'stop', reason: NO_NEW_REQUESTS };
+    if (artifact.taskIds.length === 0 && retry.length === 0) return { kind: 'stop', reason: NO_NEW_REQUESTS };
     return { kind: 'continue' };
   },
 };

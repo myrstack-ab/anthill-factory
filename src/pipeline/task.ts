@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { oneLine } from '../agents/prompt.js';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import { removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
@@ -85,30 +84,43 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
     case 'completed':
       return undefined;
     case 'stopped':
-      return `${taskId}: filed, not implemented automatically — ${oneLine(ending.reason)}`;
+      return `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}`;
     case 'aborted':
-      return `${taskId}: aborted at ${ending.step} — ${oneLine(ending.reason)}`;
+      return `${taskId}: aborted at ${ending.step} — ${flat(ending.reason)}`;
     case 'suspended':
-      return `${taskId}: waiting at ${ending.step} — ${oneLine(ending.reason)}`;
+      return `${taskId}: waiting at ${ending.step} — ${flat(ending.reason)}`;
   }
 }
 
-interface ExitPlan {
-  status: TaskStatus;
-  log: string;
+/** The text on one line: whitespace runs become one space. Nothing is cut (spec §4.3). */
+function flat(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
 }
 
-function exitPlan(run: string, ending: RunEnding, pr: PrArtifact | undefined): ExitPlan {
+/**
+ * The exit routine's log line (spec §4.3): `<run>: <ending> at <step>`, followed by ` — <reason>`
+ * unless `reasonLogged` says a step of the run already logged that reason. A completed run logs
+ * its pull request instead.
+ */
+export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolean, pr?: PrArtifact): string {
+  if (ending.kind === 'completed') {
+    if (pr !== undefined && pr.url === null) return `${run}: dry run completed, no pull request`;
+    return `${run}: pull request opened${pr ? ` — ${pr.url}` : ''}`;
+  }
+  const reason = flat(ending.reason);
+  return `${run}: ${ending.kind} at ${ending.step}${reasonLogged || reason === '' ? '' : ` — ${reason}`}`;
+}
+
+function exitStatus(ending: RunEnding, pr: PrArtifact | undefined): TaskStatus {
   switch (ending.kind) {
     case 'completed':
-      if (pr !== undefined && pr.url === null) return { status: 'triaged', log: `${run}: dry run completed, no pull request` };
-      return { status: 'validation', log: `${run}: pull request opened${pr ? ` — ${pr.url}` : ''}` };
+      return pr !== undefined && pr.url === null ? 'triaged' : 'validation';
     case 'stopped':
-      return { status: 'triaged', log: `${run}: stopped at ${ending.step} — ${oneLine(ending.reason)}` };
+      return 'triaged';
     case 'aborted':
-      return { status: 'blocked', log: `${run}: aborted at ${ending.step} — ${oneLine(ending.reason)}` };
+      return 'blocked';
     case 'suspended':
-      return { status: 'in-progress', log: `${run}: suspended at ${ending.step} — waiting for ${oneLine(ending.reason)}` };
+      return 'in-progress';
   }
 }
 
@@ -119,12 +131,14 @@ interface ExitInput {
   taskId: string;
   ending: RunEnding;
   run: (RunDir & { n: number }) | undefined;
+  /** How many log entries the task had when the run started; undefined when the task was never read. */
+  logStart: number | undefined;
   workspacePath: string | undefined;
 }
 
 /**
  * The single exit routine of a task run (spec §4.3): records the ending in
- * the run directory, sets the task status, appends a log line, posts to the
+ * the run directory, sets the task status, appends one log line, posts to the
  * thread and removes the worktree (branches are kept). Each action is
  * attempted even when an earlier one failed; failures are returned.
  */
@@ -145,11 +159,20 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
       if (await run.has('pr')) pr = await run.read<PrArtifact>('pr');
     });
   }
-  const plan = exitPlan(run !== undefined ? `run ${run.n}` : 'run', ending, pr);
+  const status = exitStatus(ending, pr);
 
   if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
-  await attempt('set status', () => tasks.update(taskId, { status: plan.status }));
-  await attempt('append log', () => tasks.appendLog(taskId, plan.log));
+  await attempt('set status', () => tasks.update(taskId, { status }));
+  await attempt('append log', async () => {
+    // Each fact is logged once: the reason is left out when a step of this run already logged it.
+    const reason = flat(ending.reason);
+    let reasonLogged = false;
+    if (input.logStart !== undefined && reason !== '') {
+      const logged = (await tasks.read(taskId)).log.slice(input.logStart);
+      reasonLogged = logged.some((entry) => entry.includes(reason));
+    }
+    await tasks.appendLog(taskId, exitLogLine(run !== undefined ? `run ${run.n}` : 'run', ending, reasonLogged, pr));
+  });
 
   const message = taskEndingMessage(taskId, ending);
   if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message));
@@ -165,7 +188,7 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     await attempt('remove worktree', () => removeWorktree(repoPath(home, deps.project.name), path));
   }
 
-  return { status: plan.status, errors };
+  return { status, errors };
 }
 
 export interface TaskPipeline {
@@ -188,8 +211,10 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       let run: (RunDir & { n: number }) | undefined;
       let ctx: RunContext | undefined;
       let ending: RunEnding;
+      let logStart: number | undefined;
       try {
         const task = await tasks.read(taskId);
+        logStart = task.log.length;
         run = await createTaskRunDir(deps.factory.home, taskId);
         ctx = {
           factory: deps.factory,
@@ -212,7 +237,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         };
       }
 
-      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, workspacePath: ctx?.workspace?.path });
+      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path });
       return {
         taskId,
         ending,

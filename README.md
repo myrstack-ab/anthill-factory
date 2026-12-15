@@ -93,6 +93,16 @@ Runs the same process without Slack on a JSON file of thread messages
 (`[{ "ts": "1700000000.000100", "user": "U1", "text": "…" }, …]`); replies are printed to stdout.
 `--dry-run` writes the verification report and skips the push and the pull request.
 
+```
+npm run factory -- retry <task-id> [--config <factory.yml>] [--dry-run]
+```
+
+Starts a new run of one task whose status is `blocked` or `triaged`; a task with any other status
+is a usage error. The run gets the next run directory `runs/<ID>/<n>/` and its own branch. Replies
+go to the task's source thread: the Slack thread (needs `SLACK_BOT_TOKEN`), or stdout for a task
+filed by `run`. Mentioning the bot again in a thread also starts a new run of every `blocked` task
+from that thread.
+
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 
 ## Where state lives

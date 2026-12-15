@@ -81,7 +81,8 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const criteria = output.criteria
         .map((c) => ({ method: c.method, text: oneLine(c.text, 1000) }))
         .filter((c) => c.text !== '');
-      const agentReason = oneLine(output.reason) || (output.auto ? 'routine change' : 'no reason given');
+      // The reason is kept whole (spec §4.3); only its whitespace is collapsed to one line.
+      const agentReason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
       const override = output.auto ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
       const auto = output.auto && override === undefined;
       const reason = override ?? agentReason;
