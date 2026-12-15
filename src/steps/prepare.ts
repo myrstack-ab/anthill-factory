@@ -52,10 +52,12 @@ export function createPrepareStep(options: PrepareOptions = {}): Step {
       };
       const repo = await ensureClone(options.remote === undefined ? cloneOptions : { ...cloneOptions, remote: options.remote });
 
+      const runName = basename(ctx.run.path);
+      const runNumber = /^\d+$/.test(runName) ? Number(runName) : 1;
       const workspace = await createWorktree({
         repo,
-        path: worktreePath(ctx.factory.home, id, basename(ctx.run.path)),
-        branch: branchName(id, title),
+        path: worktreePath(ctx.factory.home, id, runName),
+        branch: branchName(id, title, runNumber),
         base: ctx.project.base,
       });
       ctx.workspace = workspace;

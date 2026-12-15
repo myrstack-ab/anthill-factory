@@ -7,7 +7,7 @@ import { matchesAny, requireTaskAndWorkspace, stepTimeoutMs, tailLines } from '.
 
 /** The `prove` artifact. */
 export interface ProveArtifact {
-  /** False when the proof did not run (no `test` criterion, or nothing to run). */
+  /** False when the proof gave no result: no `test` criterion, no test command, failed setup, or a timed-out test command. */
   ran: boolean;
   /** Exit code of the test command at the base commit with the change's test files; null when it did not run. */
   redExitCode: number | null;
@@ -16,6 +16,10 @@ export interface ProveArtifact {
 }
 
 export const PROVE_FINDINGS = 'the new tests pass without the change';
+/** Abort reason prefix when the install command fails in the proof worktree; followed by `: <command>`. */
+export const PROOF_SETUP_FAILED = 'proof setup failed';
+/** Abort reason when the test command times out in the proof worktree. */
+export const PROOF_TIMED_OUT = 'proof inconclusive: test command timed out';
 
 /** The second worktree of a run: the run's worktree path with `-prove` appended. */
 export function proveWorktreePath(workspacePath: string): string {
@@ -23,8 +27,9 @@ export function proveWorktreePath(workspacePath: string): string {
 }
 
 /**
- * The `prove` step: runs the change's test files against the base commit and
- * expects the test command to fail there.
+ * The `prove` step: copies the change's test files onto the base commit in a
+ * second worktree, runs the install command there when configured, then the
+ * test command, and expects the test command to fail.
  */
 export const proveStep: Step = {
   name: 'prove',
@@ -49,6 +54,13 @@ export const proveStep: Step = {
 
     const repo = repoPath(ctx.factory.home, ctx.project.name);
     const redPath = proveWorktreePath(workspace.path);
+    const timeoutMs = stepTimeoutMs(ctx);
+    const inconclusive = async (reason: string, tail: string): Promise<StepResult> => {
+      const artifact: ProveArtifact = { ran: false, redExitCode: null, tail };
+      await ctx.run.write('prove', artifact);
+      return { kind: 'abort', reason, detail: tail };
+    };
+
     let artifact: ProveArtifact;
     try {
       await createDetachedWorktree(repo, redPath, workspace.baseSha);
@@ -57,13 +69,20 @@ export const proveStep: Step = {
         await mkdir(dirname(target), { recursive: true });
         await copyFile(join(workspace.path, file), target);
       }
-      const result = await exec(command, { cwd: redPath, timeoutMs: stepTimeoutMs(ctx) });
+
+      const install = ctx.project.commands.install;
+      if (install !== undefined) {
+        const setup = await exec(install, { cwd: redPath, timeoutMs });
+        if (setup.exitCode !== 0 || setup.timedOut) {
+          const why = setup.timedOut ? 'install timed out' : `install exited ${setup.exitCode}`;
+          return await inconclusive(`${PROOF_SETUP_FAILED}: ${install}`, `${why}\n${tailLines(setup.output)}`.trimEnd());
+        }
+      }
+
+      const result = await exec(command, { cwd: redPath, timeoutMs });
       const tail = tailLines(result.output);
-      artifact = {
-        ran: true,
-        redExitCode: result.exitCode,
-        tail: result.timedOut ? `${tail}\n(timed out)`.trimStart() : tail,
-      };
+      if (result.timedOut) return await inconclusive(PROOF_TIMED_OUT, `${tail}\n(timed out)`.trimStart());
+      artifact = { ran: true, redExitCode: result.exitCode, tail };
     } finally {
       await removeWorktree(repo, redPath);
     }

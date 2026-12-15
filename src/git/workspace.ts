@@ -85,10 +85,15 @@ export function slugify(title: string): string {
     .replace(/-+$/, '');
 }
 
-/** `factory/<ID>-<slug-of-title>` (`factory/<ID>` when the title has no usable characters). */
-export function branchName(taskId: string, title: string): string {
+/**
+ * The branch of task run `run`: `factory/<ID>-<slug-of-title>` for run 1 and
+ * `factory/<ID>-<slug-of-title>-<run>` for a later run. A title with no usable
+ * characters contributes no slug.
+ */
+export function branchName(taskId: string, title: string, run: number = 1): string {
   const slug = slugify(title);
-  return slug ? `factory/${taskId}-${slug}` : `factory/${taskId}`;
+  const name = slug ? `factory/${taskId}-${slug}` : `factory/${taskId}`;
+  return run > 1 ? `${name}-${run}` : name;
 }
 
 // ---- Clone ----
