@@ -1,0 +1,11 @@
+home: ./data
+task-prefix: FAC
+slack:
+  channels:            # channel id → project name
+    C0123ABCD: spark
+models:                # model per agent step
+  extract: haiku
+  judge: sonnet
+  implement: opus
+  review: sonnet
+dry-run: false         # true: open-pr writes the report and skips push and PR

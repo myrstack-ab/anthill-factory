@@ -1,0 +1,16 @@
+name: spark
+repo: Dwight-D/spark         # GitHub owner/name
+base: main
+stack: >                      # free text handed to every agent step
+  Go CLI and MCP server for a personal knowledge graph.
+commands:                     # each optional; an absent command is skipped
+  build: go build ./...
+  lint: go vet ./...
+  test: go test ./...
+tests: ["**/*_test.go"]       # globs identifying test files
+protected: [".github/**", "**/.env*", "go.sum"]
+limits:
+  files: 10
+  lines: 400
+  rewinds: 2
+  step-timeout-minutes: 20
