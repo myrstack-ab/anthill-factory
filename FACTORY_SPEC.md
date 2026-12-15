@@ -127,7 +127,10 @@ set the task status, append a log line, post to the thread, remove the
 worktree (the branch is kept when it was pushed).
 
 Reasons are never shortened: the thread message and the log carry the full
-reason text. Each fact is logged once: the exit routine's log line is
+reason text. An abort that carries a `detail` (the findings of a spent rewind
+budget, a command's output) adds the last 20 lines of the detail to the
+thread message as a code block; the full detail is in the run directory's
+`ending` artifact. Each fact is logged once: the exit routine's log line is
 `run <n>: <ending> at <step>`, followed by ` — <reason>` only when no step
 has already logged that reason (`judge` logs its own verdict and reason).
 
