@@ -1,0 +1,26 @@
+# Slack app manifest for the Anthill Factory bot.
+# api.slack.com/apps → Create New App → From a manifest → pick the workspace → paste this file (YAML).
+display_information:
+  name: Anthill Factory
+  description: Turns feedback in a thread into pull requests. Mention it in the thread.
+features:
+  bot_user:
+    display_name: factory
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read    # receive the app_mention event
+      - channels:history     # read the mentioned thread in a public channel
+      - groups:history       # read the mentioned thread in a private channel
+      - chat:write           # reply in the thread
+      - reactions:write      # acknowledge the mention with a reaction
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+  interactivity:
+    is_enabled: false
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

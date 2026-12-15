@@ -1,15 +1,29 @@
 #!/usr/bin/env -S npx tsx
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createConsoleChannel } from './channel/console.js';
+import {
+  SLACK_APP_TOKEN,
+  SLACK_BOT_TOKEN,
+  SlackConfigError,
+  createSlackListener,
+  readSlackTokens,
+} from './channel/slack.js';
+import type { Mention } from './channel/slack.js';
 import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
+import type { ProjectConfig } from './config.js';
 import { createThreadPipeline } from './pipeline/thread.js';
-import type { ThreadRunResult } from './pipeline/thread.js';
+import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 
 const USAGE = `Usage:
+  factory slack [--config <factory.yml>]
   factory run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
 
+  slack    Listen for mentions of the bot in the Slack channels of factory.yml
+           and run the full process on each mentioned thread, one at a time.
+           Needs SLACK_BOT_TOKEN and SLACK_APP_TOKEN (environment or ./.env).
   run      Run the full process on a JSON file of thread messages
            ([{ "ts", "user", "text" }, …]); replies are printed to stdout.
 
@@ -77,6 +91,99 @@ async function runCommand(args: string[]): Promise<number> {
   return result.harnessError ? 1 : 0;
 }
 
+/** One stdout line for a finished mention run: the thread ending, then each task's ending and status. */
+function runLine(mention: Mention, result: ThreadRunResult): string {
+  const { ending } = result;
+  const parts = [`thread ${ending.kind}${ending.kind === 'completed' ? '' : ` at ${ending.step} — ${ending.reason}`}`];
+  for (const task of result.tasks) {
+    const e = task.ending;
+    parts.push(`${task.taskId} ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [${task.status}]`);
+  }
+  const errors = result.errors.length + result.tasks.reduce((n, task) => n + task.exitErrors.length, 0);
+  if (result.harnessError) parts.push(`harness error${errors > 0 ? ` (${errors} recorded)` : ''}`);
+  if (result.runDir !== undefined) parts.push(result.runDir);
+  return `run ${mention.thread.channel}/${mention.thread.threadTs}: ${parts.join('; ')}`;
+}
+
+/**
+ * `factory slack`: the Socket Mode listener. Each mention in a configured channel is acknowledged
+ * on arrival, then the thread pipeline and the task runs go through the queue, one mention at a
+ * time. Runs until SIGINT or SIGTERM.
+ */
+async function slackCommand(args: string[]): Promise<number> {
+  let values: { config?: string };
+  try {
+    ({ values } = parseArgs({ args, options: { config: { type: 'string' } }, allowPositionals: false }));
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
+
+  const configFile = resolve(values.config ?? 'factory.yml');
+  const factory = await loadFactoryConfig(configFile);
+  const channelIds = Object.keys(factory.slack.channels);
+  if (channelIds.length === 0) {
+    throw new ConfigError(configFile, `${configFile}: slack.channels lists no channel`, 'slack.channels');
+  }
+
+  const projects = new Map<string, ProjectConfig>();
+  for (const name of new Set(Object.values(factory.slack.channels))) {
+    projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name)));
+  }
+
+  const envFile = resolve('.env');
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  const tokens = readSlackTokens();
+  // Commands and agents the harness starts inherit this process's environment; the Slack
+  // tokens stay out of it.
+  delete process.env[SLACK_BOT_TOKEN];
+  delete process.env[SLACK_APP_TOKEN];
+
+  const out = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
+  const listener = createSlackListener({
+    tokens,
+    channels: channelIds,
+    linkPrefixes: [...projects.values()].map((project) => `https://github.com/${project.repo}/pull/`),
+    log: (line) => console.error(`${new Date().toISOString()} ${line}`),
+  });
+
+  const pipelines = new Map<string, ThreadPipeline>();
+  for (const [name, project] of projects) {
+    const agents = createSdkAgentRunner({
+      stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+    });
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents }));
+  }
+
+  await listener.start({
+    async onReceived(mention) {
+      const project = factory.slack.channels[mention.thread.channel];
+      const waiting = listener.queue.pending;
+      out(
+        `mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}` +
+          (waiting > 0 ? ` (queued behind ${waiting})` : ''),
+      );
+      await listener.channel.ack(mention.thread, mention.messageTs);
+    },
+    async onMention(mention) {
+      const name = factory.slack.channels[mention.thread.channel];
+      const pipeline = name === undefined ? undefined : pipelines.get(name);
+      if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
+      const result = await pipeline.run(mention.thread, { runTs: mention.messageTs });
+      out(runLine(mention, result));
+    },
+  });
+  out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
+
+  await new Promise<void>((done) => {
+    process.once('SIGINT', done);
+    process.once('SIGTERM', done);
+  });
+  out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
+  await listener.stop();
+  await listener.queue.idle();
+  return 0;
+}
+
 /** Runs the CLI and returns the process exit code: 0, 1 for a harness error, 2 for a usage or config error. */
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -85,11 +192,8 @@ export async function main(argv: string[]): Promise<number> {
       case 'run':
         return await runCommand(rest);
 
-      // ---- `factory slack` (wave 4): start the Bolt Socket Mode listener here. ----
       case 'slack':
-        console.error('factory slack: not available yet');
-        return 2;
-      // ---- end of the `slack` command placeholder ----
+        return await slackCommand(rest);
 
       case undefined:
       case 'help':
@@ -105,7 +209,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`factory: ${err.message}\n\n${USAGE}`);
       return 2;
     }
-    if (err instanceof ConfigError) {
+    if (err instanceof ConfigError || err instanceof SlackConfigError) {
       console.error(`factory: ${err.message}`);
       return 2;
     }

@@ -1,0 +1,112 @@
+# Anthill Factory
+
+The factory turns product feedback posted in a Slack thread into pull requests against an existing
+codebase: mention the bot in a thread and it files a task per change request, implements the ones
+it can without a human, verifies the result, opens a pull request and posts the link in the thread.
+It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
+
+## Prerequisites
+
+- Node.js 22 or later, and `npm install` run in this directory.
+- `git` on the PATH, able to clone and push to the project repositories.
+- The GitHub CLI `gh`, authenticated (`gh auth status`) with push and pull-request rights on them.
+- Claude Code logged in on this machine, or `ANTHROPIC_API_KEY` set in the environment.
+
+## Slack setup
+
+1. Open <https://api.slack.com/apps>, choose **Create New App → From a manifest**, pick the
+   workspace, and paste [slack-app-manifest.yml](slack-app-manifest.yml).
+2. **Install App → Install to Workspace**. Copy the **Bot User OAuth Token** (`xoxb-…`).
+3. **Basic Information → App-Level Tokens → Generate Token and Scopes**: add the scope
+   `connections:write`, generate, and copy the token (`xapp-…`).
+4. Create `.env` in this directory (git-ignored):
+
+   ```
+   SLACK_BOT_TOKEN=xoxb-…
+   SLACK_APP_TOKEN=xapp-…
+   ```
+
+5. Invite the bot to the channel it serves: `/invite @factory` in that channel.
+6. Copy the channel id (channel name → **View channel details**, at the bottom; it looks like
+   `C0123ABCD`) into `factory.yml`, mapped to a project name:
+
+   ```yaml
+   slack:
+     channels:
+       C0123ABCD: spark
+   ```
+
+The bot acts only on a mention in a listed channel. It connects out to Slack over Socket Mode, so
+it needs no public URL.
+
+## Configuration
+
+`factory.yml` is the installation:
+
+| Key | Meaning |
+|---|---|
+| `home` | The factory home directory (default `./data`), relative to `factory.yml`. |
+| `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
+| `slack.channels` | Channel id → project name. |
+| `models.extract`, `.judge`, `.implement`, `.review` | The model of each agent step. |
+| `dry-run` | `true`: write the verification report, skip the push and the pull request. |
+
+## Adding a project
+
+Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
+`slack.channels`. [projects/spark.yml](projects/spark.yml) is a complete example.
+
+| Key | Meaning |
+|---|---|
+| `name` | The project name. |
+| `repo` | The GitHub repository, `owner/name`. |
+| `base` | The branch pull requests target. |
+| `stack` | Free text describing the codebase, handed to every agent step. |
+| `commands.install`, `.build`, `.lint`, `.test` | Shell commands run in the repository; each is optional and an absent one is skipped. |
+| `tests` | Globs identifying test files. |
+| `protected` | Globs of files a change must not touch. |
+| `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. |
+| `limits.rewinds` | How many times a rejected change goes back to the implementer. |
+| `limits.step-timeout-minutes` | The time limit of one agent step. |
+
+Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
+matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
+process and names the offending key.
+
+## Running
+
+Run from this directory, where `factory.yml` and `.env` are.
+
+```
+npm run factory -- slack [--config <factory.yml>]
+```
+
+Listens for mentions and handles them one at a time; a mention that arrives during a run gets its
+reaction at once and waits its turn. One line per mention and per finished run goes to stdout.
+Ctrl+C stops listening.
+
+```
+npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
+```
+
+Runs the same process without Slack on a JSON file of thread messages
+(`[{ "ts": "1700000000.000100", "user": "U1", "text": "…" }, …]`); replies are printed to stdout.
+`--dry-run` writes the verification report and skips the push and the pull request.
+
+Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
+
+## Where state lives
+
+All runtime state is in the factory home (`home` in `factory.yml`), which git ignores:
+
+```
+<home>/
+  tasks/<ID>.md          task files: description, acceptance criteria, evidence, log
+  tasks/sequence         highest allocated task number
+  runs/<ID>/<n>/         one directory per task run: step artifacts, agent transcripts, report.md, run.json
+  runs/threads/<ts>/     one directory per thread run
+  repos/<project>/       the factory's own clone of each project
+  worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends
+```
+
+A run can be understood from its task file and its run directory alone.
