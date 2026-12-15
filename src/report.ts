@@ -1,6 +1,7 @@
 import type { TimelineEntry } from './runs/rundir.js';
 import type { GateResult } from './steps/gates.js';
 import type { BaselineArtifact } from './steps/prepare.js';
+import { PROVE_TEST_ONLY } from './steps/prove.js';
 import type { ProveArtifact } from './steps/prove.js';
 import type { Task } from './types.js';
 
@@ -72,6 +73,10 @@ export function flakyBaselineLine(command: { name: string; command: string }): s
   return `Baseline: \`${cell(command.command)}\` (${command.name}) failed at the base commit, then passed when run once more (flaky).`;
 }
 
+/** The report's red/green text for a change made only of test files. */
+export const PROOF_NOT_APPLICABLE =
+  'Not applicable: the change is made only of test files, so there is no production change whose absence could turn its tests red. The review is the check on these tests.';
+
 /** Renders `report.md`: the pull request body and the task's evidence. Pure. */
 export function renderReport(input: ReportInput): string {
   const { task, gates, prove, review, rewinds, threadLink } = input;
@@ -129,7 +134,9 @@ export function renderReport(input: ReportInput): string {
   out.push('');
 
   out.push('## Red/green proof', '');
-  if (!prove.ran) {
+  if (!prove.ran && prove.reason === PROVE_TEST_ONLY) {
+    out.push(PROOF_NOT_APPLICABLE);
+  } else if (!prove.ran) {
     out.push(`Not run${prove.tail ? ` (${oneLine(prove.tail)})` : ''}.`);
   } else if (prove.redExitCode === 0) {
     out.push('Failed: the new tests pass without the change (exit code 0 at the base commit).');

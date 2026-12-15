@@ -7,13 +7,18 @@ import { matchesAny, requireTaskAndWorkspace, stepTimeoutMs, tailLines } from '.
 
 /** The `prove` artifact. */
 export interface ProveArtifact {
-  /** False when the proof gave no result: no `test` criterion, no test command, failed setup, or a timed-out test command. */
+  /** False when the proof gave no result: no `test` criterion, a test-only change, no test command, failed setup, or a timed-out test command. */
   ran: boolean;
   /** Exit code of the test command at the base commit with the change's test files; null when it did not run. */
   redExitCode: number | null;
   /** The last 60 lines of that command's output, or the reason the proof did not run. */
   tail: string;
+  /** `PROVE_TEST_ONLY` when the proof does not apply because the change is made only of test files; absent otherwise. */
+  reason?: string;
 }
+
+/** The `reason` of a proof that does not apply: every changed file is a test file. */
+export const PROVE_TEST_ONLY = 'test-only change';
 
 export const PROVE_FINDINGS = 'the new tests pass without the change';
 /** Abort reason prefix when the install command fails in the proof worktree; followed by `: <command>`. */
@@ -29,7 +34,9 @@ export function proveWorktreePath(workspacePath: string): string {
 /**
  * The `prove` step: copies the change's test files onto the base commit in a
  * second worktree, runs the install command there when configured, then the
- * test command, and expects the test command to fail.
+ * test command, and expects the test command to fail. A change made only of
+ * test files has no production change whose absence could turn its tests red:
+ * the proof does not apply and the step continues at once (spec §7.3).
  */
 export const proveStep: Step = {
   name: 'prove',
@@ -45,10 +52,22 @@ export const proveStep: Step = {
     if (!task.acceptance.some((criterion) => criterion.method === 'test')) {
       return skip('not required: no criterion has method test');
     }
+    const changed = await changedFiles(workspace.path, workspace.baseSha);
+    if (changed.length > 0 && changed.every((file) => matchesAny(ctx.project.tests, file.path))) {
+      const artifact: ProveArtifact = {
+        ran: false,
+        redExitCode: null,
+        tail: 'not applicable: the change is made only of test files',
+        reason: PROVE_TEST_ONLY,
+      };
+      await ctx.run.write('prove', artifact);
+      return { kind: 'continue' };
+    }
+
     const command = ctx.project.commands.test;
     if (command === undefined) return skip('not run: the project has no test command');
 
-    const testFiles = (await changedFiles(workspace.path, workspace.baseSha))
+    const testFiles = changed
       .filter((file) => file.status !== 'deleted' && matchesAny(ctx.project.tests, file.path))
       .map((file) => file.path);
 

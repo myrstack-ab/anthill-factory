@@ -6,6 +6,7 @@ import type { ReviewArtifact } from '../report.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { requireTaskAndWorkspace, stepTimeoutMs, tailLines } from './gates.js';
 import type { GatesArtifact } from './gates.js';
+import type { BaselineArtifact } from './prepare.js';
 import type { ProveArtifact } from './prove.js';
 
 /** The `pr` artifact. */
@@ -28,6 +29,8 @@ export const openPrStep: Step = {
     const gates = await ctx.run.read<GatesArtifact>('gates');
     const prove = await ctx.run.read<ProveArtifact>('prove');
     const review = await ctx.run.read<ReviewArtifact>('review');
+    // A run whose steps were replaced may have no baseline; the report then says nothing about it.
+    const baseline = (await ctx.run.has('baseline')) ? await ctx.run.read<BaselineArtifact>('baseline') : undefined;
 
     const report = renderReport({
       task,
@@ -36,6 +39,7 @@ export const openPrStep: Step = {
       review,
       rewinds: rewindHistory(await ctx.run.timeline()),
       threadLink: slackThreadLink(task.source),
+      ...(baseline !== undefined ? { baseline } : {}),
     });
     await writeFile(ctx.run.reportPath, report, 'utf8');
     const evidencePath = reportEvidencePath(ctx.factory.home, ctx.run.reportPath);
