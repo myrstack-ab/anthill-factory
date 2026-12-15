@@ -44,8 +44,11 @@ config file (§8).
   then reads the whole thread the mention is in (or the single message when
   the mention is not in a thread).
 - All bot replies go to that thread.
+- The bot's own messages are never part of the thread the factory reads.
 - A later mention in the same thread files only requests whose source message
-  has no task yet (matched on `source`, §5).
+  has no task yet (matched on `source`, §5), and starts a new run for every
+  task from that thread whose status is `blocked`. A thread with neither ends
+  with `stop` ("no new requests").
 
 ## 4. Runs, steps and outcomes
 
@@ -118,6 +121,15 @@ thread and runs one task pipeline per filed task, sequentially.
 Every task-pipeline ending goes through one exit routine in the harness:
 set the task status, append a log line, post to the thread, remove the
 worktree (the branch is kept when it was pushed).
+
+Reasons are never shortened: the thread message and the log carry the full
+reason text. Each fact is logged once: the exit routine's log line is
+`run <n>: <ending> at <step>`, followed by ` — <reason>` only when no step
+has already logged that reason (`judge` logs its own verdict and reason).
+
+A task run can also be started directly: `factory retry <task-id>` starts a
+new run of the task pipeline for a task whose status is `blocked` or
+`triaged`, posting to the task's source thread.
 
 ## 5. Task model
 
