@@ -2,7 +2,8 @@ home: ./data
 task-prefix: FAC
 slack:
   channels:            # channel id → project name
-    C06RZRMSANB: spark
+    C0CSX82R12A: spark
+    # C06RZRMSANB: portal    # enable once projects/portal.yml exists
 models:                # model per agent step
   extract: haiku
   judge: sonnet
