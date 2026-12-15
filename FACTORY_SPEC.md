@@ -183,6 +183,14 @@ default `./data`, ignored by the code repo's git):
   worktrees/<ID>-<n>/      one git worktree per task run, removed at exit
 ```
 
+The branch of a task run is `factory/<ID>-<slug>` for run 1 and
+`factory/<ID>-<slug>-<n>` for run `n` > 1, so a later run never collides with
+a branch an earlier run pushed.
+
+Globs in the project config (`tests`, `protected`) match forward-slash paths
+relative to the repository root and are anchored there: `go.sum` matches only
+the root file, `**/go.sum` matches it at any depth.
+
 A run directory holds the step artifacts as `<name>.json`, agent transcripts
 as `agent-<step>.jsonl`, `report.md`, and `run.json`.
 
@@ -249,13 +257,18 @@ Runs when any criterion has method `test`; otherwise `continue` at once.
 
 1. Create a second worktree at the base commit.
 2. Copy into it every file from the change that matches a `tests` glob.
-3. Run the project's `test` command there.
+3. Run the project's `install` command there, when configured. A non-zero
+   exit or a timeout aborts the run with reason `proof setup failed: <command>`.
+4. Run the project's `test` command there.
 
-The proof holds when that command exits non-zero (the new tests fail, or fail
-to compile, without the change); `gates` has already shown they pass with it.
-An exit 0 returns `rewind` to `implement` with findings
-`the new tests pass without the change`. The second worktree is removed
-either way. Writes the artifact `prove`: `{ ran, redExitCode, tail }`.
+The proof holds when the `test` command exits non-zero (the new tests fail, or
+fail to compile, without the change); `gates` has already shown they pass
+with it. An exit 0 returns `rewind` to `implement` with findings
+`the new tests pass without the change`. A timeout proves nothing and aborts
+the run with reason `proof inconclusive: test command timed out`. A project
+with no `test` command skips the proof (`ran: false`). The second worktree is
+removed in every case. Writes the artifact `prove`:
+`{ ran, redExitCode, tail }`.
 
 ### 7.4 Review (agent)
 
