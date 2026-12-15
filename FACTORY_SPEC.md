@@ -47,8 +47,12 @@ config file (§8).
 - The bot's own messages are never part of the thread the factory reads.
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every
-  task from that thread whose status is `blocked`. A thread with neither ends
-  with `stop` ("no new requests").
+  task from that thread that is `blocked`, or `triaged` with `auto: no`. A
+  thread with neither ends with `stop` ("no new requests").
+- `judge` always receives the current thread as context next to the task, so
+  an answer given in the thread after an `auto: no` verdict is taken into
+  account by the new run. `judge` may then revise the task's description and
+  acceptance criteria.
 
 ## 4. Runs, steps and outcomes
 
@@ -244,7 +248,10 @@ command passed is never evidence.
 
 **Baseline** (in `prepare`, in the fresh worktree at the base commit): the
 project's `install`, `build`, `lint` and `test` commands (those configured)
-must exit 0. A red baseline aborts the run with reason
+must exit 0. A baseline command that fails is run once more; when the second
+attempt passes, the baseline passes, the `baseline` artifact records
+`flaky: true` for that command, and the verification report says so. A
+baseline that is red twice aborts the run with reason
 `baseline failed: <command>` and is never attributed to the change.
 
 **After `implement`** (the harness first commits all changes in the worktree
