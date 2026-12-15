@@ -1,0 +1,208 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from '../src/config.js';
+import { makeTmpDir, removeTmpDir } from './tmp.js';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** `factory.yml` of spec §8, verbatim. */
+const FACTORY_YML = `home: ./data
+task-prefix: FAC
+slack:
+  channels:            # channel id → project name
+    C0123ABCD: spark
+models:                # model per agent step
+  extract: haiku
+  judge: sonnet
+  implement: opus
+  review: sonnet
+dry-run: false         # true: open-pr writes the report and skips push and PR
+`;
+
+/** `projects/<name>.yml` of spec §8, verbatim. */
+const PROJECT_YML = `name: spark
+repo: Dwight-D/spark         # GitHub owner/name
+base: main
+stack: >                      # free text handed to every agent step
+  Go CLI and MCP server for a personal knowledge graph.
+commands:                     # each optional; an absent command is skipped
+  build: go build ./...
+  lint: go vet ./...
+  test: go test ./...
+tests: ["**/*_test.go"]       # globs identifying test files
+protected: [".github/**", "**/.env*", "go.sum"]
+limits:
+  files: 10
+  lines: 400
+  rewinds: 2
+  step-timeout-minutes: 20
+`;
+
+let root: string;
+
+before(async () => {
+  root = await makeTmpDir('config');
+});
+
+after(async () => {
+  await removeTmpDir(root);
+});
+
+/** Writes `content` to `<fresh dir>/<name>` and returns the file path. */
+async function writeConfig(name: string, content: string): Promise<string> {
+  const dir = await mkdtemp(join(root, 'case-'));
+  const file = join(dir, name);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, content, 'utf8');
+  return file;
+}
+
+/** Asserts the load fails with a ConfigError whose message names the offending key. */
+async function assertInvalid(load: Promise<unknown>, key: string): Promise<void> {
+  await assert.rejects(load, (err: unknown) => {
+    assert.ok(err instanceof ConfigError, `a ConfigError is thrown, got: ${String(err)}`);
+    assert.ok(err.message.includes(key), `the error names the key "${key}": ${err.message}`);
+    return true;
+  });
+}
+
+describe('factory.yml (spec §8)', () => {
+  it('loads the spec sample, kebab-case keys included', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML);
+    const config = await loadFactoryConfig(file);
+
+    assert.equal(config.taskPrefix, 'FAC');
+    assert.deepEqual(config.slack.channels, { C0123ABCD: 'spark' });
+    assert.deepEqual(config.models, { extract: 'haiku', judge: 'sonnet', implement: 'opus', review: 'sonnet' });
+    assert.equal(config.dryRun, false);
+  });
+
+  it('reads dry-run: true', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('dry-run: false', 'dry-run: true'));
+    assert.equal((await loadFactoryConfig(file)).dryRun, true);
+  });
+
+  it('resolves home relative to the config file, not the working directory', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML);
+    const config = await loadFactoryConfig(file);
+    assert.ok(isAbsolute(config.home));
+    assert.equal(config.home, resolve(dirname(file), 'data'));
+    assert.notEqual(config.home, resolve(process.cwd(), 'data'));
+  });
+
+  it('resolves a home that climbs out of the config directory', async () => {
+    const file = await writeConfig('nested/conf/factory.yml', FACTORY_YML.replace('home: ./data', 'home: ../state'));
+    const config = await loadFactoryConfig(file);
+    assert.equal(config.home, resolve(dirname(file), '..', 'state'));
+  });
+
+  it('keeps an absolute home as given', async () => {
+    const absolute = join(root, 'elsewhere', 'home');
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('home: ./data', `home: ${JSON.stringify(absolute)}`));
+    assert.equal((await loadFactoryConfig(file)).home, resolve(absolute));
+  });
+
+  it('defaults home to ./data beside the config file (spec §6)', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('home: ./data\n', ''));
+    assert.equal((await loadFactoryConfig(file)).home, resolve(dirname(file), 'data'));
+  });
+
+  it('fails naming task-prefix when it is missing', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('task-prefix: FAC\n', ''));
+    await assertInvalid(loadFactoryConfig(file), 'task-prefix');
+  });
+
+  it('fails naming the model key that is missing', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('  review: sonnet\n', ''));
+    await assertInvalid(loadFactoryConfig(file), 'review');
+  });
+
+  it('fails naming dry-run when it is not a boolean', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('dry-run: false', 'dry-run: sometimes'));
+    await assertInvalid(loadFactoryConfig(file), 'dry-run');
+  });
+
+  it('fails when the file does not exist', async () => {
+    await assert.rejects(loadFactoryConfig(join(root, 'absent', 'factory.yml')));
+  });
+
+  it('the repo sample factory.yml is valid', async () => {
+    const config = await loadFactoryConfig(join(repoRoot, 'factory.yml'));
+    assert.equal(typeof config.taskPrefix, 'string');
+    assert.ok(isAbsolute(config.home));
+  });
+});
+
+describe('projects/<name>.yml (spec §8)', () => {
+  it('loads the spec sample, kebab-case keys included', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML);
+    const config = await loadProjectConfig(file);
+
+    assert.equal(config.name, 'spark');
+    assert.equal(config.repo, 'Dwight-D/spark');
+    assert.equal(config.base, 'main');
+    assert.match(config.stack, /Go CLI and MCP server for a personal knowledge graph\./);
+    assert.deepEqual(config.commands, { build: 'go build ./...', lint: 'go vet ./...', test: 'go test ./...' });
+    assert.deepEqual(config.tests, ['**/*_test.go']);
+    assert.deepEqual(config.protected, ['.github/**', '**/.env*', 'go.sum']);
+    assert.equal(config.limits.files, 10);
+    assert.equal(config.limits.lines, 400);
+    assert.equal(config.limits.rewinds, 2);
+    assert.equal(config.limits.stepTimeoutMinutes, 20);
+  });
+
+  it('accepts a project with a command left out; the absent command is undefined', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('  lint: go vet ./...\n', ''));
+    const config = await loadProjectConfig(file);
+    assert.equal(config.commands.lint, undefined);
+    assert.equal(config.commands.build, 'go build ./...');
+    assert.equal(config.commands.test, 'go test ./...');
+  });
+
+  it('accepts limits.rewinds 0', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('rewinds: 2', 'rewinds: 0'));
+    assert.equal((await loadProjectConfig(file)).limits.rewinds, 0);
+  });
+
+  it('fails naming limits.files when it is not a number', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('files: 10', 'files: ten'));
+    await assertInvalid(loadProjectConfig(file), 'files');
+  });
+
+  it('fails naming limits.rewinds when it is negative', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('rewinds: 2', 'rewinds: -1'));
+    await assertInvalid(loadProjectConfig(file), 'rewinds');
+  });
+
+  it('fails naming step-timeout-minutes when it is missing', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('  step-timeout-minutes: 20\n', ''));
+    await assertInvalid(loadProjectConfig(file), 'step-timeout-minutes');
+  });
+
+  it('fails naming repo when it is missing', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(/^repo: .*\n/m, ''));
+    await assertInvalid(loadProjectConfig(file), 'repo');
+  });
+
+  it('fails naming tests when it is not a list', async () => {
+    const file = await writeConfig(
+      'projects/spark.yml',
+      PROJECT_YML.replace(/^tests: .*$/m, 'tests: 5'),
+    );
+    await assertInvalid(loadProjectConfig(file), 'tests');
+  });
+
+  it('the project file of a factory lives at projects/<name>.yml beside factory.yml', () => {
+    const factoryFile = join(root, 'install', 'factory.yml');
+    assert.equal(projectConfigPath(factoryFile, 'spark'), join(root, 'install', 'projects', 'spark.yml'));
+  });
+
+  it('the repo sample projects/spark.yml is valid and found through projectConfigPath', async () => {
+    const config = await loadProjectConfig(projectConfigPath(join(repoRoot, 'factory.yml'), 'spark'));
+    assert.equal(config.name, 'spark');
+  });
+});
