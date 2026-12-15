@@ -1,0 +1,148 @@
+import type { TimelineEntry } from './runs/rundir.js';
+import type { GateResult } from './steps/gates.js';
+import type { ProveArtifact } from './steps/prove.js';
+import type { Task } from './types.js';
+
+/** The `review` artifact: what the reviewer agent returns. */
+export interface ReviewArtifact {
+  criteria: { n: number; verdict: 'met' | 'not-met' | 'cannot-tell'; evidence: string; manualSteps?: string }[];
+  scopeFindings: { text: string; blocking: boolean }[];
+  summary: string;
+}
+
+/** One rewind of the run: the step that sent the run back, where to, and why. */
+export interface RewindRecord {
+  from: string;
+  to: string;
+  findings: string;
+}
+
+export interface ReportInput {
+  task: Task;
+  gates: GateResult[];
+  prove: ProveArtifact;
+  review: ReviewArtifact;
+  rewinds: RewindRecord[];
+  /** Link to the Slack thread the task came from. */
+  threadLink: string;
+}
+
+/** The rewinds recorded in a run timeline (`run.json`), in order. */
+export function rewindHistory(timeline: TimelineEntry[]): RewindRecord[] {
+  const records: RewindRecord[] = [];
+  for (const entry of timeline) {
+    if (entry.result.kind === 'rewind') {
+      records.push({ from: entry.step, to: entry.result.to, findings: entry.result.findings });
+    }
+  }
+  return records;
+}
+
+/**
+ * A link to the Slack thread of a task source `slack:<channel>/<thread-ts>/<message-ts>`:
+ * `https://slack.com/archives/<channel>/p<thread-ts digits>`. Any other source is returned as is.
+ */
+export function slackThreadLink(source: string): string {
+  const m = /^slack:([^/]+)\/(\d+)\.(\d+)(?:\/.*)?$/.exec(source);
+  if (!m) return source;
+  return `https://slack.com/archives/${m[1]}/p${m[2]}${m[3]}`;
+}
+
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function cell(text: string): string {
+  const value = oneLine(text).replace(/\|/g, '\\|');
+  return value === '' ? '—' : value;
+}
+
+function firstLine(text: string): string {
+  return text.split(/\r?\n/).find((line) => line.trim() !== '')?.trim() ?? '';
+}
+
+/** Renders `report.md`: the pull request body and the task's evidence. Pure. */
+export function renderReport(input: ReportInput): string {
+  const { task, gates, prove, review, rewinds, threadLink } = input;
+  const verdicts = new Map(review.criteria.map((criterion) => [criterion.n, criterion]));
+  const out: string[] = [];
+
+  out.push(`# ${task.id}: ${oneLine(task.title)}`, '');
+  out.push(`- Task: ${task.id}`);
+  out.push(`- Title: ${oneLine(task.title)}`);
+  out.push(`- Type: ${task.type}`);
+  out.push(`- Slack thread: ${threadLink}`);
+  out.push('');
+
+  out.push('## Acceptance criteria', '');
+  if (task.acceptance.length === 0) {
+    out.push('No criteria.');
+  } else {
+    out.push('| # | Criterion | Method | Verdict | Evidence |', '|---|---|---|---|---|');
+    for (const criterion of task.acceptance) {
+      const verdict = verdicts.get(criterion.n);
+      out.push(
+        `| ${criterion.n} | ${cell(criterion.text)} | ${criterion.method} | ${verdict?.verdict ?? 'not reviewed'} | ${cell(verdict?.evidence ?? '')} |`,
+      );
+    }
+  }
+  out.push('');
+
+  const manual = task.acceptance.filter((criterion) => criterion.method === 'human');
+  out.push('## Manual checks', '');
+  if (manual.length === 0) {
+    out.push('None.');
+  } else {
+    for (const criterion of manual) {
+      const steps = oneLine(verdicts.get(criterion.n)?.manualSteps ?? '');
+      out.push(`- [ ] ${criterion.n}. ${oneLine(criterion.text)}${steps ? ` — ${steps}` : ''}`);
+    }
+  }
+  out.push('');
+
+  out.push('## Gates', '');
+  if (gates.length === 0) {
+    out.push('No gate ran.');
+  } else {
+    out.push('| Gate | Result | Command | Exit code |', '|---|---|---|---|');
+    for (const gate of gates) {
+      const command = gate.command === undefined ? '—' : `\`${cell(gate.command)}\``;
+      out.push(`| ${gate.name} | ${gate.passed ? 'passed' : 'failed'} | ${command} | ${gate.exitCode ?? '—'} |`);
+    }
+  }
+  out.push('');
+
+  out.push('## Red/green proof', '');
+  if (!prove.ran) {
+    out.push(`Not run${prove.tail ? ` (${oneLine(prove.tail)})` : ''}.`);
+  } else if (prove.redExitCode === 0) {
+    out.push('Failed: the new tests pass without the change (exit code 0 at the base commit).');
+  } else {
+    out.push(
+      `Holds: with the change's test files copied onto the base commit, the test command exits ${prove.redExitCode}; the \`test\` gate shows it exits 0 with the change.`,
+    );
+  }
+  out.push('');
+
+  out.push('## Review', '');
+  out.push(review.summary.trim() === '' ? 'No summary.' : review.summary.trim());
+  if (review.scopeFindings.length > 0) {
+    out.push('', 'Scope findings:', '');
+    for (const finding of review.scopeFindings) {
+      out.push(`- ${finding.blocking ? 'blocking' : 'non-blocking'}: ${oneLine(finding.text)}`);
+    }
+  }
+  out.push('');
+
+  out.push('## Rewinds', '');
+  out.push(`Rewinds used: ${rewinds.length}.`);
+  if (rewinds.length > 0) {
+    out.push('');
+    rewinds.forEach((rewind, index) => {
+      out.push(`${index + 1}. \`${rewind.from}\` → \`${rewind.to}\`: ${firstLine(rewind.findings)}`);
+    });
+  }
+  out.push('');
+
+  return out.join('\n');
+}

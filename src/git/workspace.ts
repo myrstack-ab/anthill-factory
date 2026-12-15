@@ -1,0 +1,264 @@
+import { existsSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { exec } from '../exec.js';
+import type { ExecResult } from '../exec.js';
+
+/** Timeout for git commands that do not take one from the caller. */
+export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Longest slug taken from a task title for a branch name. */
+const SLUG_MAX = 40;
+
+// ---- Shell quoting ----
+
+/**
+ * Quotes one argument for the platform shell that `exec` uses (cmd.exe on
+ * Windows, sh elsewhere), so paths with spaces and titles with quotes or shell
+ * metacharacters reach the program unchanged. The argument must be one line.
+ */
+export function quoteArg(arg: string): string {
+  if (process.platform === 'win32') {
+    // Escape for the program's argv parser, then caret-escape for cmd.exe.
+    let a = arg.replace(/(\\*)"/g, '$1$1\\"');
+    a = a.replace(/(\\+)$/, '$1$1');
+    a = `"${a}"`;
+    return a.replace(/[()\][%!^"`<>&|;, *?]/g, '^$&');
+  }
+  return `'${arg.replace(/'/g, `'\\''`)}'`;
+}
+
+// ---- Running git ----
+
+export class GitError extends Error {
+  readonly command: string;
+  readonly exitCode: number;
+  readonly output: string;
+
+  constructor(command: string, result: ExecResult) {
+    const why = result.timedOut ? 'timed out' : `exit ${result.exitCode}`;
+    super(`git failed (${why}): ${command}\n${result.output.trim()}`);
+    this.name = 'GitError';
+    this.command = command;
+    this.exitCode = result.exitCode;
+    this.output = result.output;
+  }
+}
+
+/** Runs `git <args>` in `cwd`; `args` is a ready command-line fragment. Never throws on a non-zero exit. */
+export function gitRaw(cwd: string, args: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
+  return exec(`git ${args}`, { cwd, timeoutMs });
+}
+
+/** Runs `git <args>` in `cwd` and returns its output; throws `GitError` on a non-zero exit. */
+export async function git(cwd: string, args: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
+  const result = await gitRaw(cwd, args, timeoutMs);
+  if (result.exitCode !== 0) throw new GitError(`git ${args}`, result);
+  return result.output;
+}
+
+// ---- Paths and names ----
+
+/** `<home>/repos/<project>` — the factory's own clone of a project. */
+export function repoPath(home: string, project: string): string {
+  return join(home, 'repos', project);
+}
+
+/** `<home>/worktrees/<ID>-<n>` — the worktree of one task run. */
+export function worktreePath(home: string, taskId: string, n: number | string): string {
+  return join(home, 'worktrees', `${taskId}-${n}`);
+}
+
+/** The default clone source of a GitHub `owner/name` repository. */
+export function githubRemote(repo: string): string {
+  return `git@github.com:${repo}.git`;
+}
+
+/** Lower-case words of the title joined with `-`, at most 40 characters. */
+export function slugify(title: string): string {
+  return title
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, SLUG_MAX)
+    .replace(/-+$/, '');
+}
+
+/** `factory/<ID>-<slug-of-title>` (`factory/<ID>` when the title has no usable characters). */
+export function branchName(taskId: string, title: string): string {
+  const slug = slugify(title);
+  return slug ? `factory/${taskId}-${slug}` : `factory/${taskId}`;
+}
+
+// ---- Clone ----
+
+export interface EnsureCloneOptions {
+  home: string;
+  /** Project config name; the clone lives in `<home>/repos/<project>`. */
+  project: string;
+  /** GitHub `owner/name`; the clone source is `git@github.com:<repo>.git` unless `remote` is given. */
+  repo: string;
+  /** Clone source override: any URL or local path git can clone from. Used only when the clone is missing. */
+  remote?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Makes sure the factory's clone of a project exists and is up to date:
+ * clones it when missing, otherwise fetches `origin`. Returns the clone path.
+ */
+export async function ensureClone(options: EnsureCloneOptions): Promise<string> {
+  const path = repoPath(options.home, options.project);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  if (existsSync(join(path, '.git'))) {
+    await fetchOrigin(path, timeoutMs);
+    return path;
+  }
+  const parent = dirname(path);
+  await mkdir(parent, { recursive: true });
+  const source = options.remote ?? githubRemote(options.repo);
+  await git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs);
+  return path;
+}
+
+/** `git fetch origin --prune` in the clone. */
+export async function fetchOrigin(repo: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
+  await git(repo, 'fetch origin --prune', timeoutMs);
+}
+
+/** Resolves a revision to its full commit sha. */
+export async function revParse(cwd: string, rev: string): Promise<string> {
+  const output = await git(cwd, `rev-parse --verify ${quoteArg(`${rev}^{commit}`)}`);
+  const sha = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[0-9a-f]{40,64}$/.test(line))
+    .pop();
+  if (!sha) throw new Error(`git rev-parse ${rev}: no commit sha in output: ${output.trim()}`);
+  return sha;
+}
+
+// ---- Worktrees ----
+
+export interface Workspace {
+  path: string;
+  branch: string;
+  baseSha: string;
+}
+
+export interface CreateWorktreeOptions {
+  /** The project clone (`ensureClone`'s result). */
+  repo: string;
+  /** Where the worktree goes, e.g. `worktreePath(home, id, n)`. */
+  path: string;
+  /** The new branch, e.g. `branchName(id, title)`. An existing local branch of that name is reset. */
+  branch: string;
+  /** Base branch name; the worktree starts at `origin/<base>`. */
+  base: string;
+}
+
+/** Creates a worktree on a new branch starting at `origin/<base>`. */
+export async function createWorktree(options: CreateWorktreeOptions): Promise<Workspace> {
+  const { repo, path, branch, base } = options;
+  const baseSha = await revParse(repo, `origin/${base}`);
+  await removeWorktree(repo, path);
+  await mkdir(dirname(path), { recursive: true });
+  await git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`);
+  return { path, branch, baseSha };
+}
+
+/** Creates a worktree with a detached HEAD at `commit`. */
+export async function createDetachedWorktree(repo: string, path: string, commit: string): Promise<void> {
+  await removeWorktree(repo, path);
+  await mkdir(dirname(path), { recursive: true });
+  await git(repo, `worktree add --detach ${quoteArg(path)} ${quoteArg(commit)}`);
+}
+
+/** Removes a worktree and its directory; does nothing when it does not exist. Branches are kept. */
+export async function removeWorktree(repo: string, path: string): Promise<void> {
+  if (existsSync(path)) {
+    await gitRaw(repo, `worktree remove --force ${quoteArg(path)}`);
+    if (existsSync(path)) await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  await gitRaw(repo, 'worktree prune');
+}
+
+// ---- Commit ----
+
+/**
+ * Stages and commits every change in the worktree (new, modified and deleted
+ * files). Returns false when there was nothing to commit.
+ */
+export async function commitAll(worktree: string, message: string): Promise<boolean> {
+  await git(worktree, 'add -A');
+  const staged = await gitRaw(worktree, 'diff --cached --quiet');
+  if (staged.exitCode === 0) return false;
+  if (staged.exitCode !== 1) throw new GitError('git diff --cached --quiet', staged);
+  const identity = await gitRaw(worktree, 'config user.email');
+  const fallback =
+    identity.exitCode === 0 && identity.output.trim() !== ''
+      ? ''
+      : `-c ${quoteArg('user.name=Anthill Factory')} -c ${quoteArg('user.email=factory@localhost')} `;
+  await git(worktree, `${fallback}commit -m ${quoteArg(message.replace(/\s+/g, ' ').trim())}`);
+  return true;
+}
+
+// ---- Diff ----
+
+/** The committed change as unified diff text: `git diff <baseSha> HEAD`. Empty when there is none. */
+export async function diffFromBase(worktree: string, baseSha: string): Promise<string> {
+  return git(worktree, `-c core.quotepath=false diff --no-color --no-ext-diff ${baseSha} HEAD`);
+}
+
+export type ChangeStatus = 'added' | 'modified' | 'deleted';
+
+export interface ChangedFile {
+  /** Path relative to the repository root, forward slashes. */
+  path: string;
+  status: ChangeStatus;
+  /** Lines added; 0 for a binary file. */
+  added: number;
+  /** Lines removed; 0 for a binary file. */
+  removed: number;
+}
+
+/**
+ * The files that differ between the base commit and HEAD. Renames are reported
+ * as a deleted and an added file.
+ */
+export async function changedFiles(worktree: string, baseSha: string): Promise<ChangedFile[]> {
+  const range = `${baseSha} HEAD`;
+  const flags = '-c core.quotepath=false diff --no-color --no-ext-diff --no-renames';
+  const statusOut = await git(worktree, `${flags} --name-status ${range}`);
+  const numstatOut = await git(worktree, `${flags} --numstat ${range}`);
+
+  const counts = new Map<string, { added: number; removed: number }>();
+  for (const line of numstatOut.split(/\r?\n/)) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
+    if (!m) continue;
+    counts.set(unquotePath(m[3]!), { added: m[1] === '-' ? 0 : Number(m[1]), removed: m[2] === '-' ? 0 : Number(m[2]) });
+  }
+
+  const files: ChangedFile[] = [];
+  for (const line of statusOut.split(/\r?\n/)) {
+    const m = /^([AMDT])\t(.+)$/.exec(line);
+    if (!m) continue;
+    const path = unquotePath(m[2]!);
+    const status: ChangeStatus = m[1] === 'A' ? 'added' : m[1] === 'D' ? 'deleted' : 'modified';
+    const count = counts.get(path) ?? { added: 0, removed: 0 };
+    files.push({ path, status, added: count.added, removed: count.removed });
+  }
+  return files;
+}
+
+/** Sum of lines added and removed over the changed files. */
+export function changedLines(files: ChangedFile[]): number {
+  return files.reduce((sum, file) => sum + file.added + file.removed, 0);
+}
+
+/** Git wraps a path containing special characters in double quotes with C-style escapes. */
+function unquotePath(path: string): string {
+  if (!(path.startsWith('"') && path.endsWith('"') && path.length >= 2)) return path;
+  return path.slice(1, -1).replace(/\\(["\\tn])/g, (_, c: string) => (c === 't' ? '\t' : c === 'n' ? '\n' : c));
+}
