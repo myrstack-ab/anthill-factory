@@ -75,9 +75,35 @@ export function isHarnessError(ending: RunEnding): boolean {
   return ending.kind === 'aborted' && ending.reason.startsWith(HARNESS_ERROR_PREFIX);
 }
 
+/** How many lines of an abort's detail the thread message carries. */
+export const ABORT_DETAIL_LINES = 20;
+/** A longer line of the detail is cut to this many characters in the thread message. */
+export const ABORT_DETAIL_LINE_CHARS = 300;
+
+/**
+ * The last `ABORT_DETAIL_LINES` lines of an abort's detail as a code block (triple backticks) for
+ * the thread message, or undefined when the detail is blank. Blank lines at either end are
+ * dropped, a triple backtick inside the detail becomes `'''` so it cannot close the block, and a
+ * line longer than `ABORT_DETAIL_LINE_CHARS` is cut and ends in `…`. The whole detail is in the
+ * run's `ending` artifact.
+ */
+export function abortDetailBlock(detail: string): string | undefined {
+  const lines = detail.split(/\r\n|\r|\n/).map((line) => line.trimEnd());
+  while (lines.length > 0 && lines[0] === '') lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  if (lines.length === 0) return undefined;
+  const tail = lines
+    .slice(-ABORT_DETAIL_LINES)
+    .map((line) => line.replaceAll('```', "'''"))
+    .map((line) => (line.length > ABORT_DETAIL_LINE_CHARS ? `${line.slice(0, ABORT_DETAIL_LINE_CHARS - 1)}…` : line));
+  return ['```', ...tail, '```'].join('\n');
+}
+
 /**
  * The thread message the exit routine posts for a task ending, or undefined
  * when it posts none: a completed run was already announced by the `report` step.
+ * An abort that carries a detail has the detail's last lines below the reason,
+ * as a code block (spec §4.3).
  */
 export function taskEndingMessage(taskId: string, ending: RunEnding): string | undefined {
   switch (ending.kind) {
@@ -85,8 +111,10 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
       return undefined;
     case 'stopped':
       return `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}`;
-    case 'aborted':
-      return `${taskId}: aborted at ${ending.step} — ${flat(ending.reason)}`;
+    case 'aborted': {
+      const block = ending.detail === undefined ? undefined : abortDetailBlock(ending.detail);
+      return `${taskId}: aborted at ${ending.step} — ${flat(ending.reason)}${block === undefined ? '' : `\n${block}`}`;
+    }
     case 'suspended':
       return `${taskId}: waiting at ${ending.step} — ${flat(ending.reason)}`;
   }

@@ -14,9 +14,14 @@ export interface BaselineCommandResult {
   timedOut: boolean;
   /** The last 60 lines of the command output. */
   tail: string;
+  /** True when the command failed on its first attempt and passed when run once more. */
+  flaky?: boolean;
 }
 
-/** The `baseline` artifact: the configured commands that ran at the base commit, in order. */
+/**
+ * The `baseline` artifact: the configured commands that ran at the base commit, in order. Each
+ * entry is the command's last attempt: a command that fails is run once more.
+ */
 export interface BaselineArtifact {
   passed: boolean;
   baseSha: string;
@@ -34,7 +39,9 @@ export interface PrepareOptions {
 /**
  * The `prepare` step: brings the project clone up to date, creates the run's
  * worktree and branch from `origin/<base>`, marks the task `in-progress` and
- * runs the baseline commands in the fresh worktree.
+ * runs the baseline commands in the fresh worktree. A baseline command that
+ * fails is run once more: a pass on the second attempt passes the baseline and
+ * marks the command `flaky`; a second failure aborts the run (spec §7.2).
  */
 export function createPrepareStep(options: PrepareOptions = {}): Step {
   return {
@@ -67,13 +74,19 @@ export function createPrepareStep(options: PrepareOptions = {}): Step {
       for (const name of BASELINE_COMMANDS) {
         const command = ctx.project.commands[name];
         if (command === undefined) continue;
-        const result = await exec(command, { cwd: workspace.path, timeoutMs });
+        let result = await exec(command, { cwd: workspace.path, timeoutMs });
+        let flaky = false;
+        if (result.exitCode !== 0) {
+          result = await exec(command, { cwd: workspace.path, timeoutMs });
+          flaky = result.exitCode === 0;
+        }
         commands.push({
           name,
           command,
           exitCode: result.exitCode,
           timedOut: result.timedOut,
           tail: tailLines(result.output),
+          ...(flaky ? { flaky: true } : {}),
         });
         if (result.exitCode !== 0) {
           const artifact: BaselineArtifact = { passed: false, baseSha: workspace.baseSha, commands };

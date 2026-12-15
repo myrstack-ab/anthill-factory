@@ -1,14 +1,17 @@
 import { z } from 'zod';
-import { callAgent, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
+import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { ensureClone, git, quoteArg } from '../git/workspace.js';
 import { CRITERION_METHODS } from '../types.js';
 import type { CriterionMethod, RunContext, Step, StepResult } from '../types.js';
 import { stepTimeoutMs } from './gates.js';
+import type { ThreadArtifact } from './read-thread.js';
 
 export const judgeSchema = z.object({
   auto: z.boolean(),
   reason: z.string(),
   criteria: z.array(z.object({ method: z.enum(CRITERION_METHODS), text: z.string() })),
+  /** The task description revised from the thread; left out when the description stands. */
+  description: z.string().optional(),
 });
 export type JudgeOutput = z.infer<typeof judgeSchema>;
 
@@ -16,6 +19,8 @@ export type JudgeOutput = z.infer<typeof judgeSchema>;
  * The `judge` artifact: the decision as recorded on the task. `auto` and
  * `reason` differ from the agent's own answer (`agent`) when the harness
  * overruled an `auto: true` that breaks a rule it can check itself.
+ * `description` is the revised description the step wrote to the task; it is
+ * absent when the description was left as it was.
  */
 export interface JudgeArtifact {
   auto: boolean;
@@ -23,6 +28,7 @@ export interface JudgeArtifact {
   criteria: { method: CriterionMethod; text: string }[];
   agent: { auto: boolean; reason: string };
   costUsd: number;
+  description?: string;
 }
 
 export interface JudgeOptions {
@@ -46,9 +52,12 @@ export function autoOverride(criteria: readonly { method: CriterionMethod }[], h
 
 /**
  * The `judge` step: an agent with read access to the project clone (checked
- * out at `origin/<base>`) writes the acceptance criteria and decides `auto`.
- * The step records both on the task, sets it `triaged` and logs the decision;
- * `auto: no` stops the run with the reason.
+ * out at `origin/<base>`) reads the task and the current thread (spec §3),
+ * writes the acceptance criteria and decides `auto`; it may revise the task's
+ * description from the thread. The step reads the thread from the channel and
+ * writes it as the artifact `thread`, records criteria, `auto` and a revised
+ * description on the task, sets it `triaged` and logs the decision; `auto: no`
+ * stops the run with the reason.
  */
 export function createJudgeStep(options: JudgeOptions = {}): Step {
   return {
@@ -57,6 +66,10 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       if (!ctx.task) throw new Error('judge: no task in the run context');
       const task = await ctx.tasks.read(ctx.task.id);
       ctx.task = task;
+
+      const messages = (await ctx.channel.readThread(ctx.thread)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const thread: ThreadArtifact = { channel: ctx.thread.channel, threadTs: ctx.thread.threadTs, messages };
+      await ctx.run.write('thread', thread);
 
       const timeoutMs = stepTimeoutMs(ctx);
       const repo = await ensureClone({
@@ -73,7 +86,11 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         access: 'read',
         cwd: repo,
         schema: judgeSchema,
-        vars: { ...projectVars(ctx.project), task: taskBlock(task) },
+        vars: {
+          ...projectVars(ctx.project),
+          task: taskBlock(task),
+          thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
+        },
       });
       if (!called.ok) return called.result;
 
@@ -87,8 +104,12 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const auto = output.auto && override === undefined;
       const reason = override ?? agentReason;
 
+      const revised = (output.description ?? '').trim();
+      const description = revised !== '' && revised !== task.description.trim() ? revised : undefined;
+
       await ctx.tasks.setAcceptance(task.id, criteria);
-      await ctx.tasks.update(task.id, { auto, status: 'triaged' });
+      await ctx.tasks.update(task.id, { auto, status: 'triaged', ...(description !== undefined ? { description } : {}) });
+      if (description !== undefined) await ctx.tasks.appendLog(task.id, 'judge: description revised');
       ctx.task = await ctx.tasks.appendLog(task.id, auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
 
       const artifact: JudgeArtifact = {
@@ -97,6 +118,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         criteria,
         agent: { auto: output.auto, reason: agentReason },
         costUsd: called.costUsd,
+        ...(description !== undefined ? { description } : {}),
       };
       await ctx.run.write('judge', artifact);
 

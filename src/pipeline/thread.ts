@@ -2,7 +2,7 @@ import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { extractStep } from '../steps/extract.js';
-import { blockedTasksOf, fileStep } from '../steps/file.js';
+import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
 import type { RunContext, RunEnding, Step, Task } from '../types.js';
@@ -24,10 +24,10 @@ export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>
   return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
 }
 
-/** The thread message listing the blocked tasks a thread run starts again. */
+/** The thread message listing the tasks a thread run starts again: blocked ones and ones judged `auto: no`. */
 export function retryMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>[]): string {
   const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}`);
-  return `Retrying ${tasks.length} blocked ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
+  return `Retrying ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
 }
 
 /** The text on one line: whitespace runs become one space. Nothing is cut (spec §4.3). */
@@ -64,7 +64,7 @@ export interface ThreadRunResult {
   runDir: string | undefined;
   /** Ids of the tasks filed by this run. */
   filed: string[];
-  /** Ids of the thread's blocked tasks this run started again. */
+  /** Ids of the thread's tasks this run started again: `blocked`, or `triaged` with `auto: no`. */
   retried: string[];
   tasks: TaskRunResult[];
   /** True when harness code failed in the thread pipeline, in a task run, or while posting. */
@@ -86,7 +86,7 @@ export interface ThreadPipeline {
   steps: Step[];
   /** The task pipeline each filed task runs through; its `steps` array is live too. */
   taskPipeline: TaskPipeline;
-  /** Runs the thread pipeline, posts its outcome, then runs every filed task and every blocked task of the thread. It never throws. */
+  /** Runs the thread pipeline, posts its outcome, then runs every filed task and every task of the thread due a new run. It never throws. */
   run(thread: ThreadRef, options?: ThreadRunOptions): Promise<ThreadRunResult>;
 }
 
@@ -94,9 +94,9 @@ export interface ThreadPipeline {
  * Builds both pipelines for a set of dependencies. A run reads the thread,
  * extracts the change requests and files the new ones; it then posts the
  * filed tasks to the thread and runs one task pipeline per filed task,
- * sequentially, followed by a new run of every task from the thread whose
- * status is `blocked` (spec §3) — also when the steps stopped with no request
- * to file. A thread pipeline that stops or aborts posts a short note.
+ * sequentially, followed by a new run of every task from the thread that is
+ * `blocked`, or `triaged` with `auto: no` (spec §3) — also when the steps
+ * stopped with no request to file. A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -144,11 +144,11 @@ export function createThreadPipeline(
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
         } else if (ending.kind === 'stopped') {
-          // A stop before filing (no request found) still retries the thread's blocked tasks
-          // (spec §3); the run then counts as completed, with nothing filed.
-          const blocked = blockedTasksOf(await tasks.list(), thread);
-          if (blocked.length > 0) {
-            retried = blocked;
+          // A stop before filing (no request found) still starts the thread's blocked and
+          // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
+          const again = rerunTasksOf(await tasks.list(), thread);
+          if (again.length > 0) {
+            retried = again;
             retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
             ending = { kind: 'completed', step: ending.step, reason: 'completed' };
           }

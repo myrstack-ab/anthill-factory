@@ -100,8 +100,9 @@ npm run factory -- retry <task-id> [--config <factory.yml>] [--dry-run]
 Starts a new run of one task whose status is `blocked` or `triaged`; a task with any other status
 is a usage error. The run gets the next run directory `runs/<ID>/<n>/` and its own branch. Replies
 go to the task's source thread: the Slack thread (needs `SLACK_BOT_TOKEN`), or stdout for a task
-filed by `run`. Mentioning the bot again in a thread also starts a new run of every `blocked` task
-from that thread.
+filed by `run`. Mentioning the bot again in a thread also starts a new run of every task from that
+thread that is `blocked`, or `triaged` with `auto: no`. Every run's `judge` reads the thread as it
+stands, so an answer given there is taken into account.
 
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 

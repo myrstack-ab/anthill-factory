@@ -1,5 +1,6 @@
 import type { TimelineEntry } from './runs/rundir.js';
 import type { GateResult } from './steps/gates.js';
+import type { BaselineArtifact } from './steps/prepare.js';
 import type { ProveArtifact } from './steps/prove.js';
 import type { Task } from './types.js';
 
@@ -25,6 +26,8 @@ export interface ReportInput {
   rewinds: RewindRecord[];
   /** Link to the Slack thread the task came from. */
   threadLink: string;
+  /** The run's `baseline` artifact; its flaky commands are named under the gate results. */
+  baseline?: BaselineArtifact;
 }
 
 /** The rewinds recorded in a run timeline (`run.json`), in order. */
@@ -59,6 +62,14 @@ function cell(text: string): string {
 
 function firstLine(text: string): string {
   return text.split(/\r?\n/).find((line) => line.trim() !== '')?.trim() ?? '';
+}
+
+/**
+ * The report line for a baseline command that failed on its first attempt and passed when run
+ * once more.
+ */
+export function flakyBaselineLine(command: { name: string; command: string }): string {
+  return `Baseline: \`${cell(command.command)}\` (${command.name}) failed at the base commit, then passed when run once more (flaky).`;
 }
 
 /** Renders `report.md`: the pull request body and the task's evidence. Pure. */
@@ -109,6 +120,11 @@ export function renderReport(input: ReportInput): string {
       const command = gate.command === undefined ? '—' : `\`${cell(gate.command)}\``;
       out.push(`| ${gate.name} | ${gate.passed ? 'passed' : 'failed'} | ${command} | ${gate.exitCode ?? '—'} |`);
     }
+  }
+  const flaky = (input.baseline?.commands ?? []).filter((command) => command.flaky === true);
+  if (flaky.length > 0) {
+    out.push('');
+    for (const command of flaky) out.push(flakyBaselineLine(command));
   }
   out.push('');
 

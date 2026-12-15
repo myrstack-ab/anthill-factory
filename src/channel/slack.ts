@@ -51,9 +51,26 @@ function escapeControl(text: string): string {
  *
  * A URL that starts with one of `linkPrefixes` is the exception: it is emitted as an explicit Slack
  * link (`<url>`) and stays clickable. Such a URL ends at whitespace, `<`, `>` or `|`, and trailing
- * sentence punctuation is left outside the link. Pure.
+ * sentence punctuation is left outside the link.
+ *
+ * A code block — the text between a pair of triple backticks — keeps its backticks and line breaks
+ * and gets the escaping only: a URL inside it is never turned into a link, so the block shows the
+ * text as written. Triple backticks without a closing pair are ordinary text. Pure.
  */
 export function neutraliseSlackText(text: string, linkPrefixes: readonly string[] = []): string {
+  // Odd parts are the insides of closed code blocks.
+  const parts = text.split('```');
+  const closed = parts.length % 2 === 1 ? parts.length : parts.length - 1;
+  let out = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i > 0) out += '```';
+    const part = parts[i]!;
+    out += i % 2 === 1 && i < closed ? escapeControl(part) : neutraliseProse(part, linkPrefixes);
+  }
+  return out;
+}
+
+function neutraliseProse(text: string, linkPrefixes: readonly string[]): string {
   const prefixes = linkPrefixes.filter((prefix) => prefix !== '');
   let out = '';
   let last = 0;

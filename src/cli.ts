@@ -1,6 +1,6 @@
 #!/usr/bin/env -S npx tsx
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createConsoleChannel } from './channel/console.js';
@@ -16,12 +16,9 @@ import type { Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
-import { createTaskPipeline } from './pipeline/task.js';
-import type { TaskRunResult } from './pipeline/task.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
-import { parseTaskSource } from './steps/file.js';
-import { createTaskStore } from './tasks/store.js';
+import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 
 const USAGE = `Usage:
   factory slack [--config <factory.yml>]
@@ -44,8 +41,7 @@ Options:
   --dry-run          write the verification report, skip the push and the pull request
 `;
 
-/** The channel id in a task's `source` for threads run from a file. */
-export const CONSOLE_CHANNEL_ID = 'console';
+export { CONSOLE_CHANNEL_ID };
 
 class UsageError extends Error {}
 
@@ -54,14 +50,7 @@ function summarise(result: ThreadRunResult, out: (line: string) => void): void {
   out(`thread: ${ending.kind}${ending.kind === 'completed' ? '' : ` at ${ending.step} — ${ending.reason}`}`);
   if (ending.detail !== undefined && ending.kind === 'aborted') out(ending.detail);
   for (const error of result.errors) out(`thread: ${error}`);
-  for (const task of result.tasks) summariseTask(task, out);
-}
-
-function summariseTask(task: TaskRunResult, out: (line: string) => void): void {
-  const e = task.ending;
-  out(`${task.taskId}: ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [status ${task.status}] ${task.runDir ?? ''}`.trimEnd());
-  if (task.harnessError && e.detail !== undefined) out(e.detail);
-  for (const error of task.exitErrors) out(`${task.taskId}: exit routine — ${error}`);
+  for (const task of result.tasks) taskSummaryLines(task).forEach(out);
 }
 
 /**
@@ -81,13 +70,11 @@ function takeSlackEnv(): Record<string, string | undefined> {
   return taken;
 }
 
-/** The statuses `factory retry` accepts. */
-const RETRY_STATUSES: readonly string[] = ['blocked', 'triaged'];
-
 /**
  * `factory retry`: a new run of the task pipeline for one task whose status is `blocked` or
- * `triaged` (spec §4.3). Replies go to the task's source thread: stdout when the source channel
- * is the console channel, the Slack thread otherwise.
+ * `triaged` (spec §4.3), performed by `runRetry` with the real dependencies. Replies go to the
+ * task's source thread: stdout when the source channel is the console channel, the Slack thread
+ * otherwise.
  */
 async function retryCommand(args: string[]): Promise<number> {
   let values: { config?: string; 'dry-run'?: boolean };
@@ -109,39 +96,27 @@ async function retryCommand(args: string[]): Promise<number> {
   const loaded = await loadFactoryConfig(configFile);
   const factory = values['dry-run'] === true ? { ...loaded, dryRun: true } : loaded;
 
-  const tasks = createTaskStore(factory.home, factory.taskPrefix);
-  if (!existsSync(join(tasks.dir, `${taskId}.md`))) throw new UsageError(`retry: task not found: ${taskId}`);
-  const task = await tasks.read(taskId);
-  if (!RETRY_STATUSES.includes(task.status)) {
-    throw new UsageError(`retry: ${task.id} has status ${task.status}; only a blocked or triaged task can be retried`);
-  }
-  const source = parseTaskSource(task.source);
-  if (source === undefined) throw new UsageError(`retry: ${task.id} has no source thread (source: ${task.source})`);
-
-  const project = await loadProjectConfig(projectConfigPath(configFile, task.project));
-
-  let channel: Channel;
-  if (source.thread.channel === CONSOLE_CHANNEL_ID) {
-    // The task pipeline only posts; the console channel's thread file is never read.
-    channel = createConsoleChannel('');
-  } else {
-    // Posting needs the bot token only; there is no Socket Mode connection.
-    const botToken = takeSlackEnv()[SLACK_BOT_TOKEN]?.trim();
-    if (botToken === undefined || botToken === '') {
-      throw new SlackConfigError(`${SLACK_BOT_TOKEN} is not set (environment or .env)`);
-    }
-    channel = createSlackTokenChannel(botToken, {
-      linkPrefixes: [`https://github.com/${project.repo}/pull/`],
-    });
-  }
-
-  const agents = createSdkAgentRunner({
-    stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+  const result = await runRetry(taskId, {
+    factory,
+    project: (name) => loadProjectConfig(projectConfigPath(configFile, name)),
+    channel(thread, project): Channel {
+      // A console thread has no file to read here: `runRetry` gives `judge` an empty thread.
+      if (thread.channel === CONSOLE_CHANNEL_ID) return createConsoleChannel('');
+      // Slack needs the bot token only; there is no Socket Mode connection.
+      const botToken = takeSlackEnv()[SLACK_BOT_TOKEN]?.trim();
+      if (botToken === undefined || botToken === '') {
+        throw new SlackConfigError(`${SLACK_BOT_TOKEN} is not set (environment or .env)`);
+      }
+      return createSlackTokenChannel(botToken, {
+        linkPrefixes: [`https://github.com/${project.repo}/pull/`],
+      });
+    },
+    agents: (project) =>
+      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000) }),
   });
-  const pipeline = createTaskPipeline({ factory, project, channel, agents, tasks });
-  const result = await pipeline.run(task.id, source.thread);
-  summariseTask(result, (line) => console.log(line));
-  return result.harnessError ? 1 : 0;
+  if (result.error !== undefined) throw new UsageError(result.error);
+  for (const line of result.lines) console.log(line);
+  return result.exitCode;
 }
 
 /** `factory run`: the thread pipeline and the task runs over a thread file, with the console channel. */

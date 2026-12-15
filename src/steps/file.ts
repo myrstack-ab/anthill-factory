@@ -3,12 +3,15 @@ import type { RequestsArtifact } from './extract.js';
 
 /**
  * The `filed` artifact: the ids of the tasks created, the requests skipped because their source
- * already had a task, and the ids of the thread's `blocked` tasks, which get a new run.
+ * already had a task, and the ids of the thread's tasks that get a new run.
  */
 export interface FiledArtifact {
   taskIds: string[];
   skipped: { source: string; taskId: string; title: string }[];
-  /** Tasks from this thread whose status was `blocked` when the step started, ordered by id number. */
+  /**
+   * Tasks from this thread that were `blocked`, or `triaged` with `auto: no`, when the step
+   * started, ordered by id number.
+   */
   retry?: string[];
 }
 
@@ -42,11 +45,29 @@ export function blockedTasksOf(
 }
 
 /**
+ * The ids of the tasks from `thread` that a later mention starts again (spec §3): status `blocked`,
+ * or `triaged` with `auto: no`. In the order of `tasks`.
+ */
+export function rerunTasksOf(
+  tasks: readonly { id: string; status: string; auto?: boolean; source: string }[],
+  thread: { channel: string; threadTs: string },
+): string[] {
+  return tasks
+    .filter((task) => {
+      const from = parseTaskSource(task.source)?.thread;
+      if (from?.channel !== thread.channel || from.threadTs !== thread.threadTs) return false;
+      return task.status === 'blocked' || (task.status === 'triaged' && task.auto === false);
+    })
+    .map((task) => task.id);
+}
+
+/**
  * The `file` step: writes one task (`status: new`) per request whose source
  * had no task when the step started. Several requests from one message share
  * a source and are all filed in the run that first sees that message. The
- * thread's `blocked` tasks are listed for a new run (spec §3). With no task
- * created and none blocked the step stops (`no new requests`).
+ * thread's tasks that are `blocked`, or `triaged` with `auto: no`, are listed
+ * for a new run (spec §3). With no task created and none to run again the
+ * step stops (`no new requests`).
  */
 export const fileStep: Step = {
   name: 'file',
@@ -58,7 +79,7 @@ export const fileStep: Step = {
     for (const task of all) {
       if (!existing.has(task.source)) existing.set(task.source, task.id);
     }
-    const retry = blockedTasksOf(all, ctx.thread);
+    const retry = rerunTasksOf(all, ctx.thread);
 
     const artifact: FiledArtifact = { taskIds: [], skipped: [], retry };
     for (const request of requests) {
