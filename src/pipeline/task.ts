@@ -1,0 +1,226 @@
+import { existsSync } from 'node:fs';
+import { oneLine } from '../agents/prompt.js';
+import type { Channel, ThreadRef } from '../channel/channel.js';
+import type { FactoryConfig, ProjectConfig } from '../config.js';
+import { removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
+import { createTaskRunDir } from '../runs/rundir.js';
+import type { RunDir } from '../runs/rundir.js';
+import { gatesStep } from '../steps/gates.js';
+import { implementStep } from '../steps/implement.js';
+import { createJudgeStep } from '../steps/judge.js';
+import { openPrStep } from '../steps/open-pr.js';
+import type { PrArtifact } from '../steps/open-pr.js';
+import { createPrepareStep } from '../steps/prepare.js';
+import { proveStep } from '../steps/prove.js';
+import { reportStep } from '../steps/report.js';
+import { reviewStep } from '../steps/review.js';
+import { createTaskStore } from '../tasks/store.js';
+import type { TaskStore } from '../tasks/store.js';
+import type { AgentRunner, RunContext, RunEnding, Step, TaskStatus } from '../types.js';
+import { runPipeline } from './runner.js';
+
+/** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
+export interface PipelineDeps {
+  factory: FactoryConfig;
+  project: ProjectConfig;
+  channel: Channel;
+  agents: AgentRunner;
+  /** Default: the store under `factory.home` with `factory.taskPrefix`. */
+  tasks?: TaskStore;
+  /** Clone source for the project when the factory has no clone yet. Default `git@github.com:<repo>.git`. */
+  remote?: string;
+}
+
+/** The task store of a set of dependencies. */
+export function tasksOf(deps: PipelineDeps): TaskStore {
+  return deps.tasks ?? createTaskStore(deps.factory.home, deps.factory.taskPrefix);
+}
+
+/**
+ * The task pipeline as an ordered array (spec §4.2): judge, prepare,
+ * implement, gates, prove, review, open-pr, report. Adding a step to the
+ * process is inserting an element.
+ */
+export function taskSteps(options: { remote?: string } = {}): Step[] {
+  const remote = options.remote !== undefined ? { remote: options.remote } : {};
+  return [
+    createJudgeStep(remote),
+    createPrepareStep(remote),
+    implementStep,
+    gatesStep,
+    proveStep,
+    reviewStep,
+    openPrStep,
+    reportStep,
+  ];
+}
+
+/** How one task run went. */
+export interface TaskRunResult {
+  taskId: string;
+  ending: RunEnding;
+  /** The run directory; undefined when the run failed before one existed. */
+  runDir: string | undefined;
+  /** The status the exit routine set. */
+  status: TaskStatus;
+  /** True when harness code failed: a step threw, the pipeline could not start, or part of the exit routine failed. */
+  harnessError: boolean;
+  /** Failures inside the exit routine, one line each; empty normally. */
+  exitErrors: string[];
+}
+
+export const HARNESS_ERROR_PREFIX = 'harness error';
+
+/** True for the ending of a run in which harness code threw. */
+export function isHarnessError(ending: RunEnding): boolean {
+  return ending.kind === 'aborted' && ending.reason.startsWith(HARNESS_ERROR_PREFIX);
+}
+
+/**
+ * The thread message the exit routine posts for a task ending, or undefined
+ * when it posts none: a completed run was already announced by the `report` step.
+ */
+export function taskEndingMessage(taskId: string, ending: RunEnding): string | undefined {
+  switch (ending.kind) {
+    case 'completed':
+      return undefined;
+    case 'stopped':
+      return `${taskId}: filed, not implemented automatically — ${oneLine(ending.reason)}`;
+    case 'aborted':
+      return `${taskId}: aborted at ${ending.step} — ${oneLine(ending.reason)}`;
+    case 'suspended':
+      return `${taskId}: waiting at ${ending.step} — ${oneLine(ending.reason)}`;
+  }
+}
+
+interface ExitPlan {
+  status: TaskStatus;
+  log: string;
+}
+
+function exitPlan(run: string, ending: RunEnding, pr: PrArtifact | undefined): ExitPlan {
+  switch (ending.kind) {
+    case 'completed':
+      if (pr !== undefined && pr.url === null) return { status: 'triaged', log: `${run}: dry run completed, no pull request` };
+      return { status: 'validation', log: `${run}: pull request opened${pr ? ` — ${pr.url}` : ''}` };
+    case 'stopped':
+      return { status: 'triaged', log: `${run}: stopped at ${ending.step} — ${oneLine(ending.reason)}` };
+    case 'aborted':
+      return { status: 'blocked', log: `${run}: aborted at ${ending.step} — ${oneLine(ending.reason)}` };
+    case 'suspended':
+      return { status: 'in-progress', log: `${run}: suspended at ${ending.step} — waiting for ${oneLine(ending.reason)}` };
+  }
+}
+
+interface ExitInput {
+  deps: PipelineDeps;
+  tasks: TaskStore;
+  thread: ThreadRef;
+  taskId: string;
+  ending: RunEnding;
+  run: (RunDir & { n: number }) | undefined;
+  workspacePath: string | undefined;
+}
+
+/**
+ * The single exit routine of a task run (spec §4.3): records the ending in
+ * the run directory, sets the task status, appends a log line, posts to the
+ * thread and removes the worktree (branches are kept). Each action is
+ * attempted even when an earlier one failed; failures are returned.
+ */
+async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; errors: string[] }> {
+  const { deps, tasks, thread, taskId, ending, run } = input;
+  const errors: string[] = [];
+  const attempt = async (what: string, action: () => Promise<unknown>): Promise<void> => {
+    try {
+      await action();
+    } catch (err) {
+      errors.push(`${what}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  let pr: PrArtifact | undefined;
+  if (run !== undefined && ending.kind === 'completed') {
+    await attempt('read pr artifact', async () => {
+      if (await run.has('pr')) pr = await run.read<PrArtifact>('pr');
+    });
+  }
+  const plan = exitPlan(run !== undefined ? `run ${run.n}` : 'run', ending, pr);
+
+  if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
+  await attempt('set status', () => tasks.update(taskId, { status: plan.status }));
+  await attempt('append log', () => tasks.appendLog(taskId, plan.log));
+
+  const message = taskEndingMessage(taskId, ending);
+  if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message));
+
+  const home = deps.factory.home;
+  const paths = new Set<string>();
+  if (input.workspacePath !== undefined) paths.add(input.workspacePath);
+  if (run !== undefined) {
+    const expected = worktreePath(home, taskId, run.n);
+    if (existsSync(expected)) paths.add(expected);
+  }
+  for (const path of paths) {
+    await attempt('remove worktree', () => removeWorktree(repoPath(home, deps.project.name), path));
+  }
+
+  return { status: plan.status, errors };
+}
+
+export interface TaskPipeline {
+  /** The steps, in order. The array is live: insert, replace or remove elements before calling `run`. */
+  steps: Step[];
+  /** Runs one task through the steps and the exit routine. It never throws. */
+  run(taskId: string, thread: ThreadRef): Promise<TaskRunResult>;
+}
+
+/**
+ * Builds the task pipeline for a set of dependencies. Every run gets a new
+ * run directory `<home>/runs/<ID>/<n>` and ends in the exit routine, whatever
+ * the ending — a thrown error included.
+ */
+export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps(deps)): TaskPipeline {
+  const tasks = tasksOf(deps);
+  return {
+    steps,
+    async run(taskId: string, thread: ThreadRef): Promise<TaskRunResult> {
+      let run: (RunDir & { n: number }) | undefined;
+      let ctx: RunContext | undefined;
+      let ending: RunEnding;
+      try {
+        const task = await tasks.read(taskId);
+        run = await createTaskRunDir(deps.factory.home, taskId);
+        ctx = {
+          factory: deps.factory,
+          project: deps.project,
+          channel: deps.channel,
+          thread: { channel: thread.channel, threadTs: thread.threadTs },
+          tasks,
+          agents: deps.agents,
+          run,
+          task,
+          rewinds: 0,
+        };
+        ending = await runPipeline(steps, ctx);
+      } catch (err) {
+        ending = {
+          kind: 'aborted',
+          step: 'task-pipeline',
+          reason: `${HARNESS_ERROR_PREFIX} in the task pipeline`,
+          detail: err instanceof Error ? (err.stack ?? err.message) : String(err),
+        };
+      }
+
+      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, workspacePath: ctx?.workspace?.path });
+      return {
+        taskId,
+        ending,
+        runDir: run?.path,
+        status: exit.status,
+        harnessError: isHarnessError(ending) || exit.errors.length > 0,
+        exitErrors: exit.errors,
+      };
+    },
+  };
+}

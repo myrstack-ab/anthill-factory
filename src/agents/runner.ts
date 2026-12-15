@@ -1,0 +1,259 @@
+import { appendFile, mkdir } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallback, HookJSONOutput, Options } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import type { AgentAccess, AgentRequest, AgentResult, AgentRunner } from '../types.js';
+
+/** The in-process tool an agent calls to give up, as the SDK names it. */
+export const ABORT_TOOL = 'mcp__factory__abort';
+
+const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'Bash'];
+
+/** The built-in tools an access level grants (spec §9.1). */
+export function toolsFor(access: AgentAccess): string[] {
+  if (access === 'none') return [];
+  return access === 'read' ? [...READ_TOOLS] : [...WRITE_TOOLS];
+}
+
+/** The JSON Schema handed to the SDK: the zod schema without the `$schema` key, which the SDK rejects. */
+export function outputJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _dropped, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return rest;
+}
+
+/** The agent's environment: the given one without `GH_TOKEN` and `GITHUB_TOKEN` (any letter case). */
+export function agentEnv(env: Readonly<Record<string, string | undefined>> = process.env): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    const upper = key.toUpperCase();
+    if (upper === 'GH_TOKEN' || upper === 'GITHUB_TOKEN') continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+const GH_COMMAND = /(^|[^\w.-])gh(\.exe)?(?=$|[\s;&|)"'`])/i;
+const GIT_PUSH_OR_REMOTE = /(^|[^\w.-])git(\.exe)?["']?(?=\s)[^\n;&|]*?[\s"'=](push|remote)(?=$|[\s;&|)"'`])/i;
+
+/**
+ * Why a shell command is refused, or undefined when it may run. Refused: any
+ * command line that runs `gh`, and any `git` invocation carrying the word
+ * `push` or `remote`. The match is on the command text and errs towards
+ * refusing (`git log --grep remote` is refused too).
+ */
+export function deniedShellCommand(command: string): string | undefined {
+  if (GH_COMMAND.test(command)) return 'the gh command is not available to this step';
+  if (GIT_PUSH_OR_REMOTE.test(command)) return 'git push and git remote are not available to this step';
+  return undefined;
+}
+
+/** True when `target` (absolute, or relative to `cwd`) is `cwd` or lies below it. */
+export function isInside(cwd: string, target: string): boolean {
+  const rel = relative(resolve(cwd), resolve(cwd, target));
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Why a tool call is refused, or undefined when it may proceed. Shell commands
+ * are checked with `deniedShellCommand`; file tools (`file_path`, `path`, a
+ * `Glob` pattern) must stay inside `cwd`.
+ */
+export function deniedToolCall(cwd: string, toolName: string, input: unknown): string | undefined {
+  if (typeof input !== 'object' || input === null) return undefined;
+  const fields = input as Record<string, unknown>;
+  if (typeof fields.command === 'string') {
+    const reason = deniedShellCommand(fields.command);
+    if (reason !== undefined) return reason;
+  }
+  for (const key of ['file_path', 'path', 'notebook_path']) {
+    const value = fields[key];
+    if (typeof value === 'string' && !isInside(cwd, value)) {
+      return `${key} is outside the working directory; this step works only inside ${cwd}`;
+    }
+  }
+  if (toolName === 'Glob' && typeof fields.pattern === 'string') {
+    const pattern = fields.pattern;
+    const climbs = /(^|[\\/])\.\.([\\/]|$)/.test(pattern);
+    const rooted = isAbsolute(pattern) || /^[\\/]/.test(pattern);
+    if (climbs || (rooted && !isInside(cwd, pattern.replace(/[*?[{].*$/, '')))) {
+      return `pattern reaches outside the working directory; this step works only inside ${cwd}`;
+    }
+  }
+  return undefined;
+}
+
+function denyOutput(reason: string): HookJSONOutput {
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `Refused by the factory harness: ${reason}.`,
+    },
+  };
+}
+
+/** A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. */
+export function createGuardHook(cwd: string): HookCallback {
+  return async (input) => {
+    try {
+      if (input.hook_event_name !== 'PreToolUse') return {};
+      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input);
+      return reason === undefined ? {} : denyOutput(reason);
+    } catch (err) {
+      return denyOutput(`the tool call could not be checked (${err instanceof Error ? err.message : String(err)})`);
+    }
+  };
+}
+
+export interface SdkAgentRunnerOptions {
+  /** Wall-clock budget of one `run` call, both attempts included (`limits.step-timeout-minutes`). */
+  stepTimeoutMs: number;
+  /** Base environment of the agent process. Default `process.env`. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** The SDK entry point. Default the real `query`. */
+  query?: typeof query;
+}
+
+type Attempt =
+  | { kind: 'output'; value: unknown; costUsd: number }
+  | { kind: 'invalid'; message: string; costUsd: number }
+  | { kind: 'abort'; reason: string }
+  | { kind: 'error'; message: string };
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * `AgentRunner` on the Claude Agent SDK (spec §9.1).
+ *
+ * - Built-in tools follow the access level; the only other tool is `abort`.
+ * - `read` and `write` access need `cwd`. A PreToolUse hook keeps file tools
+ *   inside it and, for the shell, refuses `gh`, `git push` and `git remote`.
+ *   This is a rule, not a sandbox.
+ * - The agent's environment has no `GH_TOKEN` / `GITHUB_TOKEN`.
+ * - Every SDK message is appended to `transcriptPath` as one JSON line.
+ * - A call to `abort` wins over any output. An output that fails the schema is
+ *   retried once, then is an error. Exceeding the timeout is an error.
+ */
+export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunner {
+  const runQuery = options.query ?? query;
+
+  async function attempt<T>(req: AgentRequest<T>, prompt: string, deadline: number): Promise<Attempt> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
+
+    let aborted: { reason: string } | undefined;
+    const factory = createSdkMcpServer({
+      name: 'factory',
+      version: '1.0.0',
+      tools: [
+        tool(
+          'abort',
+          'Give up on this step. Call it when the step cannot be completed; give the reason in one or two sentences.',
+          { reason: z.string() },
+          async (args) => {
+            aborted = { reason: args.reason };
+            return { content: [{ type: 'text', text: 'Abort recorded. Stop now.' }] };
+          },
+        ),
+      ],
+    });
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, remaining);
+
+    let stderrTail = '';
+    const tools = toolsFor(req.access);
+    const sdkOptions: Options = {
+      abortController: controller,
+      tools,
+      allowedTools: [...tools, ABORT_TOOL],
+      mcpServers: { factory },
+      permissionMode: 'dontAsk',
+      settingSources: [],
+      persistSession: false,
+      systemPrompt: req.system,
+      model: req.model,
+      env: agentEnv(options.env),
+      outputFormat: { type: 'json_schema', schema: outputJsonSchema(req.schema) },
+      stderr: (data: string) => {
+        stderrTail = (stderrTail + data).slice(-2000);
+      },
+    };
+    if (req.cwd !== undefined) {
+      sdkOptions.cwd = req.cwd;
+      sdkOptions.hooks = { PreToolUse: [{ hooks: [createGuardHook(req.cwd)] }] };
+    }
+
+    let outcome: Attempt | undefined;
+    try {
+      for await (const message of runQuery({ prompt, options: sdkOptions })) {
+        await appendFile(req.transcriptPath, `${JSON.stringify(message)}\n`, 'utf8');
+        if (message.type !== 'result') continue;
+        if (message.subtype === 'success') {
+          outcome = { kind: 'output', value: message.structured_output, costUsd: message.total_cost_usd };
+        } else if (message.subtype === 'error_max_structured_output_retries') {
+          outcome = { kind: 'invalid', message: 'the agent produced no output matching the schema', costUsd: message.total_cost_usd };
+        } else {
+          outcome = { kind: 'error', message: `agent run ended with ${message.subtype}` };
+        }
+      }
+    } catch (err) {
+      if (aborted === undefined && !timedOut) {
+        const tail = stderrTail.trim();
+        return { kind: 'error', message: `agent run failed: ${errorMessage(err)}${tail ? `\n${tail}` : ''}` };
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (aborted !== undefined) return { kind: 'abort', reason: aborted.reason };
+    if (timedOut) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
+    return outcome ?? { kind: 'error', message: 'agent run ended without a result message' };
+  }
+
+  return {
+    async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
+      if (req.access !== 'none' && req.cwd === undefined) {
+        return { kind: 'error', message: `agent step ${req.step}: ${req.access} access needs a working directory` };
+      }
+      try {
+        await mkdir(dirname(req.transcriptPath), { recursive: true });
+      } catch (err) {
+        return { kind: 'error', message: `cannot create the transcript directory: ${errorMessage(err)}` };
+      }
+
+      const deadline = Date.now() + options.stepTimeoutMs;
+      let costUsd = 0;
+      let prompt = req.prompt;
+      let invalid = '';
+
+      for (let n = 1; n <= 2; n++) {
+        const result = await attempt(req, prompt, deadline);
+        if (result.kind === 'abort' || result.kind === 'error') return result;
+        costUsd += result.costUsd;
+        if (result.kind === 'output') {
+          const parsed = req.schema.safeParse(result.value);
+          if (parsed.success) return { kind: 'ok', output: parsed.data, costUsd };
+          invalid = z.prettifyError(parsed.error);
+        } else {
+          invalid = result.message;
+        }
+        prompt = `${req.prompt}\n\nA previous answer to this request was rejected because its output did not match the required schema:\n${invalid}\nReturn an output that matches the schema.`;
+      }
+      return { kind: 'error', message: `agent output failed validation twice: ${invalid}` };
+    },
+  };
+}
+
+function timeoutMessage(timeoutMs: number): string {
+  const minutes = Math.round((timeoutMs / 60_000) * 100) / 100;
+  return `agent step timed out after ${minutes} minutes`;
+}

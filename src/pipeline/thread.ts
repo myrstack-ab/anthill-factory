@@ -1,0 +1,163 @@
+import { oneLine } from '../agents/prompt.js';
+import type { ThreadRef } from '../channel/channel.js';
+import { createThreadRunDir } from '../runs/rundir.js';
+import type { RunDir } from '../runs/rundir.js';
+import { extractStep } from '../steps/extract.js';
+import { fileStep } from '../steps/file.js';
+import type { FiledArtifact } from '../steps/file.js';
+import { readThreadStep } from '../steps/read-thread.js';
+import type { RunContext, RunEnding, Step, Task } from '../types.js';
+import { runPipeline } from './runner.js';
+import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
+import type { PipelineDeps, TaskPipeline, TaskRunResult } from './task.js';
+
+/** The thread pipeline as an ordered array (spec §4.2): read-thread, extract, file. */
+export function threadSteps(): Step[] {
+  return [readThreadStep, extractStep, fileStep];
+}
+
+export const NOTHING_TO_ACT_ON_MESSAGE = 'Nothing to act on in this thread.';
+export const NO_NEW_REQUESTS_MESSAGE = 'No new requests in this thread: every request here already has a task.';
+
+/** The thread message listing the tasks a thread pipeline filed. */
+export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>[]): string {
+  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}`);
+  return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
+}
+
+/**
+ * The thread message for a thread pipeline that did not complete, or
+ * undefined for a completed one (which posts `filedMessage` instead).
+ */
+export function threadEndingMessage(ending: RunEnding): string | undefined {
+  switch (ending.kind) {
+    case 'completed':
+      return undefined;
+    case 'stopped':
+      if (ending.step === 'extract') return NOTHING_TO_ACT_ON_MESSAGE;
+      if (ending.step === 'file') return NO_NEW_REQUESTS_MESSAGE;
+      return `Nothing filed: ${oneLine(ending.reason)}`;
+    case 'aborted':
+      return `Could not process this thread: ${ending.step} — ${oneLine(ending.reason)}`;
+    case 'suspended':
+      return `Waiting at ${ending.step} — ${oneLine(ending.reason)}`;
+  }
+}
+
+/** How one thread run went: the thread pipeline's ending and one result per filed task, in order. */
+export interface ThreadRunResult {
+  ending: RunEnding;
+  /** The thread run directory; undefined when the run failed before one existed. */
+  runDir: string | undefined;
+  /** Ids of the tasks filed by this run. */
+  filed: string[];
+  tasks: TaskRunResult[];
+  /** True when harness code failed in the thread pipeline, in a task run, or while posting. */
+  harnessError: boolean;
+  /** Failures outside the steps (posting to the thread), one line each; empty normally. */
+  errors: string[];
+}
+
+export interface ThreadRunOptions {
+  /**
+   * Names the run directory `<home>/runs/threads/<runTs>`: the ts of the
+   * mention that triggered the run. Default: the thread ts.
+   */
+  runTs?: string;
+}
+
+export interface ThreadPipeline {
+  /** The thread steps, in order. The array is live: insert, replace or remove elements before calling `run`. */
+  steps: Step[];
+  /** The task pipeline each filed task runs through; its `steps` array is live too. */
+  taskPipeline: TaskPipeline;
+  /** Runs the thread pipeline, posts its outcome, then runs every filed task. It never throws. */
+  run(thread: ThreadRef, options?: ThreadRunOptions): Promise<ThreadRunResult>;
+}
+
+/**
+ * Builds both pipelines for a set of dependencies. A run reads the thread,
+ * extracts the change requests and files the new ones; it then posts the
+ * filed tasks to the thread and runs one task pipeline per filed task,
+ * sequentially. A thread pipeline that stops or aborts posts a short note.
+ */
+export function createThreadPipeline(
+  deps: PipelineDeps,
+  steps: Step[] = threadSteps(),
+  taskPipeline: TaskPipeline = createTaskPipeline(deps),
+): ThreadPipeline {
+  const tasks = tasksOf(deps);
+  return {
+    steps,
+    taskPipeline,
+    async run(threadRef: ThreadRef, options: ThreadRunOptions = {}): Promise<ThreadRunResult> {
+      const thread: ThreadRef = { channel: threadRef.channel, threadTs: threadRef.threadTs };
+      const errors: string[] = [];
+      const post = async (text: string): Promise<void> => {
+        try {
+          await deps.channel.post(thread, text);
+        } catch (err) {
+          errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+
+      let run: RunDir | undefined;
+      let ending: RunEnding;
+      let filed: string[] = [];
+      let filedTasks: Task[] = [];
+      try {
+        run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
+        const ctx: RunContext = {
+          factory: deps.factory,
+          project: deps.project,
+          channel: deps.channel,
+          thread,
+          tasks,
+          agents: deps.agents,
+          run,
+          rewinds: 0,
+        };
+        ending = await runPipeline(steps, ctx);
+        if (ending.kind === 'completed') {
+          filed = (await run.read<FiledArtifact>('filed')).taskIds;
+          filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
+        }
+      } catch (err) {
+        filed = [];
+        filedTasks = [];
+        ending = {
+          kind: 'aborted',
+          step: 'thread-pipeline',
+          reason: `${HARNESS_ERROR_PREFIX} in the thread pipeline`,
+          detail: err instanceof Error ? (err.stack ?? err.message) : String(err),
+        };
+      }
+
+      if (run !== undefined) {
+        try {
+          await run.write('ending', ending);
+        } catch (err) {
+          errors.push(`write ending: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
+      const note = threadEndingMessage(ending);
+      if (note !== undefined) await post(note);
+      else if (filedTasks.length > 0) await post(filedMessage(filedTasks));
+
+      const results: TaskRunResult[] = [];
+      for (const taskId of filed) {
+        results.push(await taskPipeline.run(taskId, thread));
+      }
+
+      return {
+        ending,
+        runDir: run?.path,
+        filed,
+        tasks: results,
+        harnessError: isHarnessError(ending) || errors.length > 0 || results.some((r) => r.harnessError),
+        errors,
+      };
+    },
+  };
+}
