@@ -12,6 +12,8 @@ import type { RunContext } from '../../src/types.js';
 import {
   COMMANDS,
   commitToOrigin,
+  countingCommand,
+  executions,
   fakeProject,
   gitOut,
   GREET_SOURCE,
@@ -177,6 +179,7 @@ describe('prepare — baseline (spec §7.2)', () => {
     assert.equal(baseline.passed, false);
     assert.deepEqual(baseline.commands.map((command) => command.name), ['build']);
     assert.equal(baseline.commands[0]?.exitCode, 2);
+    assert.equal(baseline.commands[0]?.flaky, undefined, 'a command that is red twice is not flaky');
   });
 
   it('each of install, build, lint and test failing aborts with that command', async () => {
@@ -226,5 +229,116 @@ describe('prepare — baseline (spec §7.2)', () => {
     assert.equal(ending.reason, `baseline failed: ${failing}`);
     assert.equal(implementRan, false);
     assert.equal(ctx.rewinds, 0);
+  });
+});
+
+describe('prepare — a failing baseline command is run once more (spec §7.2)', () => {
+  let counters = 0;
+
+  /** A counter file in the fixture root: the parent of the temp repo, outside every worktree. */
+  function counterFile(): string {
+    counters += 1;
+    return join(fx.root, `baseline-count-${counters}`);
+  }
+
+  it('a command that fails once and then passes: the baseline passes and the step continues', async () => {
+    const counter = counterFile();
+    const flaky = countingCommand(counter, 1);
+    const ctx = await newRun(fx, { project: fakeProject({ commands: { build: flaky } }) });
+    const result = await createPrepareStep({ remote: fx.origin }).run(ctx);
+
+    assert.deepEqual(result, { kind: 'continue' });
+    assert.equal(executions(counter), 2, 'the command ran twice: the failure and one more attempt');
+    const baseline = await ctx.run.read<BaselineArtifact>('baseline');
+    assert.equal(baseline.passed, true);
+    assert.ok(ctx.workspace, 'the run keeps its workspace');
+  });
+
+  it('the baseline artifact records flaky: true for that command, with the passing second attempt', async () => {
+    const counter = counterFile();
+    const flaky = countingCommand(counter, 1);
+    const ctx = await newRun(fx, { project: fakeProject({ commands: { build: flaky } }) });
+    await createPrepareStep({ remote: fx.origin }).run(ctx);
+
+    const baseline = await ctx.run.read<BaselineArtifact>('baseline');
+    assert.equal(baseline.commands.length, 1, 'one entry per command, not per attempt');
+    const entry = baseline.commands[0];
+    assert.ok(entry);
+    assert.equal(entry.name, 'build');
+    assert.equal(entry.command, flaky);
+    assert.equal(entry.flaky, true);
+    assert.equal(entry.exitCode, 0);
+    assert.match(entry.tail, /attempt 2/);
+  });
+
+  it('only the command that failed once is flagged; the commands after it still run', async () => {
+    const counter = counterFile();
+    const flaky = countingCommand(counter, 1);
+    const project = fakeProject({ commands: { install: noisyCommand(1, 0), build: flaky, lint: COMMANDS.lint, test: COMMANDS.test } });
+    const ctx = await newRun(fx, { project });
+    assert.deepEqual(await createPrepareStep({ remote: fx.origin }).run(ctx), { kind: 'continue' });
+
+    const baseline = await ctx.run.read<BaselineArtifact>('baseline');
+    assert.equal(baseline.passed, true);
+    assert.deepEqual(
+      baseline.commands.map((command) => ({ name: command.name, flaky: command.flaky === true, exitCode: command.exitCode })),
+      [
+        { name: 'install', flaky: false, exitCode: 0 },
+        { name: 'build', flaky: true, exitCode: 0 },
+        { name: 'lint', flaky: false, exitCode: 0 },
+        { name: 'test', flaky: false, exitCode: 0 },
+      ],
+    );
+    for (const command of baseline.commands.filter((entry) => entry.name !== 'build')) {
+      assert.equal('flaky' in command, false, `${command.name} has no flaky field`);
+    }
+  });
+
+  it('a command that passes first time runs once and has no flaky flag', async () => {
+    const counter = counterFile();
+    const passing = countingCommand(counter, 0);
+    const ctx = await newRun(fx, { project: fakeProject({ commands: { build: passing } }) });
+    assert.deepEqual(await createPrepareStep({ remote: fx.origin }).run(ctx), { kind: 'continue' });
+
+    assert.equal(executions(counter), 1, 'a passing command is not run again');
+    const baseline = await ctx.run.read<BaselineArtifact>('baseline');
+    assert.equal(baseline.passed, true);
+    const entry = baseline.commands[0];
+    assert.ok(entry);
+    assert.equal(entry.exitCode, 0);
+    assert.equal('flaky' in entry, false, JSON.stringify(entry));
+  });
+
+  it('a command that fails twice aborts with `baseline failed: <command>` after exactly two attempts', async () => {
+    const counter = counterFile();
+    const red = countingCommand(counter, 2);
+    const ctx = await newRun(fx, { project: fakeProject({ commands: { build: red, test: COMMANDS.test } }) });
+    const result = await createPrepareStep({ remote: fx.origin }).run(ctx);
+
+    assert.equal(result.kind, 'abort');
+    assert.ok(result.kind === 'abort');
+    assert.equal(result.reason, `baseline failed: ${red}`);
+    assert.match(result.detail ?? '', /attempt 2/, 'the detail carries the output of the last attempt');
+    assert.equal(executions(counter), 2, 'no third attempt');
+
+    const baseline = await ctx.run.read<BaselineArtifact>('baseline');
+    assert.equal(baseline.passed, false);
+    assert.deepEqual(baseline.commands.map((command) => command.name), ['build'], 'the commands after it do not run');
+    const entry = baseline.commands[0];
+    assert.ok(entry);
+    assert.notEqual(entry.exitCode, 0);
+    assert.equal('flaky' in entry, false, JSON.stringify(entry));
+  });
+
+  it('a command that would pass on a third attempt still aborts: one retry only', async () => {
+    const counter = counterFile();
+    const red = countingCommand(counter, 2);
+    const ctx = await newRun(fx, { project: fakeProject({ commands: { lint: red } }) });
+    const ending = await runPipeline([createPrepareStep({ remote: fx.origin })], ctx);
+    assert.equal(ending.kind, 'aborted');
+    assert.equal(ending.step, 'prepare');
+    assert.equal(ending.reason, `baseline failed: ${red}`);
+    assert.equal(ctx.rewinds, 0, 'a red baseline is never a rewind');
+    assert.equal(executions(counter), 2);
   });
 });

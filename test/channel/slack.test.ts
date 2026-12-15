@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { ThreadRef } from '../../src/channel/channel.js';
 import { createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE } from '../../src/channel/slack.js';
 import type { SlackWebApi } from '../../src/channel/slack.js';
+import { taskEndingMessage } from '../../src/pipeline/task.js';
 
 // The Web API client is always the fake below: no test opens a connection or
 // calls Slack. Importing the module builds no client.
@@ -284,6 +285,78 @@ describe('neutraliseSlackText — outgoing text (spec §2.6, §3)', () => {
       neutraliseSlackText(`${PR_URL} and ${other}`, [PR_PREFIX, 'https://github.com/owner/other/pull/']),
       `<${PR_URL}> and <${other}>`,
     );
+  });
+});
+
+describe('neutraliseSlackText — the code block of an abort detail stays readable (spec §4.3)', () => {
+  const PR_PREFIX = 'https://github.com/owner/fake/pull/';
+  const PR_URL = 'https://github.com/owner/fake/pull/34';
+  const FENCE = '```';
+  const HEAD = 'FAC-1: aborted at prepare — baseline failed: node run-tests.js';
+  const DETAIL = [
+    'test exited 1',
+    'not ok render.test.js: expected <div> & got <span>',
+    '    at check (tests/render.test.js:3:8)',
+    `  see ${PR_URL} for the earlier attempt`,
+    '<!channel> 1 failed',
+  ];
+  /** The thread message of an abort carrying `DETAIL`. */
+  const MESSAGE =
+    taskEndingMessage('FAC-1', { kind: 'aborted', step: 'prepare', reason: 'baseline failed: node run-tests.js', detail: DETAIL.join('\n') }) ?? '';
+
+  it('the message under test is the reason line followed by the fenced detail', () => {
+    assert.equal(MESSAGE, [HEAD, FENCE, ...DETAIL, FENCE].join('\n'));
+  });
+
+  it('keeps both fences, every line break and the indentation of the block', () => {
+    const lines = neutraliseSlackText(MESSAGE, [PR_PREFIX]).split('\n');
+    assert.equal(lines.length, DETAIL.length + 3);
+    assert.equal(lines[0], HEAD);
+    assert.equal(lines[1], FENCE);
+    assert.equal(lines[lines.length - 1], FENCE);
+    assert.equal(lines[2], 'test exited 1');
+    assert.equal(lines[4], '    at check (tests/render.test.js:3:8)');
+  });
+
+  it('inside the block &, < and > are escaped: Slack shows each line as the command printed it and nothing forms a mention', () => {
+    const lines = neutraliseSlackText(MESSAGE, [PR_PREFIX]).split('\n');
+    assert.equal(lines[3], 'not ok render.test.js: expected &lt;div&gt; &amp; got &lt;span&gt;');
+    assert.equal(lines[6], '&lt;!channel&gt; 1 failed');
+  });
+
+  it('a URL inside the block stays text, also one of a configured link prefix: no link markup shows up in the code', () => {
+    const out = neutraliseSlackText(MESSAGE, [PR_PREFIX]);
+    assert.equal(out.split('\n')[5], `  see ${PR_URL} for the earlier attempt`);
+    assert.ok(!out.includes('<'), out);
+    assert.ok(!out.includes('>'), out);
+  });
+
+  it('the whole neutralised message', () => {
+    assert.equal(
+      neutraliseSlackText(MESSAGE, [PR_PREFIX]),
+      [
+        HEAD,
+        FENCE,
+        'test exited 1',
+        'not ok render.test.js: expected &lt;div&gt; &amp; got &lt;span&gt;',
+        '    at check (tests/render.test.js:3:8)',
+        `  see ${PR_URL} for the earlier attempt`,
+        '&lt;!channel&gt; 1 failed',
+        FENCE,
+      ].join('\n'),
+    );
+  });
+
+  it('the text around a block is neutralised as any other text: escaped, with a configured link kept clickable', () => {
+    const text = `<b>see</b> ${PR_URL}\n${FENCE}\nplain output\n${FENCE}`;
+    assert.equal(neutraliseSlackText(text, [PR_PREFIX]), `&lt;b&gt;see&lt;/b&gt; <${PR_URL}>\n${FENCE}\nplain output\n${FENCE}`);
+  });
+
+  it('the channel posts an abort message with its block intact', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client, { linkPrefixes: [PR_PREFIX] }).post(THREAD, MESSAGE);
+    assert.equal(slack.posted[0]?.text, neutraliseSlackText(MESSAGE, [PR_PREFIX]));
+    assert.equal((slack.posted[0]?.text ?? '').split(FENCE).length - 1, 2);
   });
 });
 

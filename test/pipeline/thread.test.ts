@@ -10,7 +10,7 @@ import { createThreadPipeline, filedMessage, retryMessage, threadEndingMessage, 
 import type { ThreadPipeline } from '../../src/pipeline/thread.js';
 import type { RequestsArtifact } from '../../src/steps/extract.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
-import { blockedTasksOf, parseTaskSource, taskSource } from '../../src/steps/file.js';
+import { blockedTasksOf, parseTaskSource, rerunTasksOf, taskSource } from '../../src/steps/file.js';
 import type { FiledArtifact } from '../../src/steps/file.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import { openRunDir } from '../../src/runs/rundir.js';
@@ -625,24 +625,40 @@ describe('both pipelines end to end — two tasks from one thread (spec §4.2, �
     assert.equal((await fx.tasks.read('FAC-2')).status, 'triaged');
   });
 
-  it('a second mention after the tasks were judged still files no duplicate', async () => {
+  it('a second mention after the task was judged auto: no files no duplicate and judges the task again, in a new run (spec §3)', async () => {
     const fx = await fixture('thread-dup-e2e');
     await writeThread(fx, defaultThread());
     const agents = scriptedAgents()
       .queue('extract', extracted(request(TS1)), extracted(request(TS1)))
-      .queue('judge', judged(false, [], 'Too vague to implement.'));
+      .queue('judge', judged(false, [], 'Too vague to implement.'), judged(false, [], 'Still too vague to implement. SECOND-VERDICT'));
     const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
     const first = await pipeline.run(THREAD);
     assert.deepEqual(first.filed, ['FAC-1']);
     assert.equal((await fx.tasks.read('FAC-1')).status, 'triaged');
+    assert.equal((await fx.tasks.read('FAC-1')).auto, false);
 
     const second = await pipeline.run(THREAD, { runTs: TS2 });
-    assert.equal(second.ending.kind, 'stopped');
-    assert.equal(second.ending.reason, 'no new requests');
-    assert.deepEqual(second.tasks, []);
-    assert.equal((await fx.tasks.list()).length, 1);
-    assert.deepEqual(agents.order(), ['extract', 'judge', 'extract'], 'the judge is not asked again');
-    assert.match(at(postTexts(fx), postTexts(fx).length - 1), /no new requests/i);
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-1']);
+    assert.equal((await fx.tasks.list()).length, 1, 'no duplicate is filed');
+    assert.deepEqual(agents.order(), ['extract', 'judge', 'extract', 'judge'], 'the judge is asked again');
+
+    assert.equal(second.tasks.length, 1);
+    const rerun = at(second.tasks, 0);
+    assert.equal(rerun.ending.kind, 'stopped');
+    assert.equal(rerun.ending.step, 'judge');
+    assert.equal(normPath(rerun.runDir ?? ''), normPath(join(fx.home, 'runs', 'FAC-1', '2')));
+    assert.equal(normPath(at(agents.callsTo('judge'), 1).transcriptPath), normPath(join(fx.home, 'runs', 'FAC-1', '2', 'agent-judge.jsonl')));
+
+    const task = await fx.tasks.read('FAC-1');
+    assert.equal(task.status, 'triaged');
+    assert.equal(task.auto, false);
+    const posts = postTexts(fx);
+    assert.equal(posts.length, 4, posts.join('\n---\n'));
+    assert.equal(at(posts, 2), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.ok(at(posts, 3).includes('FAC-1') && at(posts, 3).includes('Still too vague to implement. SECOND-VERDICT'), at(posts, 3));
+    assert.doesNotMatch(posts.slice(2).join('\n'), /no new requests/i);
   });
 });
 
@@ -694,7 +710,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const posts = laterPosts(fx);
     assert.equal(posts.length, 1, posts.join('\n---\n'));
     const note = at(posts, 0);
-    assert.equal(note, `Retrying 1 blocked task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.equal(note, `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
     assert.ok(!note.includes('FAC-2'), note);
     assert.doesNotMatch(note, /no new requests/i);
     assert.doesNotMatch(note, /filed/i);
@@ -739,7 +755,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const posts = laterPosts(fx);
     assert.equal(posts.length, 2, posts.join('\n---\n'));
     assert.equal(at(posts, 0), 'Filed 1 task:\n- FAC-3 (feature): greet() accepts a name');
-    assert.equal(at(posts, 1), `Retrying 1 blocked task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.equal(at(posts, 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
   });
 
   it('every blocked task of the thread runs again, in id order', async () => {
@@ -749,12 +765,12 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1', 'FAC-2']);
     assert.deepEqual(laterPosts(fx), [
-      `Retrying 2 blocked tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`,
+      `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`,
     ]);
   });
 
   for (const status of ['new', 'triaged', 'in-progress', 'validation', 'done', 'discarded'] as const) {
-    it(`a task with status ${status} does not run again: with no new request the run stops with "no new requests"`, async () => {
+    it(`a task with status ${status} and no auto: no verdict does not run again: with no new request the run stops with "no new requests"`, async () => {
       const { fx, agents, pipeline, taskPipeline } = await afterFirstMention(`thread-no-retry-${status}`, { 'FAC-1': status, 'FAC-2': status });
       agents.queue('extract', extracted(request(TS1), README_REQUEST));
       const second = await pipeline.run(THREAD, { runTs: TS3 });
@@ -801,7 +817,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     assert.equal(second.harnessError, false);
 
     const posts = laterPosts(fx);
-    assert.deepEqual(posts, ['Retrying 1 blocked task:\n- FAC-2 (feature): Mention the greeting in the README']);
+    assert.deepEqual(posts, ['Retrying 1 task:\n- FAC-2 (feature): Mention the greeting in the README']);
     assert.doesNotMatch(posts.join('\n'), /nothing to act on/i);
 
     // The thread run directory: the timeline still shows where the steps stopped; nothing was filed.
@@ -835,6 +851,173 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   });
 });
 
+describe('thread pipeline — a later mention also re-runs the thread\'s triaged tasks with auto: no (spec §3)', () => {
+  type Verdict = { status: TaskStatus; auto?: boolean };
+
+  /**
+   * The state after a first mention: `FAC-1` (from TS1) and `FAC-2` (from TS2)
+   * are filed, with the status and `auto` their task runs would have left.
+   */
+  async function afterFirstMention(label: string, verdicts: { 'FAC-1'?: Verdict; 'FAC-2'?: Verdict }): Promise<FilingRig> {
+    const rig = await filingRig(label, TWO_MESSAGES);
+    rig.agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const first = await rig.pipeline.run(THREAD);
+    assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
+    for (const id of ['FAC-1', 'FAC-2'] as const) {
+      const verdict = verdicts[id];
+      if (verdict === undefined) continue;
+      await rig.fx.tasks.update(id, { status: verdict.status, ...(verdict.auto !== undefined ? { auto: verdict.auto } : {}) });
+    }
+    return rig;
+  }
+
+  const AUTO_NO: Verdict = { status: 'triaged', auto: false };
+
+  it('a triaged auto: no task and no new request: the run completes and the task runs again', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge', { 'FAC-2': AUTO_NO });
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.equal(second.ending.step, 'file');
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-2']);
+    assert.deepEqual(
+      second.tasks.map((task) => task.taskId),
+      ['FAC-2'],
+    );
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
+    assert.equal((await fx.tasks.list()).length, 2, 'no task is filed for a request that has one');
+    assert.deepEqual(postTexts(fx).slice(1), ['Retrying 1 task:\n- FAC-2 (feature): Mention the greeting in the README']);
+    assert.doesNotMatch(postTexts(fx).slice(1).join('\n'), /no new requests/i);
+  });
+
+  it('alongside a blocked task: both run again, in id order, and the filed artifact lists both under retry', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-and-blocked', {
+      'FAC-1': AUTO_NO,
+      'FAC-2': { status: 'blocked', auto: true },
+    });
+    agents.queue('extract', extracted(README_REQUEST, request(TS1)));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1', 'FAC-2']);
+    assert.deepEqual(postTexts(fx).slice(1), [
+      `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`,
+    ]);
+    const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
+    assert.deepEqual(filed.taskIds, []);
+    assert.deepEqual(filed.retry, ['FAC-1', 'FAC-2']);
+  });
+
+  it('alongside a new request: the new request is filed and run first, then the auto: no task runs again', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-and-file', { 'FAC-1': AUTO_NO, 'FAC-2': { status: 'validation', auto: true } });
+    await writeThread(fx, THREE_MESSAGES);
+    agents.queue('extract', extracted(request(TS1), README_REQUEST, NAME_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    assert.deepEqual(second.filed, ['FAC-3']);
+    assert.deepEqual(second.retried, ['FAC-1']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-3', 'FAC-1']);
+    assert.deepEqual(postTexts(fx).slice(1), [
+      'Filed 1 task:\n- FAC-3 (feature): greet() accepts a name',
+      `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`,
+    ]);
+  });
+
+  for (const status of ['triaged', 'in-progress', 'validation', 'done'] as const) {
+    it(`an auto: yes task with status ${status} is left alone: with no new request the run stops with "no new requests"`, async () => {
+      const yes: Verdict = { status, auto: true };
+      const { fx, agents, pipeline, taskPipeline } = await afterFirstMention(`thread-auto-yes-${status}`, { 'FAC-1': yes, 'FAC-2': yes });
+      agents.queue('extract', extracted(request(TS1), README_REQUEST));
+      const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+      assert.equal(second.ending.kind, 'stopped');
+      assert.equal(second.ending.step, 'file');
+      assert.equal(second.ending.reason, 'no new requests');
+      assert.deepEqual(second.retried, []);
+      assert.deepEqual(second.tasks, []);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2'], 'no task pipeline runs for the later mention');
+      for (const id of ['FAC-1', 'FAC-2']) {
+        const task = await fx.tasks.read(id);
+        assert.equal(task.status, status, id);
+        assert.equal(task.auto, true, id);
+      }
+      const posts = postTexts(fx).slice(1);
+      assert.equal(posts.length, 1, posts.join('\n---\n'));
+      assert.match(at(posts, 0), /no new requests/i);
+    });
+  }
+
+  it('an auto: yes task next to an auto: no task: only the auto: no task runs again', async () => {
+    const { agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-one-of-two', { 'FAC-1': { status: 'validation', auto: true }, 'FAC-2': AUTO_NO });
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, ['FAC-2']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
+  });
+
+  it('an auto: no verdict on a task that is not triaged starts no run', async () => {
+    for (const status of ['in-progress', 'validation', 'done', 'discarded'] as const) {
+      const no: Verdict = { status, auto: false };
+      const { agents, pipeline, taskPipeline } = await afterFirstMention(`thread-auto-no-${status}`, { 'FAC-1': no, 'FAC-2': no });
+      agents.queue('extract', extracted(request(TS1), README_REQUEST));
+      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      assert.equal(second.ending.reason, 'no new requests', status);
+      assert.deepEqual(second.retried, [], status);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2'], status);
+    }
+  });
+
+  it('extract finds no request but the thread has a triaged auto: no task: the task runs again and no "nothing to act on" note is posted', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-no-requests', { 'FAC-1': AUTO_NO, 'FAC-2': { status: 'done', auto: true } });
+    agents.queue('extract', extracted());
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-1']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
+    const posts = postTexts(fx).slice(1);
+    assert.deepEqual(posts, [`Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`]);
+    assert.doesNotMatch(posts.join('\n'), /nothing to act on/i);
+  });
+
+  it('a triaged auto: no task from another thread or another channel does not run again', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-elsewhere', {});
+    const elsewhere = { title: 'Declined elsewhere', type: 'bug', project: 'fake', description: 'From another thread.', status: 'triaged' } as const;
+    const other = await fx.tasks.create({ ...elsewhere, source: `slack:C0123ABCD/${TS_UNKNOWN}/${TS_UNKNOWN}` });
+    const otherChannel = await fx.tasks.create({ ...elsewhere, source: `slack:C0OTHER99/${TS1}/${TS1}` });
+    for (const task of [other, otherChannel]) await fx.tasks.update(task.id, { auto: false });
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.equal(second.ending.reason, 'no new requests');
+    assert.deepEqual(second.retried, []);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
+  });
+
+  it('rerunTasksOf: the ids of the thread\'s tasks that are blocked, or triaged with auto: no, in the given order', () => {
+    const inThread = taskSource(THREAD, TS1);
+    const tasks = [
+      { id: 'FAC-1', status: 'triaged', auto: false, source: inThread },
+      { id: 'FAC-2', status: 'triaged', auto: true, source: inThread },
+      { id: 'FAC-3', status: 'blocked', auto: true, source: taskSource(THREAD, TS2) },
+      { id: 'FAC-4', status: 'blocked', source: inThread },
+      { id: 'FAC-5', status: 'validation', auto: true, source: inThread },
+      { id: 'FAC-6', status: 'in-progress', auto: true, source: inThread },
+      { id: 'FAC-7', status: 'done', auto: true, source: inThread },
+      { id: 'FAC-8', status: 'new', source: inThread },
+      { id: 'FAC-9', status: 'triaged', auto: false, source: taskSource({ channel: THREAD.channel, threadTs: TS_UNKNOWN }, TS1) },
+      { id: 'FAC-10', status: 'triaged', auto: false, source: taskSource({ channel: 'C0OTHER99', threadTs: THREAD.threadTs }, TS1) },
+      { id: 'FAC-11', status: 'triaged', auto: false, source: 'manual' },
+      { id: 'FAC-12', status: 'triaged', auto: false, source: taskSource(THREAD, TS3) },
+    ];
+    assert.deepEqual(rerunTasksOf(tasks, THREAD), ['FAC-1', 'FAC-3', 'FAC-4', 'FAC-12']);
+    assert.deepEqual(rerunTasksOf([], THREAD), []);
+  });
+});
+
 describe('blocked tasks of a thread — parseTaskSource, blockedTasksOf, the thread messages (spec §3, §5)', () => {
   it('parseTaskSource reads back what taskSource builds', () => {
     assert.deepEqual(parseTaskSource(taskSource(THREAD, TS2)), { thread: THREAD, messageTs: TS2 });
@@ -865,11 +1048,11 @@ describe('blocked tasks of a thread — parseTaskSource, blockedTasksOf, the thr
     assert.deepEqual(blockedTasksOf([], THREAD), []);
   });
 
-  it('retryMessage names each task with its id, type and title; filedMessage likewise', () => {
+  it('retryMessage names each task with its id, type and title, whatever made it run again; filedMessage likewise', () => {
     const one = [{ id: 'FAC-7', type: 'bug' as const, title: 'Fix the greeting' }];
     const two = [...one, { id: 'FAC-9', type: 'feature' as const, title: 'Add a farewell' }];
-    assert.equal(retryMessage(one), 'Retrying 1 blocked task:\n- FAC-7 (bug): Fix the greeting');
-    assert.equal(retryMessage(two), 'Retrying 2 blocked tasks:\n- FAC-7 (bug): Fix the greeting\n- FAC-9 (feature): Add a farewell');
+    assert.equal(retryMessage(one), 'Retrying 1 task:\n- FAC-7 (bug): Fix the greeting');
+    assert.equal(retryMessage(two), 'Retrying 2 tasks:\n- FAC-7 (bug): Fix the greeting\n- FAC-9 (feature): Add a farewell');
     assert.equal(filedMessage(one), 'Filed 1 task:\n- FAC-7 (bug): Fix the greeting');
   });
 });
@@ -1002,7 +1185,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     // The thread: the retry note, then the outcome of run 2.
     const posts = postTexts(fx).slice(2);
     assert.equal(posts.length, 2, posts.join('\n---\n'));
-    assert.equal(at(posts, 0), `Retrying 1 blocked task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.equal(at(posts, 0), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
     assert.ok(at(posts, 1).includes('FAC-1'), at(posts, 1));
     assert.ok(normPath(at(posts, 1)).includes(normPath(join(fx.home, 'runs', 'FAC-1', '2', 'report.md'))), at(posts, 1));
     assert.doesNotMatch(posts.join('\n'), /no new requests/i);
@@ -1068,7 +1251,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     const posts = postTexts(fx).slice(2);
     assert.equal(posts.length, 4, posts.join('\n---\n'));
     assert.equal(at(posts, 0), 'Filed 1 task:\n- FAC-2 (feature): Mention the greeting in the README');
-    assert.equal(at(posts, 1), `Retrying 1 blocked task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.equal(at(posts, 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
     assert.ok(at(posts, 2).includes('FAC-2') && at(posts, 2).includes('It is unclear what the README should say.'), at(posts, 2));
     assert.ok(at(posts, 3).includes('FAC-1') && /dry run/i.test(at(posts, 3)), at(posts, 3));
 
@@ -1108,7 +1291,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
 
     const posts = postTexts(fx).slice(2);
     assert.equal(posts.length, 2, posts.join('\n---\n'));
-    assert.equal(at(posts, 0), `Retrying 1 blocked task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+    assert.equal(at(posts, 0), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
     assert.ok(at(posts, 1).includes('FAC-1') && at(posts, 1).includes('implement') && at(posts, 1).includes('SECOND-RUN-GIVE-UP'), at(posts, 1));
     assert.doesNotMatch(posts.join('\n'), /nothing to act on/i);
 
@@ -1122,5 +1305,141 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
       'run 2: aborted at implement — implement gave up: still cannot find it SECOND-RUN-GIVE-UP',
     ]);
     assert.equal(existsSync(join(second.runDir ?? '', 'filed.json')), false);
+  });
+});
+
+describe('both pipelines end to end — a later mention re-runs a triaged auto: no task, judged on the thread as it stands (spec §3, §4.3)', () => {
+  const FIRST_NO = 'It is unclear what the README should say. FIRST-NO-MARKER';
+  const SECOND_NO = 'The README is a protected file in this project. SECOND-NO-MARKER';
+  const REVISED = 'The first paragraph of the README quotes the greeting. REVISED-MARKER-1c2e';
+  const ANSWER: ThreadMessage = { ts: TS3, user: 'U2', text: 'Quote the greeting in the first paragraph of the README. ANSWER-MARKER-77d0' };
+  const LATER_TS = '1734251200.000900';
+
+  /** The messages in the `thread` data block of a judge request. */
+  function threadOf(req: { prompt: string }): unknown {
+    const blocks = dataBlocks(req.prompt, 'thread');
+    assert.equal(blocks.length, 1, 'the judge prompt has one thread data block');
+    return JSON.parse(at(blocks, 0));
+  }
+
+  it('a blocked task and an auto: no task both get run 2; the judge reads the answer given after run 1 and may revise the task', async () => {
+    const fx = await fixture('thread-rejudge-e2e');
+    await writeThread(fx, TWO_MESSAGES);
+    const agents = scriptedAgents()
+      .queue('extract', extracted(request(TS1), README_REQUEST))
+      .queue('judge', judged(true), judged(false, [{ method: 'inspect', text: 'The README mentions the greeting. FIRST-CRITERION' }], FIRST_NO))
+      .queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
+
+    // The first mention: FAC-1 ends blocked, FAC-2 triaged with auto: no.
+    const first = await pipeline.run(THREAD);
+    assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'blocked');
+    const declined = await fx.tasks.read('FAC-2');
+    assert.equal(declined.status, 'triaged');
+    assert.equal(declined.auto, false);
+    assert.equal(fx.channel.posts.length, 3, 'the filed note, the abort of FAC-1, the reason for FAC-2');
+
+    // Somebody answers in the thread, then mentions the bot again. The answer is no new request.
+    await writeThread(fx, [...TWO_MESSAGES, ANSWER]);
+    agents
+      .queue('extract', extracted(request(TS1), README_REQUEST))
+      .queue('judge', judged(true), judged(false, [{ method: 'inspect', text: 'The first paragraph of the README quotes the greeting. SECOND-CRITERION' }], SECOND_NO, REVISED))
+      .queue('implement', implementing(GOOD_CHANGE))
+      .queue('review', reviewed());
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    // The thread run: nothing filed, both tasks run again, in id order.
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
+    assert.equal(second.harnessError, false, JSON.stringify(second.tasks, null, 2));
+    assert.equal((await fx.tasks.list()).length, 2, 'no task is filed for a request that has one');
+    assert.deepEqual(
+      second.tasks.map((task) => `${task.taskId}:${task.ending.kind}`),
+      ['FAC-1:completed', 'FAC-2:stopped'],
+    );
+
+    // Each gets a new run directory; run 1 of each keeps its own ending.
+    assert.equal(normPath(at(second.tasks, 0).runDir ?? ''), normPath(join(fx.home, 'runs', 'FAC-1', '2')));
+    assert.equal(normPath(at(second.tasks, 1).runDir ?? ''), normPath(join(fx.home, 'runs', 'FAC-2', '2')));
+    assert.equal((await (await openRunDir(join(fx.home, 'runs', 'FAC-1', '1'))).read<RunEnding>('ending')).kind, 'aborted');
+    const firstEnding = await (await openRunDir(join(fx.home, 'runs', 'FAC-2', '1'))).read<RunEnding>('ending');
+    assert.deepEqual({ kind: firstEnding.kind, step: firstEnding.step, reason: firstEnding.reason }, { kind: 'stopped', step: 'judge', reason: FIRST_NO });
+    assert.deepEqual(
+      (await (await openRunDir(at(second.tasks, 1).runDir ?? '')).timeline()).map((entry) => `${entry.step}:${entry.result.kind}`),
+      ['judge:stop'],
+    );
+
+    // The judge runs again for both, with a transcript in the run 2 directory.
+    const judgeCalls = agents.callsTo('judge');
+    assert.equal(judgeCalls.length, 4);
+    assert.ok(at(judgeCalls, 2).prompt.includes('FAC-1'));
+    assert.ok(at(judgeCalls, 3).prompt.includes('FAC-2'));
+    assert.equal(normPath(at(judgeCalls, 2).transcriptPath), normPath(join(fx.home, 'runs', 'FAC-1', '2', 'agent-judge.jsonl')));
+    assert.equal(normPath(at(judgeCalls, 3).transcriptPath), normPath(join(fx.home, 'runs', 'FAC-2', '2', 'agent-judge.jsonl')));
+
+    // It receives the thread as it stands at each run, as a delimited data block.
+    assert.deepEqual(threadOf(at(judgeCalls, 0)), TWO_MESSAGES);
+    assert.deepEqual(threadOf(at(judgeCalls, 1)), TWO_MESSAGES);
+    assert.deepEqual(threadOf(at(judgeCalls, 2)), [...TWO_MESSAGES, ANSWER]);
+    assert.deepEqual(threadOf(at(judgeCalls, 3)), [...TWO_MESSAGES, ANSWER]);
+    assert.ok(!at(judgeCalls, 1).prompt.includes('ANSWER-MARKER-77d0'), 'run 1 was judged before the answer');
+    assert.ok(at(dataBlocks(at(judgeCalls, 3).prompt, 'thread'), 0).includes('ANSWER-MARKER-77d0'));
+    assert.ok(!withoutDataBlocks(at(judgeCalls, 3).prompt).includes('ANSWER-MARKER-77d0'), 'the answer is data, inside the block only');
+    assert.ok(!at(judgeCalls, 3).system.includes('ANSWER-MARKER-77d0'));
+    assert.equal(hasPlaceholder(at(judgeCalls, 3).prompt), false);
+
+    // FAC-2: the judge revised the description, replaced the criteria and declined again.
+    const again = await fx.tasks.read('FAC-2');
+    assert.equal(again.status, 'triaged');
+    assert.equal(again.auto, false);
+    assert.equal(again.description, REVISED);
+    assert.deepEqual(again.acceptance, [{ n: 1, method: 'inspect', text: 'The first paragraph of the README quotes the greeting. SECOND-CRITERION' }]);
+    assert.deepEqual(logTexts(again), [
+      'filed by extract',
+      `judge: auto no — ${FIRST_NO}`,
+      'run 1: stopped at judge',
+      'judge: description revised',
+      `judge: auto no — ${SECOND_NO}`,
+      'run 2: stopped at judge',
+    ]);
+    const file = await readFile(join(fx.home, 'tasks', 'FAC-2.md'), 'utf8');
+    assert.ok(file.includes(REVISED), file);
+    assert.ok(!file.includes('FIRST-CRITERION'), file);
+
+    // FAC-1: a full run 2.
+    const rerun = await fx.tasks.read('FAC-1');
+    assert.equal(rerun.status, 'triaged', 'a completed dry run');
+    assert.equal(rerun.auto, true);
+    assert.ok(existsSync(join(fx.home, 'runs', 'FAC-1', '2', 'report.md')));
+
+    // The thread: one retry note naming both, then the outcome of each run 2. The reason is posted again.
+    const posts = postTexts(fx).slice(3);
+    assert.equal(posts.length, 3, posts.join('\n---\n'));
+    assert.equal(at(posts, 0), `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`);
+    assert.ok(at(posts, 1).includes('FAC-1') && /dry run/i.test(at(posts, 1)), at(posts, 1));
+    assert.ok(at(posts, 2).includes('FAC-2') && at(posts, 2).includes(SECOND_NO), at(posts, 2));
+    assert.ok(!at(posts, 2).includes('FIRST-NO-MARKER'), at(posts, 2));
+    assert.doesNotMatch(posts.join('\n'), /no new requests/i);
+
+    const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
+    assert.deepEqual(filed.taskIds, []);
+    assert.deepEqual(filed.retry, ['FAC-1', 'FAC-2']);
+
+    // A third mention: FAC-1 is triaged with auto: yes and is left alone; FAC-2 is still auto: no and is judged once more.
+    agents.queue('extract', extracted(request(TS1), README_REQUEST)).queue('judge', judged(false, [], SECOND_NO));
+    const third = await pipeline.run(THREAD, { runTs: LATER_TS });
+    assert.deepEqual(third.retried, ['FAC-2']);
+    assert.deepEqual(
+      third.tasks.map((task) => task.taskId),
+      ['FAC-2'],
+    );
+    assert.equal(existsSync(join(fx.home, 'runs', 'FAC-1', '3')), false);
+    assert.equal(normPath(at(third.tasks, 0).runDir ?? ''), normPath(join(fx.home, 'runs', 'FAC-2', '3')));
+    assert.equal(agents.callsTo('judge').length, 5);
+    assert.equal(agents.callsTo('implement').length, 2, 'FAC-1 was not implemented again');
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'triaged');
+    assert.equal((await fx.tasks.read('FAC-1')).auto, true);
   });
 });

@@ -99,7 +99,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const project = projectVars(fakeProject());
     const stepVars: Record<(typeof AGENT_STEPS)[number], Record<string, string>> = {
       extract: { thread: dataBlock('thread', '[]') },
-      judge: { task: taskBlock(TASK) },
+      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]') },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.' },
       review: {
         task: taskBlock(TASK),

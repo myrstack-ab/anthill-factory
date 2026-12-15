@@ -2,23 +2,30 @@ import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { createConsoleChannel } from '../src/channel/console.js';
+import type { Channel, ThreadMessage, ThreadRef } from '../src/channel/channel.js';
 import type { ConsoleChannel } from '../src/channel/console.js';
+import type { ProjectConfig } from '../src/config.js';
 import { repoPath } from '../src/git/workspace.js';
 import { createTaskPipeline } from '../src/pipeline/task.js';
-import type { TaskPipeline } from '../src/pipeline/task.js';
+import type { TaskPipeline, TaskRunResult } from '../src/pipeline/task.js';
+import { runRetry } from '../src/retry.js';
+import type { RetryDeps } from '../src/retry.js';
 import { openRunDir } from '../src/runs/rundir.js';
 import { parseTaskSource } from '../src/steps/file.js';
 import { createTaskStore } from '../src/tasks/store.js';
 import type { TaskStore } from '../src/tasks/store.js';
 import type { RunEnding, Task, TaskStatus } from '../src/types.js';
 import {
+  dataBlocks,
   DEFAULT_DESCRIPTION,
   DEFAULT_TITLE,
+  defaultThread,
+  factoryConfig,
+  fakeProject,
   gitOut,
   GOOD_CHANGE,
   implementing,
@@ -30,6 +37,8 @@ import {
   reviewed,
   scriptedAgents,
   TS1,
+  TS2,
+  writeThread,
 } from './fixture.js';
 import type { Fixture, ScriptedAgents } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -40,9 +49,9 @@ import { makeTmpDir, removeTmpDir } from './tmp.js';
 //
 // The command builds the real agent runner, so a run that starts would call a
 // model. Two halves therefore:
-//   - what a retry run does is tested on the pieces the command puts together
-//     (the thread parsed from the task's `source`, the console channel, the
-//     task pipeline), with the scripted agent runner;
+//   - what a retry does is tested on `runRetry` (`src/retry.ts`), the function
+//     behind the command, with injected dependencies: the scripted agent
+//     runner, the console channel, a local "remote";
 //   - the command itself is spawned only for cases that end before a run
 //     starts (usage and config errors), with a config pointing at a temp home.
 
@@ -58,46 +67,61 @@ function at<T>(items: readonly T[], index: number): T {
   return item;
 }
 
-// ---- a retry run, on the pieces behind the command ----
+// ---- a retry run, through runRetry ----
 
 /** The source of a task filed by `factory run`: the console channel, the thread ts of the thread file. */
 const CONSOLE_SOURCE = `slack:console/${TS1}/${TS1}`;
+const CONSOLE_THREAD: ThreadRef = { channel: 'console', threadTs: TS1 };
 
 interface RetryRig {
   fx: Fixture;
   agents: ScriptedAgents;
-  /** The console channel a retry of a console-source task posts to. */
+  /** The console channel the runs post to; it reads the fixture's thread file. */
   channel: ConsoleChannel;
   /** The lines that channel printed. */
   out: string[];
+  /** The task pipeline the first run of the task goes through. */
   pipeline: TaskPipeline;
+  /** What `runRetry` is given. */
+  deps: RetryDeps;
   taskId: string;
 }
 
-/** A console-source task `FAC-1` with status `new` and a task pipeline over the scripted agents. */
+/** A console-source task `FAC-1` with status `new`, a readable thread file and the dependencies of a retry. */
 async function retryRig(label: string): Promise<RetryRig> {
   const fx = await makeFixture(label);
   cleanups.push(fx.cleanup);
+  await writeThread(fx, defaultThread());
   const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: CONSOLE_SOURCE, description: DEFAULT_DESCRIPTION });
   const agents = scriptedAgents();
-  const out: string[] = [];
-  // As the command builds it: no thread file, the task pipeline only posts.
-  const channel = createConsoleChannel('', (line) => out.push(line));
-  const pipeline = createTaskPipeline({ ...pipelineDeps(fx, agents), channel });
-  return { fx, agents, channel, out, pipeline, taskId: task.id };
+  const pipeline = createTaskPipeline(pipelineDeps(fx, agents));
+  const deps: RetryDeps = { factory: factoryConfig(fx), project: fakeProject(), channel: fx.channel, agents, remote: fx.origin, tasks: fx.tasks };
+  return { fx, agents, channel: fx.channel, out: fx.out, pipeline, deps, taskId: task.id };
 }
 
-/** What `factory retry` does once the task passed its checks: a run on the thread of the task's `source`. */
-async function retry(rig: RetryRig) {
-  const task = await rig.fx.tasks.read(rig.taskId);
-  const source = parseTaskSource(task.source);
-  assert.ok(source !== undefined, `the source names a thread: ${task.source}`);
-  return rig.pipeline.run(task.id, source.thread);
+/** Run 1 of the task, as the mention that filed it started it: straight through the task pipeline. */
+async function firstRun(rig: RetryRig): Promise<TaskRunResult> {
+  return rig.pipeline.run(rig.taskId, CONSOLE_THREAD);
+}
+
+/** `factory retry <task-id>` without the command line: `runRetry`; the retry is expected to start a run. */
+async function retry(rig: RetryRig): Promise<TaskRunResult> {
+  const result = await runRetry(rig.taskId, rig.deps);
+  assert.equal(result.error, undefined, 'the retry is not refused');
+  assert.ok(result.run !== undefined, 'the retry started a run');
+  return result.run;
+}
+
+/** The messages in the `thread` data block of a judge request. */
+function threadOf(req: { prompt: string }): unknown {
+  const blocks = dataBlocks(req.prompt, 'thread');
+  assert.equal(blocks.length, 1, 'the judge prompt has one thread data block');
+  return JSON.parse(at(blocks, 0));
 }
 
 describe('factory retry — a new run of a blocked or triaged task (spec §4.3, §6)', () => {
   it('the thread of a console-source task is the console channel and the thread ts of its source', () => {
-    assert.deepEqual(parseTaskSource(CONSOLE_SOURCE), { thread: { channel: 'console', threadTs: TS1 }, messageTs: TS1 });
+    assert.deepEqual(parseTaskSource(CONSOLE_SOURCE), { thread: CONSOLE_THREAD, messageTs: TS1 });
   });
 
   it('a blocked console-source task runs again: run 2, its own run directory and a run-numbered branch', async () => {
@@ -105,7 +129,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     const { fx, agents, taskId } = rig;
     // Run 1 leaves the task blocked: the implementer gives up.
     agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting RUN-1-GIVE-UP' });
-    const first = await retry(rig);
+    const first = await firstRun(rig);
     assert.equal(first.ending.kind, 'aborted', JSON.stringify(first.ending));
     assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
     const postsBefore = rig.channel.posts.length;
@@ -144,7 +168,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     // The replies of the retry go to the task's source thread, on stdout.
     const posts = rig.channel.posts.slice(postsBefore);
     assert.equal(posts.length, 1);
-    assert.deepEqual(at(posts, 0).thread, { channel: 'console', threadTs: TS1 });
+    assert.deepEqual(at(posts, 0).thread, CONSOLE_THREAD);
     assert.ok(at(posts, 0).text.includes(taskId), at(posts, 0).text);
     const printed = at(rig.out, rig.out.length - 1);
     assert.ok(printed.startsWith(`[post console/${TS1}] ${taskId}: `), printed);
@@ -154,7 +178,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     const rig = await retryRig('retry-blocked-again');
     const { fx, agents, taskId } = rig;
     agents.queue('judge', { kind: 'error', message: 'model unavailable' });
-    await retry(rig);
+    await firstRun(rig);
     assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
 
     agents.queue('judge', { kind: 'abort', reason: 'the description contradicts itself RETRY-GIVE-UP' });
@@ -164,7 +188,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(second.status, 'blocked');
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
     const note = at(rig.channel.posts, rig.channel.posts.length - 1);
-    assert.deepEqual(note.thread, { channel: 'console', threadTs: TS1 });
+    assert.deepEqual(note.thread, CONSOLE_THREAD);
     assert.ok(note.text.includes(taskId) && note.text.includes('judge') && note.text.includes('RETRY-GIVE-UP'), note.text);
     const logged = logTexts(await fx.tasks.read(taskId));
     assert.equal(at(logged, logged.length - 1), 'run 2: aborted at judge — judge gave up: the description contradicts itself RETRY-GIVE-UP');
@@ -175,7 +199,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     const { fx, agents, taskId } = rig;
     // Run 1 leaves the task triaged with auto: no.
     agents.queue('judge', judged(false, [], 'The request does not say which greeting is meant.'));
-    const first = await retry(rig);
+    const first = await firstRun(rig);
     assert.equal(first.ending.kind, 'stopped');
     const before = await fx.tasks.read(taskId);
     assert.equal(before.status, 'triaged');
@@ -198,7 +222,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
       'run 2: dry run completed, no pull request',
     ]);
     const note = at(rig.channel.posts, rig.channel.posts.length - 1);
-    assert.deepEqual(note.thread, { channel: 'console', threadTs: TS1 });
+    assert.deepEqual(note.thread, CONSOLE_THREAD);
     assert.ok(note.text.includes(taskId), note.text);
   });
 
@@ -206,7 +230,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     const rig = await retryRig('retry-triaged-again');
     const { fx, agents, taskId } = rig;
     agents.queue('judge', judged(false, [], 'Too vague.'), judged(false, [], 'Still too vague. RETRY-NO-MARKER'));
-    await retry(rig);
+    await firstRun(rig);
     const second = await retry(rig);
     assert.equal(second.ending.kind, 'stopped');
     assert.equal(second.status, 'triaged');
@@ -217,6 +241,229 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(task.log.filter((line) => line.includes('RETRY-NO-MARKER')).length, 1, task.log.join('\n'));
     const logged = logTexts(task);
     assert.equal(at(logged, logged.length - 1), 'run 2: stopped at judge');
+  });
+});
+
+describe('factory retry — the judge reads the source thread (spec §3)', () => {
+  it('the judge of the retry receives the thread as it stands, with a message added after run 1', async () => {
+    const rig = await retryRig('retry-thread');
+    const { fx, agents } = rig;
+    agents.queue('judge', judged(false, [], 'The request does not say which greeting is meant.'));
+    await firstRun(rig);
+    const answer: ThreadMessage = { ts: TS2, user: 'U1', text: 'The one greet() returns. RETRY-ANSWER-MARKER' };
+    await writeThread(fx, [...defaultThread(), answer]);
+
+    agents.queue('judge', judged(false, [], 'Still unclear.'));
+    await retry(rig);
+
+    assert.deepEqual(threadOf(at(agents.callsTo('judge'), 0)), defaultThread());
+    assert.deepEqual(threadOf(at(agents.callsTo('judge'), 1)), [...defaultThread(), answer]);
+  });
+
+  it('a console-source task whose thread file is gone: the judge gets an empty thread and the run goes on', async () => {
+    const rig = await retryRig('retry-no-thread');
+    const { fx, agents, taskId } = rig;
+    agents.queue('judge', judged(false, [], 'The request does not say which greeting is meant.'));
+    await firstRun(rig);
+    await rm(join(fx.root, 'thread.json'));
+    await assert.rejects(fx.channel.readThread(CONSOLE_THREAD), 'the thread cannot be read');
+
+    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    const result = await runRetry(taskId, rig.deps);
+
+    assert.equal(result.exitCode, 0, JSON.stringify(result.run?.ending));
+    assert.equal(result.run?.ending.kind, 'completed', JSON.stringify(result.run?.ending));
+    assert.equal(result.run?.harnessError, false);
+    assert.deepEqual(threadOf(at(agents.callsTo('judge'), 1)), []);
+    assert.equal((await fx.tasks.read(taskId)).auto, true);
+    // The replies still reach the channel it was given.
+    const note = at(rig.channel.posts, rig.channel.posts.length - 1);
+    assert.deepEqual(note.thread, CONSOLE_THREAD);
+    assert.ok(note.text.includes(taskId), note.text);
+  });
+});
+
+describe('runRetry — exit code and output lines, with injected dependencies (spec §4.3)', () => {
+  /** A console-source task with the given status in a fresh fixture, and dependencies that fail the test when asked for anything. */
+  async function refusedRig(label: string, status: TaskStatus, source = CONSOLE_SOURCE): Promise<{ fx: Fixture; task: Task; deps: RetryDeps; asked: string[] }> {
+    const fx = await makeFixture(label);
+    cleanups.push(fx.cleanup);
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source, description: DEFAULT_DESCRIPTION, status });
+    const asked: string[] = [];
+    const deps: RetryDeps = {
+      factory: factoryConfig(fx),
+      project: (name: string): ProjectConfig => {
+        asked.push(`project ${name}`);
+        return fakeProject();
+      },
+      channel: (): Channel => {
+        asked.push('channel');
+        return fx.channel;
+      },
+      agents: () => {
+        asked.push('agents');
+        return scriptedAgents();
+      },
+      remote: fx.origin,
+      tasks: fx.tasks,
+    };
+    return { fx, task, deps, asked };
+  }
+
+  /** Nothing ran: no dependency was asked for, the task file is as it was, the home has no run, clone or worktree, nothing was posted. */
+  async function assertNothingRan(rig: { fx: Fixture; task: Task; asked: string[] }, fileBefore: string): Promise<void> {
+    assert.deepEqual(rig.asked, []);
+    assert.equal(await readFile(join(rig.fx.tasks.dir, `${rig.task.id}.md`), 'utf8'), fileBefore);
+    for (const dir of ['runs', 'repos', 'worktrees']) assert.equal(existsSync(join(rig.fx.home, dir)), false, `${dir} exists`);
+    assert.deepEqual(rig.fx.channel.posts, []);
+  }
+
+  it('a blocked task runs again: exit code 0 and one line with the id, the ending, the status and the run directory', async () => {
+    const rig = await retryRig('run-retry-blocked');
+    const { fx, agents, taskId } = rig;
+    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    await firstRun(rig);
+    assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
+
+    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    const result = await runRetry(taskId, rig.deps);
+
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.error, undefined);
+    assert.ok(result.run !== undefined);
+    assert.equal(result.run.ending.kind, 'completed', JSON.stringify(result.run.ending));
+    assert.equal(normPath(result.run.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
+    assert.deepEqual(result.lines, [`${taskId}: completed [status triaged] ${result.run.runDir ?? ''}`]);
+  });
+
+  it('a blocked task that aborts again: still exit code 0, the line names the step and the reason', async () => {
+    const rig = await retryRig('run-retry-blocked-again');
+    const { fx, agents, taskId } = rig;
+    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    await firstRun(rig);
+
+    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'still cannot find it RUN-RETRY-GIVE-UP' });
+    const result = await runRetry(taskId, rig.deps);
+
+    assert.equal(result.exitCode, 0, 'an aborted run is a finished run');
+    assert.ok(result.run !== undefined);
+    assert.equal(result.run.ending.kind, 'aborted');
+    assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
+    assert.deepEqual(result.lines, [
+      `${taskId}: aborted at implement — implement gave up: still cannot find it RUN-RETRY-GIVE-UP [status blocked] ${result.run.runDir ?? ''}`,
+    ]);
+  });
+
+  it('a triaged task runs again: exit code 0, the judge is asked anew, the line carries the new reason', async () => {
+    const rig = await retryRig('run-retry-triaged');
+    const { fx, agents, taskId } = rig;
+    agents.queue('judge', judged(false, [], 'Too vague.'));
+    await firstRun(rig);
+    const before = await fx.tasks.read(taskId);
+    assert.equal(before.status, 'triaged');
+    assert.equal(before.auto, false);
+
+    agents.queue('judge', judged(false, [], 'Still too vague. RUN-RETRY-NO'));
+    const result = await runRetry(taskId, rig.deps);
+
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.error, undefined);
+    assert.ok(result.run !== undefined);
+    assert.equal(agents.callsTo('judge').length, 2);
+    assert.equal(normPath(result.run.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
+    assert.deepEqual(result.lines, [`${taskId}: stopped at judge — Still too vague. RUN-RETRY-NO [status triaged] ${result.run.runDir ?? ''}`]);
+  });
+
+  it('a triaged task with auto: yes (a completed dry run) can be retried too', async () => {
+    const rig = await retryRig('run-retry-triaged-yes');
+    const { fx, agents, taskId } = rig;
+    await fx.tasks.update(taskId, { status: 'triaged', auto: true });
+    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    const result = await runRetry(taskId, rig.deps);
+    assert.equal(result.exitCode, 0, JSON.stringify(result));
+    assert.equal(result.run?.ending.kind, 'completed', JSON.stringify(result.run?.ending));
+    assert.equal(normPath(result.run?.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '1')));
+  });
+
+  it('the dependency functions get the project name of the task and the thread of its source', async () => {
+    const rig = await retryRig('run-retry-functions');
+    const { fx, agents, taskId } = rig;
+    await fx.tasks.update(taskId, { status: 'blocked' });
+    const asked: { project?: string; thread?: ThreadRef; channelProject?: string; agentsProject?: string } = {};
+    const project = fakeProject();
+    const deps: RetryDeps = {
+      factory: factoryConfig(fx),
+      project: (name) => {
+        asked.project = name;
+        return project;
+      },
+      channel: async (thread, given) => {
+        asked.thread = thread;
+        asked.channelProject = given.name;
+        return fx.channel;
+      },
+      agents: (given) => {
+        asked.agentsProject = given.name;
+        return agents;
+      },
+      remote: fx.origin,
+      tasks: fx.tasks,
+    };
+    agents.queue('judge', judged(false, [], 'Too vague.'));
+    const result = await runRetry(taskId, deps);
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(asked, { project: 'fake', thread: CONSOLE_THREAD, channelProject: 'fake', agentsProject: 'fake' });
+    assert.deepEqual(at(fx.channel.posts, 0).thread, CONSOLE_THREAD);
+  });
+
+  it('a harness error in the run: exit code 1, the task line first', async () => {
+    const rig = await retryRig('run-retry-harness-error');
+    const { fx, agents, taskId } = rig;
+    await fx.tasks.update(taskId, { status: 'blocked' });
+    // Nothing is queued for the judge: the scripted runner throws, which is a harness error in judge.
+    const result = await runRetry(taskId, rig.deps);
+    assert.equal(agents.callsTo('judge').length, 1);
+    assert.equal(result.exitCode, 1);
+    assert.ok(result.run !== undefined);
+    assert.equal(result.run.harnessError, true);
+    assert.equal(at(result.lines, 0), `${taskId}: aborted at judge — harness error in judge [status blocked] ${result.run.runDir ?? ''}`);
+    assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
+  });
+
+  for (const status of ['new', 'in-progress', 'validation', 'done', 'discarded'] as const) {
+    it(`a task with status ${status} is refused: the usage exit code 2, no line, nothing run`, async () => {
+      const rig = await refusedRig(`run-retry-${status}`, status);
+      const fileBefore = await readFile(join(rig.fx.tasks.dir, `${rig.task.id}.md`), 'utf8');
+      const result = await runRetry(rig.task.id, rig.deps);
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(result.lines, []);
+      assert.equal(result.error, `retry: ${rig.task.id} has status ${status}; only a blocked or triaged task can be retried`);
+      assert.equal(result.run, undefined);
+      await assertNothingRan(rig, fileBefore);
+      assert.equal((await rig.fx.tasks.read(rig.task.id)).status, status);
+    });
+  }
+
+  it('an unknown task id is refused: the usage exit code 2, "task not found", nothing run', async () => {
+    const rig = await refusedRig('run-retry-unknown', 'blocked');
+    const fileBefore = await readFile(join(rig.fx.tasks.dir, `${rig.task.id}.md`), 'utf8');
+    const result = await runRetry('FAC-99', rig.deps);
+    assert.equal(result.exitCode, 2);
+    assert.deepEqual(result.lines, []);
+    assert.equal(result.error, 'retry: task not found: FAC-99');
+    assert.equal(result.run, undefined);
+    await assertNothingRan(rig, fileBefore);
+    assert.equal(existsSync(join(rig.fx.tasks.dir, 'FAC-99.md')), false);
+  });
+
+  it('a blocked task whose source names no thread is refused: exit code 2, nothing run', async () => {
+    const rig = await refusedRig('run-retry-no-source', 'blocked', 'manual');
+    const fileBefore = await readFile(join(rig.fx.tasks.dir, `${rig.task.id}.md`), 'utf8');
+    const result = await runRetry(rig.task.id, rig.deps);
+    assert.equal(result.exitCode, 2);
+    assert.deepEqual(result.lines, []);
+    assert.equal(result.error, `retry: ${rig.task.id} has no source thread (source: manual)`);
+    await assertNothingRan(rig, fileBefore);
   });
 });
 

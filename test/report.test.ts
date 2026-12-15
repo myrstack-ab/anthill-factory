@@ -1,10 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { renderReport, rewindHistory, slackThreadLink } from '../src/report.js';
+import { flakyBaselineLine, PROOF_NOT_APPLICABLE, renderReport, rewindHistory, slackThreadLink } from '../src/report.js';
 import type { ReportInput, ReviewArtifact } from '../src/report.js';
 import type { TimelineEntry } from '../src/runs/rundir.js';
 import type { GateResult } from '../src/steps/gates.js';
+import type { BaselineArtifact } from '../src/steps/prepare.js';
 import type { Task } from '../src/types.js';
 
 const TASK: Task = {
@@ -230,6 +231,88 @@ describe('renderReport — gate results and the red/green result (spec §7.5)', 
     const report = renderReport(input({ prove: { ran: false, redExitCode: null, tail: 'not required: no criterion has method test' } }));
     assert.match(report, /not run/i);
     assert.ok(report.includes('no criterion has method test'));
+  });
+});
+
+describe('renderReport — a flaky baseline command (spec §7.2)', () => {
+  const BASELINE: BaselineArtifact = {
+    passed: true,
+    baseSha: '0123456789abcdef0123456789abcdef01234567',
+    commands: [
+      { name: 'build', command: 'go build ./...', exitCode: 0, timedOut: false, tail: '' },
+      { name: 'test', command: 'go test ./... -run Flaky', exitCode: 0, timedOut: false, tail: 'ok', flaky: true },
+    ],
+  };
+  const STEADY: BaselineArtifact = { ...BASELINE, commands: BASELINE.commands.map(({ flaky: _flaky, ...command }) => command) };
+
+  it('says that the command failed at the base commit and passed when run once more', () => {
+    const report = renderReport(input({ baseline: BASELINE }));
+    const line = lineWith(report, '(flaky)');
+    assert.ok(line.includes('go test ./... -run Flaky'), line);
+    assert.match(line, /baseline/i);
+    assert.match(line, /\btest\b/);
+    assert.equal(line, flakyBaselineLine({ name: 'test', command: 'go test ./... -run Flaky' }));
+  });
+
+  it('the note names only the flaky command and sits with the gate results, before the red/green result', () => {
+    const report = renderReport(input({ baseline: BASELINE }));
+    const flakyLines = reportLines(report).filter((line) => /flaky/i.test(line));
+    assert.equal(flakyLines.length, 1, flakyLines.join('\n'));
+    assert.ok(!flakyLines[0]!.includes('go build ./...'));
+    const at = report.indexOf(flakyLines[0]!);
+    assert.ok(at > report.indexOf('## Gates'), 'after the gates heading');
+    assert.ok(at > report.indexOf(rowsWith(report, 'go test ./...')[0]!), 'after the gate rows');
+    assert.ok(at < report.indexOf('## Red/green proof'), 'before the red/green result');
+  });
+
+  it('every flaky command has its own line', () => {
+    const both: BaselineArtifact = { ...BASELINE, commands: BASELINE.commands.map((command) => ({ ...command, flaky: true })) };
+    const flakyLines = reportLines(renderReport(input({ baseline: both }))).filter((line) => /flaky/i.test(line));
+    assert.deepEqual(flakyLines, [
+      flakyBaselineLine({ name: 'build', command: 'go build ./...' }),
+      flakyBaselineLine({ name: 'test', command: 'go test ./... -run Flaky' }),
+    ]);
+  });
+
+  it('a baseline without a flaky command, and no baseline at all, say nothing about flakiness: the report is the same', () => {
+    const without = renderReport(input());
+    assert.doesNotMatch(without, /flaky/i);
+    assert.equal(renderReport(input({ baseline: STEADY })), without);
+  });
+
+  it('the rest of the report is as it is without the note', () => {
+    const report = renderReport(input({ baseline: BASELINE }));
+    const stripped = reportLines(report).filter((line) => !/flaky/i.test(line));
+    for (const line of reportLines(renderReport(input()))) {
+      if (line !== '') assert.ok(stripped.includes(line), line);
+    }
+  });
+});
+
+describe('renderReport — the red/green proof of a test-only change (spec §7.3)', () => {
+  const TEST_ONLY = { ran: false, redExitCode: null, tail: 'not applicable: the change is made only of test files', reason: 'test-only change' };
+
+  it('says the proof was not applicable', () => {
+    const report = renderReport(input({ prove: TEST_ONLY }));
+    const section = report.slice(report.indexOf('## Red/green proof'), report.indexOf('## Review'));
+    assert.match(section, /not applicable/i);
+    assert.match(section, /test files/i);
+    assert.ok(section.includes(PROOF_NOT_APPLICABLE), section);
+  });
+
+  it('does not report it as a proof that holds, failed or was merely not run', () => {
+    const report = renderReport(input({ prove: TEST_ONLY }));
+    const section = report.slice(report.indexOf('## Red/green proof'), report.indexOf('## Review'));
+    assert.doesNotMatch(section, /\bHolds\b/);
+    assert.doesNotMatch(section, /\bFailed\b/);
+    assert.doesNotMatch(section, /^Not run/m);
+  });
+
+  it('a proof that did not run for another reason is still reported as not run, not as not applicable', () => {
+    const report = renderReport(input({ prove: { ran: false, redExitCode: null, tail: 'not run: the project has no test command' } }));
+    assert.match(report, /not run/i);
+    assert.doesNotMatch(report, /not applicable/i);
+    assert.doesNotMatch(renderReport(input()), /not applicable/i);
   });
 });
 

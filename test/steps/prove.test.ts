@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { commitAll, repoPath } from '../../src/git/workspace.js';
 import type { Workspace } from '../../src/git/workspace.js';
 import { runPipeline } from '../../src/pipeline/runner.js';
-import { proveStep } from '../../src/steps/prove.js';
+import { PROVE_TEST_ONLY, proveStep } from '../../src/steps/prove.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import type { CriterionMethod, Step, StepResult } from '../../src/types.js';
 import {
@@ -130,6 +130,67 @@ describe('prove — when it runs (spec §7.3)', () => {
   it('throws when prepare has not set a workspace', async () => {
     const ctx = await newRun(fx);
     await assert.rejects(proveStep.run(ctx));
+  });
+});
+
+describe('prove — a change made only of test files (spec §7.3)', () => {
+  // A test command exiting 0 at the base commit would rewind if the proof ran.
+  const WOULD_REWIND = fakeProject({ commands: { test: noisyCommand(1, 0) } });
+
+  it('an added test file alone: continues without running the test command', async () => {
+    const run = await runProve({ write: { 'tests/extra.test.js': TRIVIAL_TEST } }, { project: WOULD_REWIND });
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.artifact.ran, false);
+    assert.doesNotMatch(run.artifact.tail, /out-1/, 'the test command did not run');
+    assertProofWorktreeRemoved(run);
+  });
+
+  it('the artifact records ran: false with reason `test-only change`', async () => {
+    const run = await runProve({ write: { 'tests/extra.test.js': TRIVIAL_TEST } }, { project: WOULD_REWIND });
+    assert.equal(run.artifact.ran, false);
+    assert.equal(run.artifact.reason, 'test-only change');
+    assert.equal(PROVE_TEST_ONLY, 'test-only change');
+    assert.equal(run.artifact.redExitCode, null);
+  });
+
+  it('a modified test file and an added one, nothing else: the proof does not apply either', async () => {
+    const change: Change = { write: { 'tests/greet.test.js': `${GREET_TEST}// steadier\n`, 'tests/deep/more.test.js': TRIVIAL_TEST.replace('../src/', '../../src/') } };
+    const run = await runProve(change, { project: WOULD_REWIND });
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.artifact.ran, false);
+    assert.equal(run.artifact.reason, 'test-only change');
+  });
+
+  it('with the real test command too: a test that passes without any production change is not rewound', async () => {
+    const run = await runProve({ write: { 'tests/extra.test.js': TRIVIAL_TEST } });
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.artifact.reason, 'test-only change');
+    assert.doesNotMatch(run.artifact.tail, /extra\.test\.js/);
+  });
+
+  it('a test file together with a non-test file still runs the proof', async () => {
+    const change: Change = { write: { 'tests/extra.test.js': TRIVIAL_TEST, 'README.md': '# fake project\n\nNow with more tests.\n' } };
+    const run = await runProve(change, { project: WOULD_REWIND });
+    assert.equal(run.artifact.ran, true);
+    assert.equal(run.artifact.redExitCode, 0);
+    assert.match(run.artifact.tail, /out-1/, 'the test command ran');
+    assert.equal(run.artifact.reason, undefined);
+    assert.deepEqual(run.result, { kind: 'rewind', to: 'implement', findings: 'the new tests pass without the change' });
+    assertProofWorktreeRemoved(run);
+  });
+
+  it('a test file together with a source file still runs the proof, and holds when the test needs the change', async () => {
+    const run = await runProve(GOOD_CHANGE);
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.artifact.ran, true);
+    assert.equal(run.artifact.redExitCode, 1);
+    assert.equal(run.artifact.reason, undefined);
+  });
+
+  it('a change with no test file at all is not a test-only change', async () => {
+    const run = await runProve({ write: { 'src/greet.js': WORLD_SOURCE } }, { project: WOULD_REWIND });
+    assert.equal(run.artifact.ran, true);
+    assert.equal(run.artifact.reason, undefined);
   });
 });
 

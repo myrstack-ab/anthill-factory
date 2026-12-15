@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
@@ -127,6 +128,27 @@ export function noisyCommand(lines: number, code: number): string {
 
 /** A command that outlives any test timeout. */
 export const SLEEP_COMMAND = 'node sleep.js 60000';
+
+/**
+ * A command that counts its executions in `counterFile` and exits 1 on its
+ * first `failures` executions, 0 afterwards. It prints `attempt <n>`. Give it
+ * a counter file outside the worktree (the fixture root, the parent of the
+ * temp repo): a file in the working directory would become part of the change.
+ * The same file must not be shared by two commands.
+ */
+export function countingCommand(counterFile: string, failures: number): string {
+  const code =
+    "const fs=require('node:fs');const f=process.argv[1];" +
+    "const n=fs.existsSync(f)?Number(fs.readFileSync(f,'utf8')):0;" +
+    "fs.writeFileSync(f,String(n+1));console.log('attempt '+(n+1));" +
+    `process.exit(Math.min(1,Math.max(0,${failures}-n)))`;
+  return `node -e "${code}" "${counterFile.replace(/\\/g, '/')}"`;
+}
+
+/** How many times a `countingCommand` over `counterFile` has run. */
+export function executions(counterFile: string): number {
+  return existsSync(counterFile) ? Number(readFileSync(counterFile, 'utf8')) : 0;
+}
 
 /** The fake project config; `overrides` replace whole top-level keys. */
 export function fakeProject(overrides: Partial<ProjectConfig> = {}): ProjectConfig {
@@ -420,13 +442,14 @@ export function extracted(...requests: ExtractedRequest[]): AnyAgentResult {
   return okResult({ requests });
 }
 
-/** The `judge` agent's answer. */
+/** The `judge` agent's answer; with `description`, the answer revises the task's description. */
 export function judged(
   auto: boolean,
   criteria: { method: CriterionMethod; text: string }[] = DEFAULT_CRITERIA,
   reason = auto ? 'A one-line change with a test.' : 'The request does not say which greeting is meant.',
+  description?: string,
 ): AnyAgentResult {
-  return okResult({ auto, reason, criteria });
+  return okResult({ auto, reason, criteria, ...(description !== undefined ? { description } : {}) });
 }
 
 /**

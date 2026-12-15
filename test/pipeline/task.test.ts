@@ -7,25 +7,29 @@ import { join } from 'node:path';
 import type { Channel } from '../../src/channel/channel.js';
 import type { ProjectConfig } from '../../src/config.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
-import { createTaskPipeline, exitLogLine, taskSteps } from '../../src/pipeline/task.js';
+import { createTaskPipeline, exitLogLine, taskEndingMessage, taskSteps } from '../../src/pipeline/task.js';
 import type { TaskRunResult } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
+import { flakyBaselineLine, PROOF_NOT_APPLICABLE } from '../../src/report.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { TimelineEntry } from '../../src/runs/rundir.js';
 import type { GatesArtifact } from '../../src/steps/gates.js';
 import type { ImplementArtifact } from '../../src/steps/implement.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import { createPrepareStep } from '../../src/steps/prepare.js';
+import type { BaselineArtifact } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
-import type { RunContext, Step, Task } from '../../src/types.js';
+import type { RunContext, RunEnding, Step, Task } from '../../src/types.js';
 import {
+  countingCommand,
   dataBlocks,
   DEFAULT_CRITERIA,
   DEFAULT_DESCRIPTION,
   DEFAULT_TITLE,
   defaultThread,
+  executions,
   extracted,
   fakeProject,
   gitOut,
@@ -93,7 +97,8 @@ interface Flow {
 }
 
 interface FlowOptions {
-  project?: ProjectConfig;
+  /** The project config, or a function building it from the fixture (for a command that needs a path in it). */
+  project?: ProjectConfig | ((fx: Fixture) => ProjectConfig);
   /** Changes the live step array of the task pipeline before the run. */
   steps?: (steps: Step[]) => void;
 }
@@ -108,7 +113,8 @@ async function drive(label: string, script: (agents: ScriptedAgents) => void, op
   await writeThread(fx, defaultThread());
   const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
   script(agents);
-  const pipeline = createThreadPipeline(pipelineDeps(fx, agents, options.project));
+  const project = typeof options.project === 'function' ? options.project(fx) : options.project;
+  const pipeline = createThreadPipeline(pipelineDeps(fx, agents, project));
   options.steps?.(pipeline.taskPipeline.steps);
   const result = await pipeline.run(THREAD);
   assert.deepEqual(result.filed, ['FAC-1'], `the thread files one task (ending: ${JSON.stringify(result.ending)})`);
@@ -206,6 +212,8 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     assert.match(text, /^\s*- \[ \].*Run the program and read the greeting aloud\./m);
     assert.ok(text.includes('node run-tests.js'));
     assert.match(text, /rewinds[^\n]*\b0\b/i);
+    assert.doesNotMatch(text, /flaky/i, 'no baseline command was flaky');
+    assert.doesNotMatch(text, /not applicable/i, 'the proof applied and ran');
   });
 
   it('sets the Evidence of the task to the report path, without a pull request URL', () => {
@@ -893,6 +901,11 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
     assert.equal(flow.task.log.filter((line) => line.includes('harness error in boom')).length, 1, flow.task.log.join('\n'));
     const note = lastPost(flow.fx);
     assert.ok(note.includes('FAC-1') && note.includes('boom') && note.includes('harness error in boom'), note);
+    // The detail of a harness error is the stack trace: its last lines follow the reason as a code block (spec §4.3).
+    assert.equal(at(note.split('\n'), 0), 'FAC-1: aborted at boom — harness error in boom');
+    assert.equal(at(note.split('\n'), 1), '```');
+    assert.ok(note.endsWith('\n```'), note);
+    assert.ok(note.includes('kaboom THROW-MARKER'), note);
     assert.deepEqual(await (await openRunDir(flow.run.runDir ?? '')).read('ending'), flow.run.ending);
 
     assert.equal(at(seen, 0).existed, true, 'prepare had created the worktree');
@@ -995,6 +1008,7 @@ describe('ending: suspended (spec §4.1, §10)', () => {
 describe('run directories of one task (spec §6)', () => {
   it('a second run of the same task gets runs/<ID>/2 and its own log line', async () => {
     const fx = await fixture('task-second-run');
+    await writeThread(fx, defaultThread());
     const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
     const agents = scriptedAgents().queue('judge', judged(false, [], 'Too vague.'), judged(false, [], 'Still too vague.'));
     const pipeline = createTaskPipeline(pipelineDeps(fx, agents));
@@ -1036,15 +1050,28 @@ describe('run directories of one task (spec §6)', () => {
 });
 
 describe('reasons are never shortened (spec §4.3)', () => {
-  /** Asserts the reason reached the thread whole and is in exactly one log entry of the task; returns that entry without its timestamp. */
-  function wholeAndLoggedOnce(flow: Flow, reason: string, marker: string): string {
+  /**
+   * Asserts the reason reached the thread whole, on the first line of the task note, and is in
+   * exactly one log entry of the task; returns that entry without its timestamp. `detail` says
+   * whether the ending carries a detail: its last lines then follow the reason as a code block,
+   * otherwise the note is that one line.
+   */
+  function wholeAndLoggedOnce(flow: Flow, reason: string, marker: string, detail: 'no detail' | 'detail' = 'no detail'): string {
     assert.ok(reason.length > 600, `the reason has ${reason.length} characters`);
     const note = lastPost(flow.fx);
     assert.ok(note.includes('FAC-1'), note);
     assert.ok(note.includes(reason), `the thread message carries the whole reason:\n${note}`);
     assert.ok(note.includes(`${marker}-START`) && note.includes(`${marker}-END`), note);
     assert.ok(!note.includes('…'), note);
-    assert.ok(!note.includes('\n'), 'the task note is one line');
+    const [head = '', ...below] = note.split('\n');
+    assert.ok(head.includes(reason), `the reason is whole on the first line of the note:\n${note}`);
+    if (detail === 'no detail') {
+      assert.deepEqual(below, [], 'the task note is one line');
+    } else {
+      assert.equal(below[0], '```', note);
+      assert.equal(below[below.length - 1], '```', note);
+      assert.ok(below.length >= 3, 'the code block holds at least one line of the detail');
+    }
 
     const lines = flow.task.log.filter((line) => line.includes(reason));
     assert.equal(lines.length, 1, `the whole reason is in exactly one log entry:\n${flow.task.log.join('\n')}`);
@@ -1120,7 +1147,7 @@ describe('reasons are never shortened (spec §4.3)', () => {
     assert.equal(flow.run.ending.reason, `baseline failed: ${command}`);
     assert.equal(flow.task.status, 'blocked');
 
-    const entry = wholeAndLoggedOnce(flow, flow.run.ending.reason, 'BASELINE');
+    const entry = wholeAndLoggedOnce(flow, flow.run.ending.reason, 'BASELINE', 'detail');
     assert.equal(entry, `run 1: aborted at prepare — baseline failed: ${command}`);
     assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', entry]);
     assert.ok(lastPost(flow.fx).includes('prepare'), lastPost(flow.fx));
@@ -1140,9 +1167,255 @@ describe('reasons are never shortened (spec §4.3)', () => {
       },
     });
     assert.equal(flow.run.ending.reason, reason);
-    assert.equal(wholeAndLoggedOnce(flow, reason, 'ANY-STEP'), `run 1: aborted at license-gate — ${reason}`);
-    assert.ok(!lastPost(flow.fx).includes('DETAIL-MARKER'), 'the detail is not posted');
+    assert.equal(wholeAndLoggedOnce(flow, reason, 'ANY-STEP', 'detail'), `run 1: aborted at license-gate — ${reason}`);
+    assert.equal(
+      lastPost(flow.fx),
+      `FAC-1: aborted at license-gate — ${reason}\n\`\`\`\ndetail that is not the reason DETAIL-MARKER\n\`\`\``,
+      'the detail follows the reason as a code block',
+    );
     assert.ok(!flow.task.log.join('\n').includes('DETAIL-MARKER'), 'the detail is not logged');
+  });
+});
+
+describe('an abort with a detail: its last 20 lines in the thread message (spec §4.3)', () => {
+  const FENCE = '```';
+
+  /** `count` lines `<prefix>-<i>`, joined by newlines. */
+  function numbered(count: number, prefix: string, from = 1): string[] {
+    return Array.from({ length: count }, (_, index) => `${prefix}-${from + index}`);
+  }
+
+  describe('a red baseline with 30 lines of output, through both pipelines', () => {
+    const COMMAND = 'node noisy.js 30 1';
+    let flow: Flow;
+
+    before(async () => {
+      const project = fakeProject({ commands: { build: COMMAND, test: 'node run-tests.js' } });
+      flow = await drive('task-abort-detail', (agents) => agents.queue('judge', judged(true)), { project });
+    });
+
+    it('the run aborts at prepare with `baseline failed: <command>`', () => {
+      assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+      assert.equal(flow.run.ending.step, 'prepare');
+      assert.equal(flow.run.ending.reason, `baseline failed: ${COMMAND}`);
+      assert.equal(flow.task.status, 'blocked');
+    });
+
+    it('the thread message is the task id, the step and the reason, then the last 20 lines of the detail as a code block', () => {
+      assert.equal(
+        lastPost(flow.fx),
+        [`FAC-1: aborted at prepare — baseline failed: ${COMMAND}`, FENCE, ...numbered(20, 'out', 11), FENCE].join('\n'),
+      );
+    });
+
+    it('lines of the detail before the last 20 are not in the thread message', () => {
+      const note = lastPost(flow.fx).split('\n');
+      assert.ok(!note.includes('out-10'), note.join('\n'));
+      assert.ok(!note.includes('out-1'), note.join('\n'));
+      assert.equal(note.length, 23, 'the reason line, the fence, 20 lines, the fence');
+    });
+
+    it('the full detail is in the ending artifact of the run directory', async () => {
+      const ending = await (await openRunDir(flow.run.runDir ?? '')).read<RunEnding>('ending');
+      assert.deepEqual(ending, flow.run.ending);
+      const detail = (ending.detail ?? '').split(/\r?\n/);
+      for (const line of numbered(30, 'out')) assert.ok(detail.includes(line), line);
+      assert.ok(detail.length > 20, `the detail has ${detail.length} lines`);
+      assert.ok(!(ending.detail ?? '').includes(FENCE), 'the artifact holds the detail itself, not the code block');
+    });
+
+    it('the log line carries the reason and nothing of the detail', () => {
+      const logged = logTexts(flow.task);
+      assert.equal(at(logged, logged.length - 1), `run 1: aborted at prepare — baseline failed: ${COMMAND}`);
+      assert.ok(!flow.task.log.join('\n').includes('out-30'), flow.task.log.join('\n'));
+      assert.ok(!flow.file.includes(FENCE), 'no code block in the task file');
+    });
+  });
+
+  it('a spent rewind budget: the findings follow the reason as a code block', async () => {
+    const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 0, stepTimeoutMinutes: 1 } });
+    const flow = await drive(
+      'task-abort-findings',
+      (agents) => {
+        agents.queue('judge', judged(true)).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
+      },
+      { project },
+    );
+    assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
+    assert.equal(flow.run.ending.step, 'gates');
+    const note = lastPost(flow.fx).split('\n');
+    assert.match(at(note, 0), /^FAC-1: aborted at gates — .*rewind limit/i);
+    assert.equal(at(note, 1), FENCE);
+    assert.equal(at(note, note.length - 1), FENCE);
+    assert.ok(note.slice(2, -1).some((line) => line.includes('FAIL_BUILD present')), note.join('\n'));
+    assert.ok((flow.run.ending.detail ?? '').includes('FAIL_BUILD present'));
+  });
+
+  it('an abort without a detail posts the one line', async () => {
+    const flow = await drive('task-abort-no-detail', (agents) => {
+      agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    });
+    assert.equal(flow.run.ending.detail, undefined);
+    assert.equal(lastPost(flow.fx), `FAC-1: aborted at implement — ${flow.run.ending.reason}`);
+  });
+
+  describe('taskEndingMessage', () => {
+    const aborted = (detail?: string): RunEnding => ({
+      kind: 'aborted',
+      step: 'gates',
+      reason: 'rewind limit reached',
+      ...(detail !== undefined ? { detail } : {}),
+    });
+    const HEAD = 'FAC-7: aborted at gates — rewind limit reached';
+
+    it('a detail of up to 20 lines is in the code block whole', () => {
+      const detail = numbered(20, 'line');
+      assert.equal(taskEndingMessage('FAC-7', aborted(detail.join('\n'))), [HEAD, FENCE, ...detail, FENCE].join('\n'));
+      assert.equal(taskEndingMessage('FAC-7', aborted('one line')), [HEAD, FENCE, 'one line', FENCE].join('\n'));
+    });
+
+    it('a longer detail keeps its last 20 lines, in order', () => {
+      const detail = numbered(25, 'line');
+      assert.equal(taskEndingMessage('FAC-7', aborted(detail.join('\n'))), [HEAD, FENCE, ...numbered(20, 'line', 6), FENCE].join('\n'));
+    });
+
+    it('a detail with Windows line endings and a trailing newline gives the same block', () => {
+      const detail = numbered(25, 'line');
+      assert.equal(taskEndingMessage('FAC-7', aborted(`${detail.join('\r\n')}\r\n`)), [HEAD, FENCE, ...numbered(20, 'line', 6), FENCE].join('\n'));
+    });
+
+    it('without a detail, or with a blank one, the message is the one line', () => {
+      assert.equal(taskEndingMessage('FAC-7', aborted()), HEAD);
+      assert.equal(taskEndingMessage('FAC-7', aborted('')), HEAD);
+      assert.equal(taskEndingMessage('FAC-7', aborted(' \n\n  ')), HEAD);
+    });
+
+    it('a long reason stays whole above the block', () => {
+      const reason = longReason('ABORT-DETAIL');
+      const message = taskEndingMessage('FAC-7', { kind: 'aborted', step: 'review', reason, detail: 'criterion 1 not met' }) ?? '';
+      assert.equal(message, [`FAC-7: aborted at review — ${reason}`, FENCE, 'criterion 1 not met', FENCE].join('\n'));
+    });
+
+    it('a code fence inside the detail cannot close the block: the message has the opening and the closing fence only', () => {
+      const message = taskEndingMessage('FAC-7', aborted(['before', '```js', 'const a = 1;', '```', 'after AFTER-MARKER'].join('\n'))) ?? '';
+      assert.equal(message.split(FENCE).length - 1, 2, message);
+      const lines = message.split('\n');
+      assert.equal(at(lines, 1), FENCE);
+      assert.equal(at(lines, lines.length - 1), FENCE);
+      assert.ok(message.includes('const a = 1;') && message.includes('after AFTER-MARKER'), message);
+    });
+
+    it('the endings that are not aborts are one line each; a completed run has no message', () => {
+      assert.equal(taskEndingMessage('FAC-7', { kind: 'stopped', step: 'judge', reason: 'Too vague.' }), 'FAC-7: filed, not implemented automatically — Too vague.');
+      assert.ok(!(taskEndingMessage('FAC-7', { kind: 'suspended', step: 'sign-off', reason: 'approval' }) ?? '').includes('\n'));
+      assert.equal(taskEndingMessage('FAC-7', { kind: 'completed', step: 'report', reason: 'completed' }), undefined);
+    });
+  });
+});
+
+describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5)', () => {
+  let flow: Flow;
+  let counter = '';
+  let flaky = '';
+
+  before(async () => {
+    // The label is part of the counter file's path, which the gate table shows: it must not hold the word the note is found by.
+    flow = await drive(
+      'task-baseline-retry',
+      (agents) => {
+        agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+      },
+      {
+        project: (fx) => {
+          // The counter lives in the fixture root, the parent of the temp repo: outside the clone and every worktree.
+          counter = join(fx.root, 'lint-count');
+          flaky = countingCommand(counter, 1);
+          return fakeProject({ commands: { build: 'node check.js FAIL_BUILD', lint: flaky, test: 'node run-tests.js' } });
+        },
+      },
+    );
+  });
+
+  it('the run completes: a command that fails once at the base commit and then passes does not abort it', () => {
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(
+      flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
+      ['judge:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+    );
+    assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
+  });
+
+  it('the command ran twice in the baseline and once as a gate', () => {
+    assert.equal(executions(counter), 3);
+  });
+
+  it('the baseline artifact records flaky: true for that command only', async () => {
+    const baseline = await (await openRunDir(flow.run.runDir ?? '')).read<BaselineArtifact>('baseline');
+    assert.equal(baseline.passed, true);
+    assert.deepEqual(
+      baseline.commands.map((command) => `${command.name}:${command.exitCode}:${command.flaky === true ? 'flaky' : 'steady'}`),
+      ['build:0:steady', 'lint:0:flaky', 'test:0:steady'],
+    );
+  });
+
+  it('report.md says the command failed at the base commit and passed when run once more', async () => {
+    const text = await report(flow);
+    const flakyLines = text.split(/\r?\n/).filter((line) => /flaky/i.test(line));
+    assert.deepEqual(flakyLines, [flakyBaselineLine({ name: 'lint', command: flaky })]);
+    assert.ok(at(flakyLines, 0).includes(flaky), at(flakyLines, 0));
+    assert.ok(text.indexOf(at(flakyLines, 0)) > text.indexOf('## Gates'));
+  });
+
+  it('the task ends like any completed dry run, with the report as evidence', () => {
+    assert.equal(flow.task.status, 'triaged');
+    assert.ok(flow.task.evidence.includes('runs/FAC-1/1/report.md'), flow.task.evidence);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'run 1: dry run completed, no pull request']);
+  });
+});
+
+describe('a change made only of test files in the pipeline (spec §7.3, §7.5)', () => {
+  let flow: Flow;
+
+  before(async () => {
+    flow = await drive('task-test-only', (agents) => {
+      agents
+        .queue('judge', judged(true))
+        // A new test that passes at the base commit: with a production change beside it, `prove` would rewind.
+        .queue('implement', implementing({ write: { 'tests/coverage.test.js': VACUOUS_TEST } }))
+        .queue('review', reviewed({ criteria: [{ n: 1, verdict: 'met', evidence: 'tests/coverage.test.js' }, at(PASSING_REVIEW.criteria, 1)] }));
+    });
+  });
+
+  it('the run completes without a rewind: prove continues at once', () => {
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(
+      flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
+      ['judge:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+    );
+    assert.equal(flow.agents.callsTo('implement').length, 1);
+  });
+
+  it('the prove artifact records ran: false with reason `test-only change`', async () => {
+    const prove = await (await openRunDir(flow.run.runDir ?? '')).read<ProveArtifact>('prove');
+    assert.equal(prove.ran, false);
+    assert.equal(prove.reason, 'test-only change');
+    assert.equal(prove.redExitCode, null);
+    assert.equal(existsSync(`${worktreeOf(flow.fx)}-prove`), false);
+  });
+
+  it('the review is the check on those tests: the reviewer is asked and sees why there is no proof', () => {
+    const calls = flow.agents.callsTo('review');
+    assert.equal(calls.length, 1);
+    assert.ok(at(dataBlocks(at(calls, 0).prompt, 'prove'), 0).includes('test-only change'));
+    assert.ok(at(dataBlocks(at(calls, 0).prompt, 'diff'), 0).includes('tests/coverage.test.js'));
+  });
+
+  it('report.md says the proof was not applicable', async () => {
+    const text = await report(flow);
+    const section = text.slice(text.indexOf('## Red/green proof'), text.indexOf('## Review'));
+    assert.match(section, /not applicable/i);
+    assert.ok(section.includes(PROOF_NOT_APPLICABLE), section);
+    assert.doesNotMatch(section, /\bHolds\b/);
   });
 });
 
