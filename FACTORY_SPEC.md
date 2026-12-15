@@ -275,7 +275,13 @@ and the last 60 lines of the command output (or the offending paths).
 
 ### 7.3 Red/green proof (harness)
 
-Runs when any criterion has method `test`; otherwise `continue` at once.
+Runs when any criterion has method `test` and the change touches at least one
+file that is not a test file; otherwise `continue` at once. A change made only
+of test files (repairing a flaky test, adding coverage) has no production
+change whose absence could turn its tests red, so the proof does not apply:
+the artifact records `{ ran: false, reason: 'test-only change' }`, the
+verification report says the proof was not applicable, and the review is the
+check on those tests.
 
 1. Create a second worktree at the base commit.
 2. Copy into it every file from the change that matches a `tests` glob.
