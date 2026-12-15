@@ -28,6 +28,19 @@ export function parseTaskSource(
   return { thread: { channel: match[1]!, threadTs: match[2]! }, messageTs: match[3]! };
 }
 
+/** The ids of the tasks from `thread` whose status is `blocked`, in the order of `tasks`. */
+export function blockedTasksOf(
+  tasks: readonly { id: string; status: string; source: string }[],
+  thread: { channel: string; threadTs: string },
+): string[] {
+  return tasks
+    .filter((task) => {
+      const from = parseTaskSource(task.source)?.thread;
+      return task.status === 'blocked' && from?.channel === thread.channel && from.threadTs === thread.threadTs;
+    })
+    .map((task) => task.id);
+}
+
 /**
  * The `file` step: writes one task (`status: new`) per request whose source
  * had no task when the step started. Several requests from one message share
@@ -41,14 +54,11 @@ export const fileStep: Step = {
     const { requests } = await ctx.run.read<RequestsArtifact>('requests');
 
     const existing = new Map<string, string>();
-    const retry: string[] = [];
-    for (const task of await ctx.tasks.list()) {
+    const all = await ctx.tasks.list();
+    for (const task of all) {
       if (!existing.has(task.source)) existing.set(task.source, task.id);
-      const from = parseTaskSource(task.source)?.thread;
-      if (task.status === 'blocked' && from?.channel === ctx.thread.channel && from.threadTs === ctx.thread.threadTs) {
-        retry.push(task.id);
-      }
     }
+    const retry = blockedTasksOf(all, ctx.thread);
 
     const artifact: FiledArtifact = { taskIds: [], skipped: [], retry };
     for (const request of requests) {

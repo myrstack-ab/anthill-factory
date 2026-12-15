@@ -120,7 +120,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     case 'ok':
       return { ok: true, output: result.output, costUsd: result.costUsd };
     case 'abort':
-      return { ok: false, result: { kind: 'abort', reason: `${call.step} gave up: ${oneLine(result.reason)}` } };
+      return { ok: false, result: { kind: 'abort', reason: `${call.step} gave up: ${result.reason.replace(/\s+/g, ' ').trim()}` } };
     case 'error':
       return { ok: false, result: { kind: 'abort', reason: `agent error in ${call.step}`, detail: result.message } };
   }

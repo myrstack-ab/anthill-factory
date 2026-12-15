@@ -2,7 +2,7 @@ import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { extractStep } from '../steps/extract.js';
-import { fileStep } from '../steps/file.js';
+import { blockedTasksOf, fileStep } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
 import type { RunContext, RunEnding, Step, Task } from '../types.js';
@@ -95,7 +95,8 @@ export interface ThreadPipeline {
  * extracts the change requests and files the new ones; it then posts the
  * filed tasks to the thread and runs one task pipeline per filed task,
  * sequentially, followed by a new run of every task from the thread whose
- * status is `blocked` (spec §3). A thread pipeline that stops or aborts posts a short note.
+ * status is `blocked` (spec §3) — also when the steps stopped with no request
+ * to file. A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -142,6 +143,15 @@ export function createThreadPipeline(
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
+        } else if (ending.kind === 'stopped') {
+          // A stop before filing (no request found) still retries the thread's blocked tasks
+          // (spec §3); the run then counts as completed, with nothing filed.
+          const blocked = blockedTasksOf(await tasks.list(), thread);
+          if (blocked.length > 0) {
+            retried = blocked;
+            retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
+            ending = { kind: 'completed', step: ending.step, reason: 'completed' };
+          }
         }
       } catch (err) {
         filed = [];
