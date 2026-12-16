@@ -11,6 +11,9 @@ It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
 - `git` on the PATH, able to clone and push to the project repositories.
 - The GitHub CLI `gh`, authenticated (`gh auth status`) with push and pull-request rights on them.
 - Claude Code logged in on this machine, or `ANTHROPIC_API_KEY` set in the environment.
+- Headless Chromium for rendering pictures: `npx playwright install chromium` in this directory.
+  On Linux and WSL, once per machine, also its system libraries:
+  `sudo npx playwright install-deps chromium`.
 
 ## Where to run it
 
@@ -44,6 +47,12 @@ Run one factory process per factory home.
      channels:
        C0123ABCD: spark
    ```
+
+The bot posts pictures in the thread with the `files:write` scope, which the manifest lists. An
+installed app that lacks the scope: add `files:write` under **OAuth & Permissions → Bot
+Token Scopes** (or paste the current manifest under **App Manifest**), then **Install App →
+Reinstall to Workspace**. If the **Bot User OAuth Token** shown afterwards differs, update
+`SLACK_BOT_TOKEN` in `.env`.
 
 The bot acts only on a mention in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.

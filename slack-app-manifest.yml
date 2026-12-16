@@ -15,6 +15,7 @@ oauth_config:
       - groups:history       # read the mentioned thread in a private channel
       - chat:write           # reply in the thread
       - reactions:write      # acknowledge the mention with a reaction
+      - files:write          # post pictures (rendered sketches) in the thread
 settings:
   event_subscriptions:
     bot_events:

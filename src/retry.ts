@@ -93,6 +93,7 @@ export async function runRetry(taskId: string, deps: RetryDeps): Promise<RetryRe
       ? {
           ack: (thread, messageTs) => given.ack(thread, messageTs),
           post: (thread, text) => given.post(thread, text),
+          postFiles: (thread, text, files) => given.postFiles(thread, text, files),
           readThread: async (thread) => {
             try {
               return await given.readThread(thread);

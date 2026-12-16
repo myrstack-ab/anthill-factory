@@ -1,8 +1,9 @@
 import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
-import type { Channel, ThreadMessage, ThreadRef } from './channel.js';
+import type { Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
 
 /** The reaction `ack` adds to the mentioning message. */
 export const ACK_REACTION = 'eyes';
@@ -93,11 +94,47 @@ export interface SlackWebApi {
   conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
   chat: Pick<webApi.WebClient['chat'], 'postMessage'>;
   auth: Pick<webApi.WebClient['auth'], 'test'>;
+  files: Pick<webApi.WebClient['files'], 'uploadV2'>;
 }
+
+/** How `postFiles` looks for the message its upload became (see `createSlackChannel`). */
+export interface ShareLookup {
+  /** `conversations.replies` scans, the first right after the upload. */
+  attempts: number;
+  /** Wait between two scans. */
+  intervalMs: number;
+}
+
+/** Ten scans one second apart. */
+export const DEFAULT_SHARE_LOOKUP: ShareLookup = { attempts: 10, intervalMs: 1000 };
 
 export interface SlackChannelOptions {
   /** URL prefixes that stay clickable in posted text (see `neutraliseSlackText`). Default none. */
   linkPrefixes?: readonly string[];
+  /** How `postFiles` finds the ts of its message. Default `DEFAULT_SHARE_LOOKUP`. */
+  shareLookup?: ShareLookup;
+}
+
+/** The local clock as a Slack ts (`<seconds>.<microseconds>`). */
+export function clockTs(now: number = Date.now()): string {
+  const millis = Math.floor(now);
+  return `${Math.floor(millis / 1000)}.${String((millis % 1000) * 1000).padStart(6, '0')}`;
+}
+
+/** The ids of the files a `files.uploadV2` result reports. */
+function uploadedFileIds(result: unknown): string[] {
+  const ids: string[] = [];
+  const completions = (result as { files?: unknown } | undefined)?.files;
+  if (!Array.isArray(completions)) return ids;
+  for (const completion of completions) {
+    const files = (completion as { files?: unknown } | undefined)?.files;
+    if (!Array.isArray(files)) continue;
+    for (const file of files) {
+      const id = (file as { id?: unknown } | undefined)?.id;
+      if (typeof id === 'string') ids.push(id);
+    }
+  }
+  return ids;
 }
 
 /** Messages requested per `conversations.replies` page. */
@@ -118,10 +155,40 @@ function platformError(err: unknown): string | undefined {
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
  *   the client is authenticated as are never among them: its identity is resolved with
  *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
- * - `post` sends the text, neutralised, as a reply in the thread.
+ * - `post` sends the text, neutralised, as a reply in the thread, and resolves with the ts
+ *   `chat.postMessage` returns (the local clock before the call, as a ts, if Slack returns none).
+ * - `postFiles` uploads the files with `files.uploadV2` into the thread, the neutralised text as
+ *   the initial comment, so text and files arrive as one message (needs the `files:write` scope).
+ *   The upload result carries file ids, not the message: Slack shares the files asynchronously. The
+ *   ts is the thread message (any author) whose `files` include an uploaded id, found by scanning
+ *   `conversations.replies` up to `shareLookup.attempts` times, `shareLookup.intervalMs` apart; when
+ *   no scan finds it, the local clock taken just before the upload, as a ts. Without files it is `post`.
  */
 export function createSlackChannel(client: SlackWebApi, options: SlackChannelOptions = {}): Channel {
   const linkPrefixes = options.linkPrefixes ?? [];
+  const shareLookup = options.shareLookup ?? DEFAULT_SHARE_LOOKUP;
+
+  /** The ts of the newest thread message carrying one of `ids`, or undefined. */
+  const findShare = async (thread: ThreadRef, ids: ReadonlySet<string>): Promise<string | undefined> => {
+    let found: string | undefined;
+    let cursor: string | undefined;
+    do {
+      const page = await client.conversations.replies({
+        channel: thread.channel,
+        ts: thread.threadTs,
+        limit: REPLIES_PAGE_SIZE,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      for (const message of page.messages ?? []) {
+        if (message.ts === undefined) continue;
+        if (!(message.files ?? []).some((file) => file.id !== undefined && ids.has(file.id))) continue;
+        if (found === undefined || Number(message.ts) > Number(found)) found = message.ts;
+      }
+      const next = page.response_metadata?.next_cursor;
+      cursor = next === undefined || next === '' ? undefined : next;
+    } while (cursor !== undefined);
+    return found;
+  };
 
   let self: Promise<{ userId: string | undefined; botId: string | undefined }> | undefined;
   const resolveSelf = (): Promise<{ userId: string | undefined; botId: string | undefined }> => {
@@ -140,6 +207,19 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     }
     return self;
   };
+
+  async function post(thread: ThreadRef, text: string): Promise<{ ts: string }> {
+    const before = clockTs();
+    const result = await client.chat.postMessage({
+      channel: thread.channel,
+      thread_ts: thread.threadTs,
+      text: neutraliseSlackText(text, linkPrefixes),
+      link_names: false,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    return { ts: result.ts ?? before };
+  }
 
   return {
     async ack(thread: ThreadRef, messageTs: string): Promise<void> {
@@ -179,15 +259,25 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
       return messages;
     },
 
-    async post(thread: ThreadRef, text: string): Promise<void> {
-      await client.chat.postMessage({
-        channel: thread.channel,
+    post,
+
+    async postFiles(thread: ThreadRef, text: string, files: ChannelFile[]): Promise<{ ts: string }> {
+      if (files.length === 0) return post(thread, text);
+      const before = clockTs();
+      const result = await client.files.uploadV2({
+        channel_id: thread.channel,
         thread_ts: thread.threadTs,
-        text: neutraliseSlackText(text, linkPrefixes),
-        link_names: false,
-        unfurl_links: false,
-        unfurl_media: false,
+        initial_comment: neutraliseSlackText(text, linkPrefixes),
+        file_uploads: files.map((file) => ({ file: file.path, filename: basename(file.path), title: file.title })),
       });
+      const ids = new Set(uploadedFileIds(result));
+      if (ids.size === 0) return { ts: before };
+      for (let attempt = 1; attempt <= shareLookup.attempts; attempt += 1) {
+        if (attempt > 1) await sleep(shareLookup.intervalMs);
+        const ts = await findShare(thread, ids);
+        if (ts !== undefined) return { ts };
+      }
+      return { ts: before };
     },
   };
 }

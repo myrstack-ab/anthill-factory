@@ -470,6 +470,15 @@ limits:
 | `implement` | write (worktree) | `{ summary: string }` |
 | `review` | read (worktree) | §7.4 |
 
+Access levels grant these built-in tools; every level but `none` needs `cwd`:
+
+| Access | Tools |
+|---|---|
+| `none` | none |
+| `read` | `Read`, `Glob`, `Grep` |
+| `files` | `Read`, `Glob`, `Grep`, `Write`, `Edit` |
+| `write` | `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash` |
+
 Steps call agents through one interface so tests can substitute a fake:
 
 ```ts
@@ -477,8 +486,10 @@ interface AgentRequest<T> {
   step: string;
   system: string;
   prompt: string;
-  access: 'none' | 'read' | 'write';
+  access: 'none' | 'read' | 'files' | 'write';
   cwd?: string;
+  readRoots?: string[];                           // extra directories the read tools may reach
+  tools?: SdkTool[];                              // extra in-process tools (SDK `tool()` definitions)
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
@@ -500,13 +511,16 @@ placeholders.
 `AgentRunner` is implemented on `@anthropic-ai/claude-agent-sdk` `query()`.
 Confirmed against version 0.3.348 (`scratch/slice.ts`):
 
-- Built-in tools are limited with `options.tools`: `[]` for `none`,
-  `['Read','Glob','Grep']` for `read`, plus `'Edit','Write','Bash'` for
-  `write`. `allowedTools` lists the same names plus `mcp__factory__abort`.
+- Built-in tools are limited with `options.tools` to the access level's
+  tools (§9). `allowedTools` lists the same names, `mcp__factory__abort`, and
+  `mcp__factory__<name>` for each of the request's extra `tools`.
 - `permissionMode: 'dontAsk'`, `settingSources: []`, `persistSession: false`,
-  `cwd` set to the clone or worktree.
-- The `abort` tool is an in-process tool: `createSdkMcpServer({ name: 'factory', tools: [tool('abort', …, { reason: z.string() }, handler)] })`
-  passed as `mcpServers: { factory }`.
+  `cwd` set to the clone, worktree or other working directory;
+  `additionalDirectories` set to the request's `readRoots` (resolved against
+  `cwd`) when there are any.
+- The `abort` tool is an in-process tool: `createSdkMcpServer({ name: 'factory', tools: [...extraTools, tool('abort', …, { reason: z.string() }, handler)] })`
+  passed as `mcpServers: { factory }`. An extra tool named `abort`, or two
+  extra tools with one name, make the run an `error`.
 - Structured output: `outputFormat: { type: 'json_schema', schema }` where
   `schema` is `z.toJSONSchema(zodSchema)` with the `$schema` key removed (the
   SDK rejects it). The result message (`type: 'result'`, `subtype: 'success'`)
@@ -515,9 +529,12 @@ Confirmed against version 0.3.348 (`scratch/slice.ts`):
   The runner checks the abort flag first and discards that output.
 - Without `ANTHROPIC_API_KEY` the SDK uses the machine's Claude Code login.
 - An output that fails validation is retried once, then is an `error`.
-- A `PreToolUse` hook on every agent run refuses file-tool paths outside
-  `cwd`, and for `write` access refuses `gh` and any `git` shell command
-  carrying `push` or `remote`. The runner removes `GH_TOKEN` / `GITHUB_TOKEN`
+- A `PreToolUse` hook on every agent run with a `cwd` checks file-tool paths
+  (`file_path`, `path`, `notebook_path`, a rooted `Glob` pattern): the read
+  tools (`Read`, `Glob`, `Grep`) may reach `cwd` and any of `readRoots`; every
+  other tool, `Write` and `Edit` included, only `cwd`. A `Glob` pattern that
+  climbs with `..` is refused. For the shell it refuses `gh` and any `git`
+  command carrying `push` or `remote`. The runner removes `GH_TOKEN` / `GITHUB_TOKEN`
   from the agent's environment. This is a rule, not a sandbox: the
   implementer's shell runs with the operating-system rights of the factory
   process.
@@ -546,7 +563,7 @@ resumes the run at the suspended step (§4.1).
 
 - Node.js ≥ 22, TypeScript, ES modules, run with `tsx`. Dependencies:
   `@anthropic-ai/claude-agent-sdk`, `@slack/bolt` (Socket Mode), `zod`,
-  `yaml`. Tests: `node --import tsx --test`.
+  `yaml`, `playwright` (headless Chromium for rendering pictures). Tests: `node --import tsx --test`.
 - Git through the `git` CLI, pull requests through the `gh` CLI, both called
   by the harness via one `exec` helper (shell command, cwd, timeout → exit
   code, combined output).
@@ -568,12 +585,13 @@ src/
   pipeline/runner.ts    runPipeline(steps, ctx, { startAt? }) → RunEnding
   pipeline/thread.ts    thread pipeline + per-task loop
   pipeline/task.ts      task pipeline + exit routine
-  channel/channel.ts    Channel interface: ack, readThread, post
+  channel/channel.ts    Channel interface: ack, readThread, post, postFiles
   channel/console.ts    Channel over a JSON thread file and stdout
   channel/slack.ts      Channel over Bolt, app_mention listener, queue
   git/workspace.ts      clone/fetch, worktree add/remove, commit, diff, changed files
   git/github.ts         push branch, open PR
   agents/runner.ts      AgentRunner on the Claude Agent SDK
+  render/render.ts      renderToPng: an html or svg file to a PNG in headless Chromium
   agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
   prompts/<step>.md     extract, judge, implement, review
@@ -617,9 +635,20 @@ interface RunContext {
 interface Channel {
   ack(thread: ThreadRef, messageTs: string): Promise<void>;
   readThread(thread: ThreadRef): Promise<{ ts: string; user: string; text: string }[]>;
-  post(thread: ThreadRef, text: string): Promise<void>;
+  post(thread: ThreadRef, text: string): Promise<{ ts: string }>;
+  postFiles(thread: ThreadRef, text: string, files: { path: string; title: string }[]): Promise<{ ts: string }>;
 }
 ```
+
+`post` and `postFiles` resolve with the ts of the message they posted.
+`postFiles` posts the text and the files as one thread reply. Slack:
+`files.uploadV2` with `channel_id`, `thread_ts`, the text as
+`initial_comment` and one `file_uploads` entry per file (bot scope
+`files:write`); the upload reports file ids only, so the ts is that of the
+thread message whose files include an uploaded id, found by scanning
+`conversations.replies` (ten scans, one second apart), else the local clock
+taken just before the upload. The console channel prints the text and one
+line per file and returns a clock-based ts.
 
 Commands (`npm run factory -- <command>`):
 

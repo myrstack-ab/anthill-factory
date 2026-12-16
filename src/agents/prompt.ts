@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, RunContext, StepResult, Task } from '../types.js';
+import type { AgentAccess, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
 export const AGENT_STEPS = ['extract', 'judge', 'implement', 'review'] as const;
@@ -90,6 +90,10 @@ export interface AgentCall<T> {
   step: AgentStepName;
   access: AgentAccess;
   cwd?: string;
+  /** Extra directories the read tools may reach (`AgentRequest.readRoots`). */
+  readRoots?: string[];
+  /** Extra in-process tools (`AgentRequest.tools`). */
+  tools?: SdkTool[];
   schema: z.ZodType<T>;
   /** Values for the `{{name}}` placeholders of the step's prompt file. */
   vars: Readonly<Record<string, string>>;
@@ -112,6 +116,8 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     prompt: renderTemplate(template.prompt, call.vars),
     access: call.access,
     ...(call.cwd !== undefined ? { cwd: call.cwd } : {}),
+    ...(call.readRoots !== undefined ? { readRoots: call.readRoots } : {}),
+    ...(call.tools !== undefined ? { tools: call.tools } : {}),
     schema: call.schema,
     model: ctx.factory.models[call.step],
     transcriptPath: ctx.run.transcriptPath(call.step),

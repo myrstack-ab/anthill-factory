@@ -4,18 +4,36 @@ import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk'
 import type { HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { AgentUsage } from '../metrics.js';
-import type { AgentAccess, AgentRequest, AgentResult, AgentRunner } from '../types.js';
+import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, SdkTool } from '../types.js';
+
+/** The name of the in-process MCP server that carries `abort` and a request's extra tools. */
+export const FACTORY_SERVER = 'factory';
+
+/** The SDK name of an in-process tool on the factory server: `mcp__factory__<name>`. */
+export function factoryToolName(name: string): string {
+  return `mcp__${FACTORY_SERVER}__${name}`;
+}
 
 /** The in-process tool an agent calls to give up, as the SDK names it. */
-export const ABORT_TOOL = 'mcp__factory__abort';
+export const ABORT_TOOL = factoryToolName('abort');
 
-const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+/** The built-in tools that only read files; the guard lets them reach the read roots. */
+export const READ_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
+const FILE_TOOLS = [...READ_TOOLS, 'Write', 'Edit'];
 const WRITE_TOOLS = [...READ_TOOLS, 'Edit', 'Write', 'Bash'];
 
 /** The built-in tools an access level grants (spec §9.1). */
 export function toolsFor(access: AgentAccess): string[] {
-  if (access === 'none') return [];
-  return access === 'read' ? [...READ_TOOLS] : [...WRITE_TOOLS];
+  switch (access) {
+    case 'none':
+      return [];
+    case 'read':
+      return [...READ_TOOLS];
+    case 'files':
+      return [...FILE_TOOLS];
+    case 'write':
+      return [...WRITE_TOOLS];
+  }
 }
 
 /** The JSON Schema handed to the SDK: the zod schema without the `$schema` key, which the SDK rejects. */
@@ -56,30 +74,41 @@ export function isInside(cwd: string, target: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+/** True when `target` (absolute, or relative to `cwd`) is inside `cwd` or inside one of `roots` (relative roots resolve against `cwd`). */
+function isInsideAny(cwd: string, roots: readonly string[], target: string): boolean {
+  const absolute = resolve(cwd, target);
+  return [cwd, ...roots].some((root) => isInside(resolve(cwd, root), absolute));
+}
+
 /**
  * Why a tool call is refused, or undefined when it may proceed. Shell commands
- * are checked with `deniedShellCommand`; file tools (`file_path`, `path`, a
- * `Glob` pattern) must stay inside `cwd`.
+ * are checked with `deniedShellCommand`. File-tool paths (`file_path`, `path`,
+ * `notebook_path`, a rooted `Glob` pattern) must stay inside `cwd`; for the
+ * read tools (`Read`, `Glob`, `Grep`) inside `cwd` or inside one of
+ * `readRoots`. A `Glob` pattern that climbs with `..` is refused.
  */
-export function deniedToolCall(cwd: string, toolName: string, input: unknown): string | undefined {
+export function deniedToolCall(cwd: string, toolName: string, input: unknown, readRoots: readonly string[] = []): string | undefined {
   if (typeof input !== 'object' || input === null) return undefined;
   const fields = input as Record<string, unknown>;
   if (typeof fields.command === 'string') {
     const reason = deniedShellCommand(fields.command);
     if (reason !== undefined) return reason;
   }
+  const roots = READ_TOOLS.includes(toolName) ? readRoots : [];
+  const where = roots.length === 0 ? `this step works only inside ${cwd}` : `this step reads only inside ${[cwd, ...roots].join(', ')}`;
+  const what = roots.length === 0 ? 'the working directory' : 'the working directory and the read roots';
   for (const key of ['file_path', 'path', 'notebook_path']) {
     const value = fields[key];
-    if (typeof value === 'string' && !isInside(cwd, value)) {
-      return `${key} is outside the working directory; this step works only inside ${cwd}`;
+    if (typeof value === 'string' && !isInsideAny(cwd, roots, value)) {
+      return `${key} is outside ${what}; ${where}`;
     }
   }
   if (toolName === 'Glob' && typeof fields.pattern === 'string') {
     const pattern = fields.pattern;
     const climbs = /(^|[\\/])\.\.([\\/]|$)/.test(pattern);
     const rooted = isAbsolute(pattern) || /^[\\/]/.test(pattern);
-    if (climbs || (rooted && !isInside(cwd, pattern.replace(/[*?[{].*$/, '')))) {
-      return `pattern reaches outside the working directory; this step works only inside ${cwd}`;
+    if (climbs || (rooted && !isInsideAny(cwd, roots, pattern.replace(/[*?[{].*$/, '')))) {
+      return `pattern reaches outside ${what}; ${where}`;
     }
   }
   return undefined;
@@ -96,11 +125,11 @@ function denyOutput(reason: string): HookJSONOutput {
 }
 
 /** A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. */
-export function createGuardHook(cwd: string): HookCallback {
+export function createGuardHook(cwd: string, readRoots: readonly string[] = []): HookCallback {
   return async (input) => {
     try {
       if (input.hook_event_name !== 'PreToolUse') return {};
-      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input);
+      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots);
       return reason === undefined ? {} : denyOutput(reason);
     } catch (err) {
       return denyOutput(`the tool call could not be checked (${err instanceof Error ? err.message : String(err)})`);
@@ -172,10 +201,12 @@ function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt
 /**
  * `AgentRunner` on the Claude Agent SDK (spec §9.1).
  *
- * - Built-in tools follow the access level; the only other tool is `abort`.
- * - `read` and `write` access need `cwd`. A PreToolUse hook keeps file tools
- *   inside it and, for the shell, refuses `gh`, `git push` and `git remote`.
- *   This is a rule, not a sandbox.
+ * - Built-in tools follow the access level. The in-process `factory` server
+ *   carries `abort` and the request's extra `tools`, all allowed.
+ * - `read`, `files` and `write` access need `cwd`. A PreToolUse hook keeps
+ *   file tools inside it — the read tools may also reach `readRoots`, which
+ *   are passed to the SDK as additional directories — and, for the shell,
+ *   refuses `gh`, `git push` and `git remote`. This is a rule, not a sandbox.
  * - The agent's environment has no `GH_TOKEN` / `GITHUB_TOKEN`.
  * - Every SDK message is appended to `transcriptPath` as one JSON line.
  * - A call to `abort` wins over any output. An output that fails the schema is
@@ -190,10 +221,12 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     if (remaining <= 0) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
 
     let aborted: { reason: string } | undefined;
+    const extraTools = req.tools ?? [];
     const factory = createSdkMcpServer({
-      name: 'factory',
+      name: FACTORY_SERVER,
       version: '1.0.0',
       tools: [
+        ...extraTools,
         tool(
           'abort',
           'Give up on this step. Call it when the step cannot be completed; give the reason in one or two sentences.',
@@ -218,8 +251,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     const sdkOptions: Options = {
       abortController: controller,
       tools,
-      allowedTools: [...tools, ABORT_TOOL],
-      mcpServers: { factory },
+      allowedTools: [...tools, ...extraTools.map((extra) => factoryToolName(extra.name)), ABORT_TOOL],
+      mcpServers: { [FACTORY_SERVER]: factory },
       permissionMode: 'dontAsk',
       settingSources: [],
       persistSession: false,
@@ -232,8 +265,10 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       },
     };
     if (req.cwd !== undefined) {
+      const readRoots = (req.readRoots ?? []).map((root) => resolve(req.cwd!, root));
       sdkOptions.cwd = req.cwd;
-      sdkOptions.hooks = { PreToolUse: [{ hooks: [createGuardHook(req.cwd)] }] };
+      if (readRoots.length > 0) sdkOptions.additionalDirectories = readRoots;
+      sdkOptions.hooks = { PreToolUse: [{ hooks: [createGuardHook(req.cwd, readRoots)] }] };
     }
 
     let outcome: Attempt | undefined;
@@ -268,6 +303,11 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
       if (req.access !== 'none' && req.cwd === undefined) {
         return { kind: 'error', message: `agent step ${req.step}: ${req.access} access needs a working directory` };
+      }
+      const extraNames = (req.tools ?? []).map((extra) => extra.name);
+      const clash = extraNames.find((name, index) => name === 'abort' || extraNames.indexOf(name) !== index);
+      if (clash !== undefined) {
+        return { kind: 'error', message: `agent step ${req.step}: extra tool name ${clash} is taken` };
       }
       try {
         await mkdir(dirname(req.transcriptPath), { recursive: true });

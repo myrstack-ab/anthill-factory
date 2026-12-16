@@ -943,6 +943,9 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
       async post() {
         throw new Error('slack is down');
       },
+      async postFiles() {
+        throw new Error('slack is down');
+      },
     };
     const boom: Step = {
       name: 'boom',

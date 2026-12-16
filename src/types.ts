@@ -1,3 +1,4 @@
+import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { z } from 'zod';
 import type { FactoryConfig, ProjectConfig } from './config.js';
 import type { Channel } from './channel/channel.js';
@@ -121,7 +122,14 @@ export interface RunContext {
 
 // ---- Agents (spec §9) ----
 
-export type AgentAccess = 'none' | 'read' | 'write';
+/**
+ * The built-in tools an agent gets (spec §9.1): `none` no tools; `read` Read, Glob, Grep; `files`
+ * those plus Write and Edit; `write` those plus Bash. Every level but `none` needs `cwd`.
+ */
+export type AgentAccess = 'none' | 'read' | 'files' | 'write';
+
+/** An extra in-process tool for an agent, built with the SDK's `tool()` (the SDK's own tool-list element type). */
+export type SdkTool = SdkMcpToolDefinition<any>;
 
 export interface AgentRequest<T> {
   step: string;
@@ -129,6 +137,10 @@ export interface AgentRequest<T> {
   prompt: string;
   access: AgentAccess;
   cwd?: string;
+  /** Extra directories the read tools (Read, Glob, Grep) may reach besides `cwd`; write tools stay inside `cwd`. */
+  readRoots?: string[];
+  /** Extra in-process tools, registered on the `factory` MCP server next to `abort` and allowed. */
+  tools?: SdkTool[];
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
