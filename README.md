@@ -72,6 +72,7 @@ it needs no public URL.
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
+| `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
 
 ## Adding a project
 
@@ -245,6 +246,15 @@ channel. Only one watch runs per factory home (`<home>/watch/watch.lock`). A cha
 Stopping: Ctrl+C stops checking, lets the listener finish its run and queued mentions, and exits
 0; a second Ctrl+C kills the listener and exits 1. SIGTERM to the watch alone drains the
 listener, then exits 0. The full contract is [WATCH_SPEC.md](WATCH_SPEC.md).
+
+Web server: the watch also runs a small Fastify server as a second child process. For now it
+only answers `GET /hello` (`curl http://127.0.0.1:4280/hello` gives `{"message":"hello world"}`);
+it is meant to expose runtime information later. It listens on `web.host`:`web.port` (default
+`127.0.0.1:4280`, same machine only; there is no authentication). On every verified update it is
+stopped after the listener has drained and started again with it, so it is down only during the
+merge and `npm ci`. A crash is restarted with backoff and never stops the listener; Ctrl+C or
+SIGTERM stops it with the watch. Start the watch again once after this feature is merged: the
+running watch does not reload its own code.
 
 ## Where state lives
 

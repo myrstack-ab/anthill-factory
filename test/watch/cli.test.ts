@@ -8,6 +8,7 @@ import {
   acquireLock,
   createStopHandlers,
   createWatchLoop,
+  startWatch,
   isProcessAlive,
   lockPath,
   main,
@@ -15,9 +16,10 @@ import {
   watchLine,
 } from '../../src/watch/cli.js';
 import type { WatchLoop } from '../../src/watch/cli.js';
+import type { CheckResult, ApplyResult, Updater } from '../../src/watch/updater.js';
 import type { ListenerSupervisor } from '../../src/watch/supervisor.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
-import { FakeTimers, deferred, flush, settled } from './fakes.js';
+import { FakeChild, FakeTimers, deferred, flush, settled } from './fakes.js';
 import type { Deferred } from './fakes.js';
 
 let root: string;
@@ -252,15 +254,20 @@ describe('stopping the watch (WATCH_SPEC §5)', () => {
 
   it('first Ctrl+C stops checking, waits for the listener and the check in flight, then exits 0', async () => {
     const supervisor = fakeSupervisor();
+    const web = fakeSupervisor();
     const loop = fakeLoop();
     const finished: number[] = [];
-    const stop = createStopHandlers({ loop, supervisor, log: () => {}, finish: (code) => finished.push(code) });
+    const stop = createStopHandlers({ loop, supervisor, web, log: () => {}, finish: (code) => finished.push(code) });
 
     stop.onSigint();
     assert.equal(loop.stopped, 1);
     assert.deepEqual(supervisor.stops, [{ drain: false }], 'the listener got the Ctrl+C itself: no drain');
 
+    assert.deepEqual(web.stops, [{ drain: true }], 'the web server is drained as well');
     supervisor.exited.resolve();
+    await flush();
+    assert.deepEqual(finished, [], 'still waiting for the web server and the check in flight');
+    web.exited.resolve();
     await flush();
     assert.deepEqual(finished, [], 'still waiting for the check in flight');
     loop.inFlight.resolve();
@@ -270,13 +277,15 @@ describe('stopping the watch (WATCH_SPEC §5)', () => {
 
   it('a second Ctrl+C kills the listener and exits 1', async () => {
     const supervisor = fakeSupervisor();
+    const web = fakeSupervisor();
     const loop = fakeLoop();
     const finished: number[] = [];
-    const stop = createStopHandlers({ loop, supervisor, log: () => {}, finish: (code) => finished.push(code) });
+    const stop = createStopHandlers({ loop, supervisor, web, log: () => {}, finish: (code) => finished.push(code) });
 
     stop.onSigint();
     stop.onSigint();
     assert.equal(supervisor.kills, 1);
+    assert.equal(web.kills, 1, 'the web server is killed too');
     assert.deepEqual(finished, [1]);
 
     supervisor.exited.resolve();
@@ -287,17 +296,130 @@ describe('stopping the watch (WATCH_SPEC §5)', () => {
 
   it('SIGTERM drains the listener, waits for the check in flight, then exits 0', async () => {
     const supervisor = fakeSupervisor();
+    const web = fakeSupervisor();
     const loop = fakeLoop();
     const finished: number[] = [];
-    const stop = createStopHandlers({ loop, supervisor, log: () => {}, finish: (code) => finished.push(code) });
+    const stop = createStopHandlers({ loop, supervisor, web, log: () => {}, finish: (code) => finished.push(code) });
 
     stop.onSigterm();
     stop.onSigterm();
     assert.equal(loop.stopped, 1);
     assert.deepEqual(supervisor.stops, [{ drain: true }]);
+    assert.deepEqual(web.stops, [{ drain: true }]);
     supervisor.exited.resolve();
     loop.inFlight.resolve();
     await flush();
+    assert.deepEqual(finished, [], 'waits for the web server');
+    web.exited.resolve();
+    await flush();
     assert.deepEqual(finished, [0]);
+  });
+});
+
+describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, §5)', () => {
+  const INTERVAL = 60_000;
+
+  function setup(checks: CheckResult[] = []) {
+    const timers = new FakeTimers();
+    const listeners: FakeChild[] = [];
+    const webs: FakeChild[] = [];
+    const finished: number[] = [];
+    const queue = [...checks];
+    const updater: Updater = {
+      refused: new Set(),
+      check: async () => queue.shift() ?? { kind: 'skip', reason: 'up-to-date' },
+      apply: async (from, to): Promise<ApplyResult> => ({ kind: 'applied', from, to, npmCi: false, watchChanged: false }),
+    };
+    const stop = startWatch({
+      spawnListener: () => {
+        const child = new FakeChild(100 + listeners.length);
+        listeners.push(child);
+        return child;
+      },
+      spawnWeb: () => {
+        const child = new FakeChild(200 + webs.length);
+        webs.push(child);
+        return child;
+      },
+      updater,
+      notify: async () => {},
+      timers,
+      intervalMs: INTERVAL,
+      log: () => {},
+      finish: (code) => finished.push(code),
+    });
+    return { timers, listeners, webs, finished, stop };
+  }
+
+  it('starts one listener child and one separate web child at start-up', () => {
+    const w = setup();
+    assert.equal(w.listeners.length, 1);
+    assert.equal(w.webs.length, 1);
+    assert.notEqual(w.listeners[0], w.webs[0]);
+  });
+
+  it('an applied update drains the web server, which is spawned again afterwards', async () => {
+    const w = setup([{ kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40) }]);
+    w.listeners[0]!.say({ type: 'ready' });
+    w.webs[0]!.say({ type: 'ready' });
+    await flush();
+    assert.deepEqual(w.listeners[0]!.sent, [{ type: 'drain' }]);
+    w.listeners[0]!.exit(0);
+    await flush();
+    assert.deepEqual(w.webs[0]!.sent, [{ type: 'drain' }]);
+    assert.equal(w.webs.length, 1, 'not yet restarted');
+    w.webs[0]!.exit(0);
+    await flush();
+    assert.equal(w.webs.length, 2, 'the web server runs again');
+    assert.equal(w.listeners.length, 2, 'and so does the listener');
+  });
+
+  it('a web crash respawns after 5 s and leaves the listener alone; code 2 never ends the watch', () => {
+    const w = setup();
+    for (let i = 0; i < 8; i += 1) {
+      const web = w.webs[w.webs.length - 1]!;
+      web.exit(2);
+      assert.equal(w.webs.length, i + 1);
+      w.timers.advance(5 * 60_000);
+      assert.equal(w.webs.length, i + 2);
+    }
+    assert.equal(w.listeners.length, 1);
+    assert.equal(w.listeners[0]!.kills, 0);
+    assert.deepEqual(w.finished, []);
+  });
+
+  it('a fatal listener exit kills the web server before finishing', () => {
+    const w = setup();
+    for (let i = 0; i < 5; i += 1) {
+      w.listeners[w.listeners.length - 1]!.exit(2);
+      w.timers.advance(5 * 60_000);
+    }
+    assert.deepEqual(w.finished, [2]);
+    assert.equal(w.webs[0]!.kills, 1);
+  });
+
+  it('SIGTERM and SIGINT drain the web server and the watch finishes after it exits', async () => {
+    for (const signal of ['onSigterm', 'onSigint'] as const) {
+      const w = setup();
+      w.listeners[0]!.say({ type: 'ready' });
+      w.webs[0]!.say({ type: 'ready' });
+      w.stop[signal]();
+      assert.deepEqual(w.webs[0]!.sent, [{ type: 'drain' }]);
+      w.listeners[0]!.exit(0);
+      await flush();
+      assert.deepEqual(w.finished, []);
+      w.webs[0]!.exit(0);
+      await flush();
+      assert.deepEqual(w.finished, [0]);
+    }
+  });
+
+  it('a second Ctrl+C kills both children', () => {
+    const w = setup();
+    w.stop.onSigint();
+    w.stop.onSigint();
+    assert.equal(w.listeners[0]!.kills, 1);
+    assert.equal(w.webs[0]!.kills, 1);
+    assert.deepEqual(w.finished, [1]);
   });
 });
