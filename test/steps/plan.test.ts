@@ -28,6 +28,15 @@ import {
 } from '../fixture.js';
 import type { AgentScript, Fixture, ScriptedAgents, TaskRunContext } from '../fixture.js';
 
+/** The date a Plan entry starts with (FACTORY_SPEC §4.5: `<YYYY-MM-DD> <text>`). */
+const DATED = /^\d{4}-\d{2}-\d{2} /;
+
+/** A task's Plan entries without their dates, each checked to carry one. */
+function undated(plan: string[] | undefined): string[] {
+  for (const entry of plan ?? []) assert.match(entry, DATED);
+  return (plan ?? []).map((entry) => entry.replace(DATED, ''));
+}
+
 // FACTORY_SPEC §4.5 "plan": writes the `spec` slot (and `signoff`, when undecided) before any
 // sketch or build; a revision round follows plan-sign-off's findings.
 
@@ -201,7 +210,7 @@ describe('plan — round 1 (FACTORY_SPEC §4.5)', () => {
     const criteria = dataBlocks(req.prompt, 'criteria')[0] ?? '';
     for (const c of DEFAULT_CRITERIA) assert.ok(criteria.includes(c.text), criteria);
     assert.deepEqual(dataBlocks(req.prompt, 'context'), ['CONTEXT-SLOT-MARKER-71c4']);
-    assert.ok(req.prompt.includes(normPath(run.ctx.work!.path)) || req.prompt.includes(run.ctx.work!.path));
+    assert.ok(normPath(req.prompt).includes(normPath(run.ctx.work!.path)), 'the prompt names the work directory');
   });
 
   it('the first round says so: no previous spec, no feedback', () => {
@@ -253,7 +262,7 @@ describe('plan — round 1 (FACTORY_SPEC §4.5)', () => {
   it('writes signoff from the answer with a Plan entry, the reason on one line', async () => {
     const task = await fx.tasks.read(run.ctx.task.id);
     assert.equal(task.signoff, true);
-    assert.deepEqual(task.plan, ['signoff: yes — A new greeting concept.']);
+    assert.deepEqual(undated(task.plan), ['signoff: yes — A new greeting concept.']);
   });
 
   it('logs "plan: round 1"', async () => {
@@ -276,7 +285,7 @@ describe('plan — signoff (FACTORY_SPEC §4.5)', () => {
     const run = await runPlan([planned({ needed: false })]);
     const task = await fx.tasks.read(run.ctx.task.id);
     assert.equal(task.signoff, false);
-    assert.deepEqual(task.plan, [`signoff: no — ${SIGNOFF_REASON}`]);
+    assert.deepEqual(undated(task.plan), [`signoff: no — ${SIGNOFF_REASON}`]);
   });
 
   for (const decided of [true, false]) {

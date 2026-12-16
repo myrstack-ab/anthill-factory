@@ -47,6 +47,8 @@ import type { AnyAgentRequest, AnyAgentResult, Fixture, RecordingChannel, Script
 // files nothing new, sketch-sign-off approves, and the build runs to the (dry-run) pull request.
 
 const SIGNOFF_YES_REASON = 'A new greeting concept users will see. SIGNOFF-YES-MARKER-6d0b';
+/** The date a Plan entry starts with (FACTORY_SPEC §4.5: `<YYYY-MM-DD> <text>`). */
+const DATED = /^\d{4}-\d{2}-\d{2} /;
 
 let fx: Fixture;
 let agents: ScriptedAgents;
@@ -99,7 +101,9 @@ before(async () => {
   planPostedAt = planSubject.ts;
 
   // ---- mention 2: "go" ----
-  goTs = tsPlus(planPostedAt, 30);
+  // 1 µs after the plan message: the console channel's ts come from the clock, so every later
+  // post (the sketches) is after this answer, and sketch-sign-off does not see it.
+  goTs = tsPlus(planPostedAt, 0.000001);
   await appendThread(fx, { ts: goTs, user: 'U1', text: '<@U0FACTORY> go' });
   agents
     .queue('extract', extracted())
@@ -113,7 +117,7 @@ before(async () => {
   sketchPostedAt = sketchSubject.ts;
 
   // ---- mention 3: "option 2" ----
-  optionTs = tsPlus(sketchPostedAt, 30);
+  optionTs = tsPlus(sketchPostedAt, 0.000001);
   await appendThread(fx, { ts: optionTs, user: 'U1', text: '<@U0FACTORY> option 2' });
   agents
     .queue('extract', extracted())
@@ -148,7 +152,11 @@ describe('route end to end — mention 1: filed, judged, planned, waiting for th
     const task = await fx.tasks.read('FAC-1');
     assert.equal(task.sketch, 'options');
     assert.equal(task.signoff, true);
-    assert.deepEqual(task.plan, [`sketch: options — ${ROUTE_REASON}`, `signoff: yes — ${SIGNOFF_YES_REASON}`]);
+    for (const entry of task.plan ?? []) assert.match(entry, DATED);
+    assert.deepEqual(
+      (task.plan ?? []).map((entry) => entry.replace(DATED, '')),
+      [`sketch: options — ${ROUTE_REASON}`, `signoff: yes — ${SIGNOFF_YES_REASON}`],
+    );
   });
 
   it('plan wrote the spec slot, round 1', async () => {
