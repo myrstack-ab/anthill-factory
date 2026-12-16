@@ -50,6 +50,10 @@ config file (§8).
   task from that thread that is `blocked` or `waiting`, or `triaged` with
   `auto: no`. A `waiting` task's run starts at the step it is suspended at
   (§4.1). A thread with neither ends with `stop` ("no new requests").
+  A mention that answers an existing task (a sign-off answer, a reply to an
+  `auto: no` question) files nothing: `extract` sees the thread's tasks and
+  does not list answers to them as requests; the answer reaches the task
+  through its re-run.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
@@ -107,7 +111,7 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 | Step | Kind | Does |
 |---|---|---|
 | `read-thread` | harness | Fetches the thread messages; writes `thread`. |
-| `extract` | agent, no tools | Lists the change requests in the thread, each with its source message ts, a title, a `type` (§5) and a description. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
+| `extract` | agent, no tools | Lists the change requests in the thread, each with its source message ts, a title, a `type` (§5) and a description. It receives the thread's existing tasks (id, title, status, source message ts, `auto`, and for a `waiting` task its `waitingFor` and `postedAt` from `suspended.json`) and lists only new change requests: a message that answers or gives feedback on an existing task (a sign-off answer, an answer after `auto: no`) is not a request. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
 | `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (`blocked`, `waiting`, or `triaged` with `auto: no`; §3). Neither → `stop` ("no new requests"). |
 
 After the thread pipeline the harness posts the filed tasks and the tasks it

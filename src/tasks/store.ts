@@ -30,6 +30,8 @@ export interface TaskStore {
   /** All tasks, ordered by id number. */
   list(): Promise<Task[]>;
   findBySource(source: string): Promise<Task | undefined>;
+  /** The tasks whose `source` is a message of the thread (`slack:<channel>/<threadTs>/…`), ordered by id number. */
+  listByThread(thread: { channel: string; threadTs: string }): Promise<Task[]>;
   update(id: string, fields: TaskUpdate): Promise<Task>;
   /** Replaces the Acceptance section; criteria are numbered 1, 2, … in the given order. */
   setAcceptance(id: string, criteria: { method: CriterionMethod; text: string }[]): Promise<Task>;
@@ -244,6 +246,10 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
     },
     async findBySource(source) {
       return (await list()).find((task) => task.source === source);
+    },
+    async listByThread(thread) {
+      const prefix = `slack:${thread.channel}/${thread.threadTs}/`;
+      return (await list()).filter((task) => task.source.startsWith(prefix) && !task.source.slice(prefix.length).includes('/'));
     },
     async update(id, fields) {
       const task = await read(id);

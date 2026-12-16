@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { callAgent, dataBlock, projectVars } from '../agents/prompt.js';
+import type { TaskStore } from '../tasks/store.js';
 import { TASK_TYPES } from '../types.js';
-import type { RunContext, Step, StepResult } from '../types.js';
+import type { RunContext, Step, StepResult, TaskStatus } from '../types.js';
+import { createWorkDir, readSuspended } from '../work/workdir.js';
+import { parseTaskSource } from './file.js';
 import type { ThreadArtifact } from './read-thread.js';
 
 export const extractSchema = z.object({
@@ -29,7 +32,55 @@ export interface RequestsArtifact {
 
 export const NOTHING_TO_ACT_ON = 'nothing to act on';
 
-/** The `extract` step: an agent without tools lists the change requests in the thread. */
+/** One task of the thread as `extract` sees it: what already exists, so answers to it are not filed again. */
+export interface ExistingTask {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  /** The `ts` of the thread message the task was filed from. */
+  sourceTs: string;
+  /** Present when `judge` decided it; `false` means the task waits for an answer in the thread. */
+  auto?: boolean;
+  /** For a `waiting` task: what it waits for (`suspended.json` `waitingFor`). */
+  waitingFor?: string;
+  /** For a `waiting` task: the Slack ts of the message it posted and waits for answers to (`suspended.json` `postedAt`). */
+  waitingSince?: string;
+}
+
+/**
+ * The thread's existing tasks, ordered by id number. A `waiting` task carries what it waits for and
+ * since when, read from `<home>/work/<ID>/suspended.json`; an unreadable file leaves those fields out.
+ */
+export async function existingTasksOf(
+  home: string,
+  tasks: TaskStore,
+  thread: { channel: string; threadTs: string },
+): Promise<ExistingTask[]> {
+  const result: ExistingTask[] = [];
+  for (const task of await tasks.listByThread(thread)) {
+    const entry: ExistingTask = {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      sourceTs: parseTaskSource(task.source)?.messageTs ?? '',
+      ...(task.auto === undefined ? {} : { auto: task.auto }),
+    };
+    if (task.status === 'waiting') {
+      const suspended = await readSuspended(createWorkDir(home, task.id)).catch(() => undefined);
+      if (suspended !== undefined) {
+        entry.waitingFor = suspended.waitingFor;
+        if (suspended.postedAt !== undefined) entry.waitingSince = suspended.postedAt;
+      }
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
+/**
+ * The `extract` step: an agent without tools lists the new change requests in the thread. It sees
+ * the thread's existing tasks (`existingTasksOf`), so a message answering one of them is not listed.
+ */
 export const extractStep: Step = {
   name: 'extract',
   async run(ctx: RunContext): Promise<StepResult> {
@@ -40,6 +91,7 @@ export const extractStep: Step = {
       return { kind: 'stop', reason: NOTHING_TO_ACT_ON };
     }
 
+    const existing = await existingTasksOf(ctx.factory.home, ctx.tasks, ctx.thread);
     const called = await callAgent(ctx, {
       step: 'extract',
       access: 'none',
@@ -47,6 +99,7 @@ export const extractStep: Step = {
       vars: {
         ...projectVars(ctx.project),
         thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
+        tasks: dataBlock('tasks', JSON.stringify(existing, null, 2)),
       },
     });
     if (!called.ok) return called.result;
