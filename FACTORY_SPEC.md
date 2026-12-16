@@ -47,8 +47,9 @@ config file (§8).
 - The bot's own messages are never part of the thread the factory reads.
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every
-  task from that thread that is `blocked`, or `triaged` with `auto: no`. A
-  thread with neither ends with `stop` ("no new requests").
+  task from that thread that is `blocked` or `waiting`, or `triaged` with
+  `auto: no`. A `waiting` task's run starts at the step it is suspended at
+  (§4.1). A thread with neither ends with `stop` ("no new requests").
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
@@ -66,10 +67,10 @@ interface Step {
 
 type StepResult =
   | { kind: 'continue' }
-  | { kind: 'stop';    reason: string }                    // normal early end
+  | { kind: 'stop';    reason: string; status?: 'discarded' } // normal early end
   | { kind: 'abort';   reason: string; detail?: string }   // failure
   | { kind: 'rewind';  to: string; findings: string }      // go back to a named earlier step
-  | { kind: 'suspend'; waitingFor: string };               // wait for a human (reserved, §10)
+  | { kind: 'suspend'; waitingFor: string; postedAt?: string; round?: number }; // wait for a person
 ```
 
 A pipeline is an ordered array of steps. Adding a step to the process is
@@ -83,8 +84,20 @@ later steps read (`ctx.run.read`).
 becomes an `abort` carrying the findings. A step that throws is an `abort`
 with reason `harness error in <step>`.
 
+`suspend` ends a run that waits for a person. It is allowed only before the
+step `prepare`: a `suspend` from `prepare` or a later step becomes an `abort`
+with reason `suspend after prepare`, so no worktree outlives a run. On a
+`suspend` in a task run the runner writes `<home>/work/<ID>/suspended.json`:
+`{ step, waitingFor, postedAt?, round? }` (`postedAt` is the Slack ts of the
+message the step posted and waits for answers to). A run of a `waiting` task
+starts at that step: `runPipeline(steps, ctx, { startAt })` skips the steps
+before it, whose results are on the task and in the work directory (§6). The
+runner deletes `suspended.json` when the suspended step returns anything but
+`suspend`. A `startAt` that names no step ends the run as an abort with reason
+`unknown start step: <name>`.
+
 The runner returns a `RunEnding`:
-`{ kind: 'completed' | 'stopped' | 'aborted' | 'suspended'; step: string; reason: string; detail?: string }`
+`{ kind: 'completed' | 'stopped' | 'aborted' | 'suspended'; step: string; reason: string; detail?: string; status?: 'discarded' }`
 and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 
 ### 4.2 Two pipelines
@@ -95,7 +108,7 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 |---|---|---|
 | `read-thread` | harness | Fetches the thread messages; writes `thread`. |
 | `extract` | agent, no tools | Lists the change requests in the thread, each with its source message ts, a title, a `type` (§5) and a description. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
-| `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (§3). Neither → `stop` ("no new requests"). |
+| `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (`blocked`, `waiting`, or `triaged` with `auto: no`; §3). Neither → `stop` ("no new requests"). |
 
 After the thread pipeline the harness posts the filed tasks and the tasks it
 runs again to the thread, then runs one task pipeline per task, sequentially:
@@ -123,8 +136,9 @@ still re-runs its tasks that qualify under §3.
 | Filed, not autonomous | `judge` → `stop` | `triaged`, `auto: no` | task id, the reason |
 | PR opened | `report` completes | `validation` | task id, PR link |
 | Dry run completed | `report` completes with `dry-run` on | `triaged` | task id, the path of the report |
+| Discarded | `stop` with `status: 'discarded'` | `discarded` | task id, `discarded`, the reason |
 | Aborted | any `abort` | `blocked` | task id, the step, the reason |
-| Suspended | any `suspend` | `in-progress` | task id, the step, what it waits for |
+| Suspended | `suspend` before `prepare` | `waiting` | none: the step has already posted what it waits for |
 
 Every task-pipeline ending goes through one exit routine in the harness:
 set the task status, append a log line, post to the thread, remove the
@@ -139,8 +153,9 @@ thread message as a code block; the full detail is in the run directory's
 has already logged that reason (`judge` logs its own verdict and reason).
 
 A task run can also be started directly: `factory retry <task-id>` starts a
-new run of the task pipeline for a task whose status is `blocked` or
-`triaged`, posting to the task's source thread.
+new run of the task pipeline for a task whose status is `blocked`, `triaged`
+or `waiting`, posting to the task's source thread; a `waiting` task's run
+starts at the step it is suspended at.
 
 ### 4.4 Metrics
 
@@ -190,12 +205,17 @@ title: Empty state on the projects page has no call to action
 type: tweak
 status: triaged
 auto: yes
+sketch: none
+signoff: no
 project: spark
 source: slack:C0123ABCD/1734251000.001200/1734251033.004500
 ---
 
 ## Description
 What was asked, in the requester's terms, with the relevant quotes.
+
+## Plan
+- 2026-12-15 sketch: none, signoff: no — a copy fix with no design choice.
 
 ## Acceptance
 1. [test] Visiting /projects with no projects shows a "Create project" button.
@@ -214,19 +234,24 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `id` | `<prefix>-<n>`; `n` allocated from the counter file `tasks/sequence` |
 | `title` | one line |
 | `type` | `bug`, `feature`, `tweak` — a closed set |
-| `status` | `new`, `triaged`, `in-progress`, `validation`, `done`, `blocked`, `discarded` |
+| `status` | `new`, `triaged`, `in-progress`, `validation`, `done`, `blocked`, `discarded`, `waiting` |
 | `auto` | `yes`, `no`; absent until `judge` has run |
+| `sketch` | plan field: `none`, `single`, `options`; absent until decided (ROUTE_SPEC.md §2) |
+| `signoff` | plan field: `yes`, `no`; absent until decided (ROUTE_SPEC.md §2) |
 | `project` | the project config name |
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
 
 Status meanings: `new` filed; `triaged` judged; `in-progress` a run holds it;
 `validation` a pull request is open; `done` the pull request merged;
 `blocked` a run aborted; `discarded` rejected by a human or PR closed
-unmerged. The reasons for `auto: no` and `blocked` are log lines.
+unmerged; `waiting` a run is suspended at a step, waiting for a person. The
+reasons for `auto: no` and `blocked` are log lines.
 
-The body has exactly four `## ` sections in this order: Description,
-Acceptance, Evidence, Log. Acceptance lines have the form
-`<n>. [<method>] <text>`.
+The body has these `## ` sections in this order: Description, Plan,
+Acceptance, Evidence, Log. Plan is optional: a file without it is valid, and
+the store writes it only when it has entries. Plan entries are dated lines
+`- <YYYY-MM-DD> <text>`, one per `judge` run that decided a plan field.
+Acceptance lines have the form `<n>. [<method>] <text>`.
 
 ## 6. Factory home
 
@@ -241,7 +266,17 @@ default `./data`, ignored by the code repo's git):
   runs/threads/<ts>/       one directory per thread-pipeline run
   repos/<project>/         the factory's own clone of each project
   worktrees/<ID>-<n>/      one git worktree per task run, removed at exit
+  work/<ID>/               the task's work directory, kept across runs
 ```
+
+The work directory holds the task's **slots** — named results one run leaves
+for later steps and later runs (ROUTE_SPEC.md §3): `context`, `sketches`,
+`signoff`. A slot is the file `<slot>.md`, or an attachment `<slot>.attach`
+holding the path of an existing document (absolute, or relative to the
+factory home); never both. Only `context` is attachable
+(`factory attach <ID> context <path>`). Steps read and write slots through
+`src/work/workdir.ts`. Beside the slots it holds `suspended.json` while a run
+of the task waits (§4.1).
 
 The branch of a task run is `factory/<ID>-<slug>` for run 1 and
 `factory/<ID>-<slug>-<n>` for run `n` > 1, so a later run never collides with
@@ -393,6 +428,8 @@ models:                # model per agent step
   judge: sonnet
   implement: opus
   review: sonnet
+  sketch: sonnet       # optional
+  sign-off: haiku      # optional
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
@@ -421,6 +458,7 @@ limits:
   lines: 400
   rewinds: 2
   step-timeout-minutes: 20
+  sketch-rounds: 3            # optional, default 3
 ```
 
 ## 9. Agents
@@ -500,9 +538,9 @@ The step contract is sized for these; none is built yet.
 | `change-summary` | before `open-pr` | Writes a short companion document for the reviewer: what changed and why, in plain language, with before/after comparisons where they help. |
 | `ci-watch` | after `report` | Follows the PR's CI and merge state; sets `done` or `discarded`; reports CI failures to the thread. |
 
-`suspend` ends the run with ending `suspended`; the exit routine leaves the
-task `in-progress` and posts what it waits for. Resuming a suspended run is
-part of the first step that needs it.
+`suspend` ends the run with ending `suspended`; the exit routine sets the
+task `waiting` and posts nothing, and a later mention or `factory retry`
+resumes the run at the suspended step (§4.1).
 
 ## 11. Technology and layout
 
@@ -526,7 +564,8 @@ src/
   exec.ts               run a shell command with timeout
   tasks/store.ts        create, read, update task files; id allocation; log lines
   runs/rundir.ts        run directory: artifact read/write, timeline
-  pipeline/runner.ts    runPipeline(steps, ctx) → RunEnding
+  work/workdir.ts       task work directory: slots, attachments, suspended.json
+  pipeline/runner.ts    runPipeline(steps, ctx, { startAt? }) → RunEnding
   pipeline/thread.ts    thread pipeline + per-task loop
   pipeline/task.ts      task pipeline + exit routine
   channel/channel.ts    Channel interface: ack, readThread, post
@@ -541,7 +580,7 @@ src/
   report.ts             render report.md
   metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task
-  cli.ts                `factory slack` | `factory run` | `factory retry`
+  cli.ts                `factory slack` | `factory run` | `factory retry` | `factory attach`
   watch/cli.ts          `npm run watch`: args, lock, signal handling, the check loop (§14)
   watch/updater.ts      fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
   watch/supervisor.ts   the listener child: spawn, drain over IPC, restart with backoff
@@ -564,6 +603,7 @@ interface RunContext {
   agents: AgentRunner;
   run: RunDir;
   task?: Task;                                   // task pipeline only
+  work?: WorkDir;                                // task pipeline only: <home>/work/<ID> (§6)
   workspace?: { path: string; branch: string; baseSha: string };  // set by prepare
   findings?: { from: string; text: string };     // set by the runner on rewind
   rewinds: number;
@@ -587,7 +627,8 @@ Commands (`npm run factory -- <command>`):
 |---|---|
 | `slack [--config <file>]` | Listens for mentions and runs the process for each. |
 | `run --thread <file> --project <name> [--config <file>] [--dry-run]` | Runs the full process on a JSON file of thread messages with the console channel, without Slack. |
-| `retry <task-id> [--config <file>] [--dry-run]` | Starts a new run of one `blocked` or `triaged` task (§4.3). |
+| `retry <task-id> [--config <file>] [--dry-run]` | Starts a new run of one `blocked`, `triaged` or `waiting` task (§4.3). |
+| `attach <task-id> <slot> <path> [--config <file>]` | Attaches a document to an attachable slot of the task's work directory (§6); the path is resolved against the current directory. |
 
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 
@@ -635,7 +676,6 @@ and opening a pull request (`git/github.ts`), and the Slack connection and event
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records
   them in the deferred-mentions file instead.
-- **Suspended runs.** `suspend` ends a run and records it; nothing resumes it.
 - **Pull request follow-up.** Nothing watches CI or the merge: a task stays
   `validation` until a person changes it.
 - **Detail lines.** Each line of an abort detail in a thread message is cut at

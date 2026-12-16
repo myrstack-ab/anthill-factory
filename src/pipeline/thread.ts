@@ -24,7 +24,7 @@ export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>
   return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
 }
 
-/** The thread message listing the tasks a thread run starts again: blocked ones and ones judged `auto: no`. */
+/** The thread message listing the tasks a thread run starts again: blocked ones, waiting ones and ones judged `auto: no`. */
 export function retryMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>[]): string {
   const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}`);
   return `Retrying ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
@@ -64,7 +64,7 @@ export interface ThreadRunResult {
   runDir: string | undefined;
   /** Ids of the tasks filed by this run. */
   filed: string[];
-  /** Ids of the thread's tasks this run started again: `blocked`, or `triaged` with `auto: no`. */
+  /** Ids of the thread's tasks this run started again: `blocked`, `waiting`, or `triaged` with `auto: no`. */
   retried: string[];
   tasks: TaskRunResult[];
   /** True when harness code failed in the thread pipeline, in a task run, or while posting. */
@@ -95,8 +95,8 @@ export interface ThreadPipeline {
  * extracts the change requests and files the new ones; it then posts the
  * filed tasks to the thread and runs one task pipeline per filed task,
  * sequentially, followed by a new run of every task from the thread that is
- * `blocked`, or `triaged` with `auto: no` (spec §3) — also when the steps
- * stopped with no request to file. A thread pipeline that stops or aborts posts a short note.
+ * `blocked` or `waiting`, or `triaged` with `auto: no` (spec §3) — also when the steps
+ * stopped with no request to file. A `waiting` task's run starts at the step it suspended at. A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -144,7 +144,7 @@ export function createThreadPipeline(
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
         } else if (ending.kind === 'stopped') {
-          // A stop before filing (no request found) still starts the thread's blocked and
+          // A stop before filing (no request found) still starts the thread's blocked, waiting and
           // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
           const again = rerunTasksOf(await tasks.list(), thread);
           if (again.length > 0) {

@@ -4,6 +4,7 @@ import type { Channel } from './channel/channel.js';
 import type { TaskStore } from './tasks/store.js';
 import type { RunDir } from './runs/rundir.js';
 import type { AgentUsage, RunMetrics } from './metrics.js';
+import type { WorkDir } from './work/workdir.js';
 
 // ---- Tasks (spec §5) ----
 
@@ -18,8 +19,13 @@ export const TASK_STATUSES = [
   'done',
   'blocked',
   'discarded',
+  'waiting',
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+/** The `sketch` plan field (ROUTE_SPEC §2). */
+export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
+export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
 export type CriterionMethod = (typeof CRITERION_METHODS)[number];
@@ -38,10 +44,19 @@ export interface Task {
   status: TaskStatus;
   /** `auto: yes` / `auto: no` in the file; undefined until `judge` has run. */
   auto?: boolean;
+  /** Plan field `sketch` (ROUTE_SPEC §2); undefined while undecided. */
+  sketch?: SketchPlan;
+  /** Plan field `signoff: yes` / `signoff: no` in the file (ROUTE_SPEC §2); undefined while undecided. */
+  signoff?: boolean;
   project: string;
   /** `slack:<channel>/<thread-ts>/<message-ts>` */
   source: string;
   description: string;
+  /**
+   * Plan section entries without the leading `- `, e.g. `2026-12-16 sketch: options, signoff: yes — …`
+   * (ROUTE_SPEC §2). Undefined when the task file has no Plan entries.
+   */
+  plan?: string[];
   acceptance: Criterion[];
   evidence: string;
   /** Log entries without the leading `- `, e.g. `2026-12-15T10:02:11Z filed by extract`. */
@@ -52,10 +67,22 @@ export interface Task {
 
 export type StepResult =
   | { kind: 'continue' }
-  | { kind: 'stop'; reason: string }
+  | {
+      kind: 'stop';
+      reason: string;
+      /** The status the exit routine sets instead of `triaged` (ROUTE_SPEC §7). */
+      status?: 'discarded';
+    }
   | { kind: 'abort'; reason: string; detail?: string }
   | { kind: 'rewind'; to: string; findings: string }
-  | { kind: 'suspend'; waitingFor: string };
+  | {
+      kind: 'suspend';
+      waitingFor: string;
+      /** Slack ts of the message the step posted and waits for answers to (ROUTE_SPEC §7). */
+      postedAt?: string;
+      /** The sketch round the wait is about, when there is one. */
+      round?: number;
+    };
 
 export interface Step {
   name: string;
@@ -67,6 +94,8 @@ export interface RunEnding {
   step: string;
   reason: string;
   detail?: string;
+  /** A stopped run whose step asked for this status (`stop` with `status`). */
+  status?: 'discarded';
 }
 
 export interface RunContext {
@@ -79,6 +108,8 @@ export interface RunContext {
   run: RunDir;
   /** Task pipeline only. */
   task?: Task;
+  /** Task pipeline only: the task's work directory `<home>/work/<ID>/` (ROUTE_SPEC §3). */
+  work?: WorkDir;
   /** Set by `prepare`. */
   workspace?: { path: string; branch: string; baseSha: string };
   /** Set by the runner on rewind. */

@@ -13,7 +13,7 @@ import type { AgentRunner } from './types.js';
 export const CONSOLE_CHANNEL_ID = 'console';
 
 /** The statuses `factory retry` accepts. */
-export const RETRY_STATUSES: readonly string[] = ['blocked', 'triaged'];
+export const RETRY_STATUSES: readonly string[] = ['blocked', 'triaged', 'waiting'];
 
 /**
  * What `factory retry` needs from outside. `project`, `channel` and `agents` are either the value
@@ -61,8 +61,9 @@ export function taskSummaryLines(task: TaskRunResult): string[] {
 }
 
 /**
- * `factory retry <task-id>`: a new run of the task pipeline for one task whose status is `blocked`
- * or `triaged` (spec §4.3), posting to the task's source thread.
+ * `factory retry <task-id>`: a new run of the task pipeline for one task whose status is `blocked`,
+ * `triaged` or `waiting` (spec §4.3), posting to the task's source thread. A `waiting` task's run
+ * starts at the step it suspended at (ROUTE_SPEC §7).
  *
  * A task that does not exist, has another status or has no source thread is refused: exit code 2
  * and `error`, nothing run. `judge` reads the source thread from the channel; for a task whose
@@ -77,7 +78,7 @@ export async function runRetry(taskId: string, deps: RetryDeps): Promise<RetryRe
   if (!existsSync(join(tasks.dir, `${taskId}.md`))) return refused(`retry: task not found: ${taskId}`);
   const task = await tasks.read(taskId);
   if (!RETRY_STATUSES.includes(task.status)) {
-    return refused(`retry: ${task.id} has status ${task.status}; only a blocked or triaged task can be retried`);
+    return refused(`retry: ${task.id} has status ${task.status}; only a blocked, triaged or waiting task can be retried`);
   }
   const source = parseTaskSource(task.source);
   if (source === undefined) return refused(`retry: ${task.id} has no source thread (source: ${task.source})`);

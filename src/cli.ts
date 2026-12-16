@@ -23,20 +23,26 @@ import type { ProjectConfig } from './config.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
+import { createTaskStore } from './tasks/store.js';
+import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
 
 const USAGE = `Usage:
   factory slack [--config <factory.yml>]
   factory run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
   factory retry <task-id> [--config <factory.yml>] [--dry-run]
+  factory attach <task-id> <slot> <path> [--config <factory.yml>]
 
   slack    Listen for mentions of the bot in the Slack channels of factory.yml
            and run the full process on each mentioned thread, one at a time.
            Needs SLACK_BOT_TOKEN and SLACK_APP_TOKEN (environment or ./.env).
   run      Run the full process on a JSON file of thread messages
            ([{ "ts", "user", "text" }, …]); replies are printed to stdout.
-  retry    Start a new run of one task whose status is blocked or triaged. Replies
-           go to the task's source thread: Slack (needs SLACK_BOT_TOKEN), or
-           stdout for a task filed by "run".
+  retry    Start a new run of one task whose status is blocked, triaged or waiting
+           (a waiting task resumes at the step it waits at). Replies go to the
+           task's source thread: Slack (needs SLACK_BOT_TOKEN), or stdout for a
+           task filed by "run".
+  attach   Attach a document to a slot of a task's work directory; <path> is
+           resolved against the current directory. Attachable slots: context.
 
 Options:
   --thread <file>    the thread file
@@ -121,6 +127,44 @@ async function retryCommand(args: string[]): Promise<number> {
   if (result.error !== undefined) throw new UsageError(result.error);
   for (const line of result.lines) console.log(line);
   return result.exitCode;
+}
+
+/**
+ * `factory attach <task-id> <slot> <path>`: attaches the document at `path` (resolved against the
+ * current directory, stored absolute) to an attachable slot of the task's work directory
+ * (ROUTE_SPEC §3). Prints `<ID>: <slot> ← <absolute path>`.
+ */
+async function attachCommand(args: string[]): Promise<number> {
+  let values: { config?: string };
+  let positionals: string[];
+  try {
+    ({ values, positionals } = parseArgs({ args, options: { config: { type: 'string' } }, allowPositionals: true }));
+  } catch (err) {
+    throw new UsageError(err instanceof Error ? err.message : String(err));
+  }
+  const [taskId, slot, target, ...extra] = positionals;
+  if (taskId === undefined || slot === undefined || target === undefined) {
+    throw new UsageError('attach: <task-id> <slot> <path> are required');
+  }
+  if (extra.length > 0) throw new UsageError(`attach: unexpected argument: ${extra[0]}`);
+  if (!isSlotName(slot)) throw new UsageError(`attach: unknown slot: ${slot} (slots: ${SLOT_NAMES.join(', ')})`);
+  if (!ATTACHABLE_SLOTS.includes(slot)) {
+    throw new UsageError(`attach: slot ${slot} is not attachable (attachable: ${ATTACHABLE_SLOTS.join(', ')})`);
+  }
+
+  const factory = await loadFactoryConfig(resolve(values.config ?? 'factory.yml'));
+  const tasks = createTaskStore(factory.home, factory.taskPrefix);
+  if (!existsSync(resolve(tasks.dir, `${taskId}.md`))) throw new UsageError(`attach: task not found: ${taskId}`);
+
+  const path = resolve(target);
+  if (!existsSync(path)) throw new UsageError(`attach: file not found: ${path}`);
+  try {
+    await createWorkDir(factory.home, taskId).attach(slot, path);
+  } catch (err) {
+    throw new UsageError(`attach: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  console.log(`${taskId}: ${slot} ← ${path}`);
+  return 0;
 }
 
 /** `factory run`: the thread pipeline and the task runs over a thread file, with the console channel. */
@@ -301,6 +345,9 @@ export async function main(argv: string[]): Promise<number> {
 
       case 'retry':
         return await retryCommand(rest);
+
+      case 'attach':
+        return await attachCommand(rest);
 
       case undefined:
       case 'help':

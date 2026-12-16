@@ -17,6 +17,7 @@ import { reviewStep } from '../steps/review.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
 import type { AgentRunner, RunContext, RunEnding, Step, TaskStatus } from '../types.js';
+import { createWorkDir, readSuspended } from '../work/workdir.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -102,7 +103,9 @@ export function abortDetailBlock(detail: string): string | undefined {
 
 /**
  * The thread message the exit routine posts for a task ending, or undefined
- * when it posts none: a completed run was already announced by the `report` step.
+ * when it posts none: a completed run was already announced by the `report` step,
+ * and a suspended run's step already posted what it waits for (ROUTE_SPEC §7).
+ * A stop that discards the task reads `<ID>: discarded — <reason>`.
  * An abort that carries a detail has the detail's last lines below the reason,
  * as a code block (spec §4.3).
  */
@@ -111,13 +114,14 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
     case 'completed':
       return undefined;
     case 'stopped':
+      if (ending.status === 'discarded') return `${taskId}: discarded — ${flat(ending.reason)}`;
       return `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}`;
     case 'aborted': {
       const block = ending.detail === undefined ? undefined : abortDetailBlock(ending.detail);
       return `${taskId}: aborted at ${ending.step} — ${flat(ending.reason)}${block === undefined ? '' : `\n${block}`}`;
     }
     case 'suspended':
-      return `${taskId}: waiting at ${ending.step} — ${flat(ending.reason)}`;
+      return undefined;
   }
 }
 
@@ -145,11 +149,11 @@ function exitStatus(ending: RunEnding, pr: PrArtifact | undefined): TaskStatus {
     case 'completed':
       return pr !== undefined && pr.url === null ? 'triaged' : 'validation';
     case 'stopped':
-      return 'triaged';
+      return ending.status ?? 'triaged';
     case 'aborted':
       return 'blocked';
     case 'suspended':
-      return 'in-progress';
+      return 'waiting';
   }
 }
 
@@ -224,14 +228,18 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
 export interface TaskPipeline {
   /** The steps, in order. The array is live: insert, replace or remove elements before calling `run`. */
   steps: Step[];
-  /** Runs one task through the steps and the exit routine. It never throws. */
+  /**
+   * Runs one task through the steps and the exit routine. It never throws. A task with status
+   * `waiting` and a `suspended.json` in its work directory starts at the suspended step.
+   */
   run(taskId: string, thread: ThreadRef): Promise<TaskRunResult>;
 }
 
 /**
  * Builds the task pipeline for a set of dependencies. Every run gets a new
  * run directory `<home>/runs/<ID>/<n>` and ends in the exit routine, whatever
- * the ending — a thrown error included.
+ * the ending — a thrown error included. The context carries the task's work
+ * directory `<home>/work/<ID>/` as `ctx.work` (ROUTE_SPEC §3).
  */
 export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps(deps)): TaskPipeline {
   const tasks = tasksOf(deps);
@@ -245,6 +253,9 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       try {
         const task = await tasks.read(taskId);
         logStart = task.log.length;
+        const work = createWorkDir(deps.factory.home, taskId);
+        // A waiting task resumes at the step it suspended at (ROUTE_SPEC §7).
+        const suspended = task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
         ctx = {
           factory: deps.factory,
@@ -255,9 +266,10 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           agents: deps.agents,
           run,
           task,
+          work,
           rewinds: 0,
         };
-        ending = await runPipeline(steps, ctx);
+        ending = await runPipeline(steps, ctx, suspended === undefined ? {} : { startAt: suspended.step });
       } catch (err) {
         ending = {
           kind: 'aborted',

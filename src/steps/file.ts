@@ -9,8 +9,8 @@ export interface FiledArtifact {
   taskIds: string[];
   skipped: { source: string; taskId: string; title: string }[];
   /**
-   * Tasks from this thread that were `blocked`, or `triaged` with `auto: no`, when the step
-   * started, ordered by id number.
+   * Tasks from this thread that were `blocked`, `waiting`, or `triaged` with `auto: no`, when the
+   * step started, ordered by id number.
    */
   retry?: string[];
 }
@@ -45,8 +45,8 @@ export function blockedTasksOf(
 }
 
 /**
- * The ids of the tasks from `thread` that a later mention starts again (spec §3): status `blocked`,
- * or `triaged` with `auto: no`. In the order of `tasks`.
+ * The ids of the tasks from `thread` that a later mention starts again (spec §3): status `blocked`
+ * or `waiting`, or `triaged` with `auto: no`. In the order of `tasks`.
  */
 export function rerunTasksOf(
   tasks: readonly { id: string; status: string; auto?: boolean; source: string }[],
@@ -56,7 +56,8 @@ export function rerunTasksOf(
     .filter((task) => {
       const from = parseTaskSource(task.source)?.thread;
       if (from?.channel !== thread.channel || from.threadTs !== thread.threadTs) return false;
-      return task.status === 'blocked' || (task.status === 'triaged' && task.auto === false);
+      if (task.status === 'blocked' || task.status === 'waiting') return true;
+      return task.status === 'triaged' && task.auto === false;
     })
     .map((task) => task.id);
 }
@@ -65,7 +66,7 @@ export function rerunTasksOf(
  * The `file` step: writes one task (`status: new`) per request whose source
  * had no task when the step started. Several requests from one message share
  * a source and are all filed in the run that first sees that message. The
- * thread's tasks that are `blocked`, or `triaged` with `auto: no`, are listed
+ * thread's tasks that are `blocked`, `waiting`, or `triaged` with `auto: no`, are listed
  * for a new run (spec §3). With no task created and none to run again the
  * step stops (`no new requests`).
  */

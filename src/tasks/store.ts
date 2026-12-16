@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
-import { CRITERION_METHODS, TASK_STATUSES, TASK_TYPES } from '../types.js';
+import { CRITERION_METHODS, SKETCH_PLANS, TASK_STATUSES, TASK_TYPES } from '../types.js';
 import type { Criterion, CriterionMethod, Task, TaskStatus, TaskType } from '../types.js';
 
 export interface NewTask {
@@ -17,7 +17,7 @@ export interface NewTask {
 
 /** The fields `update` can change; a key set to undefined is left as it is. */
 export type TaskUpdate = Partial<
-  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'project' | 'source' | 'description'>
+  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'sketch' | 'signoff' | 'project' | 'source' | 'description'>
 >;
 
 export interface TaskStore {
@@ -37,11 +37,16 @@ export interface TaskStore {
   setEvidence(id: string, evidence: string): Promise<Task>;
   /** Appends `- <UTC ISO timestamp> <text>` to the Log section. */
   appendLog(id: string, text: string): Promise<Task>;
+  /** Appends `- <UTC date YYYY-MM-DD> <text>` to the Plan section (ROUTE_SPEC §2). */
+  appendPlan(id: string, text: string): Promise<Task>;
 }
 
 // ---- file format (spec §5) ----
 
-const SECTIONS = ['Description', 'Acceptance', 'Evidence', 'Log'] as const;
+/** The body sections in order. `Plan` is optional: a file without it parses, and it is rendered only when it has entries. */
+const SECTIONS = ['Description', 'Plan', 'Acceptance', 'Evidence', 'Log'] as const;
+type SectionName = (typeof SECTIONS)[number];
+const OPTIONAL_SECTIONS: readonly SectionName[] = ['Plan'];
 
 const frontmatterSchema = z.object({
   id: z.string().min(1),
@@ -49,6 +54,8 @@ const frontmatterSchema = z.object({
   type: z.enum(TASK_TYPES),
   status: z.enum(TASK_STATUSES),
   auto: z.enum(['yes', 'no']).optional(),
+  sketch: z.enum(SKETCH_PLANS).optional(),
+  signoff: z.enum(['yes', 'no']).optional(),
   project: z.string(),
   source: z.string(),
 });
@@ -69,7 +76,10 @@ export function renderCriterion(criterion: Criterion): string {
   return `${criterion.n}. [${criterion.method}] ${oneLine(criterion.text)}`;
 }
 
-/** Renders the task file: frontmatter, then the four `## ` sections in order. */
+/**
+ * Renders the task file: frontmatter, then the `## ` sections in order — Description, Plan (only
+ * when it has entries), Acceptance, Evidence, Log.
+ */
 export function renderTask(task: Task): string {
   const frontmatter = stringifyYaml(
     {
@@ -78,18 +88,23 @@ export function renderTask(task: Task): string {
       type: task.type,
       status: task.status,
       ...(task.auto === undefined ? {} : { auto: task.auto ? 'yes' : 'no' }),
+      ...(task.sketch === undefined ? {} : { sketch: task.sketch }),
+      ...(task.signoff === undefined ? {} : { signoff: task.signoff ? 'yes' : 'no' }),
       project: task.project,
       source: task.source,
     },
     { lineWidth: 0 },
   );
-  const bodies: Record<(typeof SECTIONS)[number], string> = {
+  const bodies: Record<SectionName, string> = {
     Description: task.description.trim(),
+    Plan: (task.plan ?? []).map((entry) => `- ${oneLine(entry)}`).join('\n'),
     Acceptance: task.acceptance.map(renderCriterion).join('\n'),
     Evidence: task.evidence.trim(),
     Log: task.log.map((entry) => `- ${oneLine(entry)}`).join('\n'),
   };
-  const sections = SECTIONS.map((name) => `## ${name}\n${bodies[name] ? `${bodies[name]}\n` : ''}`);
+  const sections = SECTIONS.filter((name) => !OPTIONAL_SECTIONS.includes(name) || bodies[name] !== '').map(
+    (name) => `## ${name}\n${bodies[name] ? `${bodies[name]}\n` : ''}`,
+  );
   return `---\n${frontmatter}---\n\n${sections.join('\n')}`;
 }
 
@@ -105,23 +120,30 @@ export function parseTask(text: string): Task {
     const issue = parsed.error.issues[0]!;
     throw new Error(`task file: frontmatter ${issue.path.join('.')}: ${issue.message}`);
   }
-  const { auto, ...fields } = parsed.data;
+  const { auto, sketch, signoff, ...fields } = parsed.data;
 
-  // The four headings, in order; each section runs to the next heading.
-  const starts: number[] = [];
+  // The headings, in order; each section runs to the next heading found. An optional section may be absent.
+  const found: { name: SectionName; at: number }[] = [];
   let from = end + 1;
   for (const name of SECTIONS) {
     const at = lines.indexOf(`## ${name}`, from);
-    if (at < 0) throw new Error(`task file ${fields.id}: missing section "## ${name}"`);
-    starts.push(at);
+    if (at < 0) {
+      if (OPTIONAL_SECTIONS.includes(name)) continue;
+      throw new Error(`task file ${fields.id}: missing section "## ${name}"`);
+    }
+    found.push({ name, at });
     from = at + 1;
   }
-  const body = (i: number): string =>
-    lines.slice(starts[i]! + 1, starts[i + 1] ?? lines.length).join('\n').trim();
-  const nonEmptyLines = (i: number): string[] =>
-    body(i).split('\n').map((line) => line.trim()).filter(Boolean);
+  const body = (name: SectionName): string => {
+    const i = found.findIndex((section) => section.name === name);
+    if (i < 0) return '';
+    return lines.slice(found[i]!.at + 1, found[i + 1]?.at ?? lines.length).join('\n').trim();
+  };
+  const nonEmptyLines = (name: SectionName): string[] =>
+    body(name).split('\n').map((line) => line.trim()).filter(Boolean);
 
-  const acceptance = nonEmptyLines(1).map((line) => {
+  const plan = nonEmptyLines('Plan').map((line) => line.replace(/^-\s+/, ''));
+  const acceptance = nonEmptyLines('Acceptance').map((line) => {
     const criterion = parseCriterion(line);
     if (!criterion) throw new Error(`task file ${fields.id}: malformed acceptance line "${line}"`);
     return criterion;
@@ -130,10 +152,13 @@ export function parseTask(text: string): Task {
   return {
     ...fields,
     ...(auto === undefined ? {} : { auto: auto === 'yes' }),
-    description: body(0),
+    ...(sketch === undefined ? {} : { sketch }),
+    ...(signoff === undefined ? {} : { signoff: signoff === 'yes' }),
+    description: body('Description'),
+    ...(plan.length === 0 ? {} : { plan }),
     acceptance,
-    evidence: body(2),
-    log: nonEmptyLines(3).map((line) => line.replace(/^-\s+/, '')),
+    evidence: body('Evidence'),
+    log: nonEmptyLines('Log').map((line) => line.replace(/^-\s+/, '')),
   };
 }
 
@@ -240,6 +265,11 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
       const task = await read(id);
       const stamp = now().toISOString().replace(/\.\d{3}Z$/, 'Z');
       return save({ ...task, log: [...task.log, `${stamp} ${oneLine(text)}`] });
+    },
+    async appendPlan(id, text) {
+      const task = await read(id);
+      const date = now().toISOString().slice(0, 10);
+      return save({ ...task, plan: [...(task.plan ?? []), `${date} ${oneLine(text)}`] });
     },
   };
 }
