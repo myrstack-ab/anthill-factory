@@ -99,7 +99,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const project = projectVars(fakeProject());
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
-      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.', earlierTasks: 'No earlier tasks exist for this project.' },
       investigate: { task: taskBlock(TASK) },
       plan: {
         clone: '/repos/fake',

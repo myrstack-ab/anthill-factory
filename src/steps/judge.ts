@@ -129,6 +129,31 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
   return lines.join('\n');
 }
 
+/** The most earlier tasks the judge prompt lists. */
+export const EARLIER_TASKS_MAX = 50;
+/** The longest description, in characters, shown per earlier task. */
+export const EARLIER_DESCRIPTION_MAX = 600;
+
+/**
+ * The project's other registered tasks as the judge prompt shows them (FACTORY_SPEC §3): the most
+ * recent `EARLIER_TASKS_MAX`, newest first, in a data block; `all` is ordered by id number.
+ */
+export function earlierTasksText(all: readonly Task[], current: Pick<Task, 'id' | 'project'>): string {
+  const others = all.filter((t) => t.project === current.project && t.id !== current.id);
+  if (others.length === 0) return 'No earlier tasks exist for this project.';
+  const shown = others.slice(-EARLIER_TASKS_MAX).reverse();
+  const entries = shown.map((t) => ({
+    id: t.id,
+    title: t.title,
+    type: t.type,
+    status: t.status,
+    description: oneLine(t.description, EARLIER_DESCRIPTION_MAX),
+  }));
+  const block = dataBlock('earlier-tasks', JSON.stringify(entries, null, 2));
+  if (shown.length === others.length) return block;
+  return `The list is truncated: it shows the ${EARLIER_TASKS_MAX} most recent of ${others.length} earlier tasks.\n\n${block}`;
+}
+
 export interface JudgeOptions {
   /** Clone source used when the factory has no clone of the project yet. Default `git@github.com:<repo>.git`. */
   remote?: string;
@@ -184,6 +209,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
           task: taskBlock(task),
           thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
           planFields: planFieldsText(task, ctx.project.limits),
+          earlierTasks: earlierTasksText(await ctx.tasks.list(), task),
         },
       });
       if (!called.ok) return called.result;

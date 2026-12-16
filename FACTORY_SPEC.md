@@ -59,6 +59,15 @@ config file (§8).
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
   acceptance criteria.
+- `judge` also receives the project's other registered tasks, so a message
+  that refers back to an earlier task can be resolved. The harness reads them
+  from the task store and lists, in a data block, the 50 most recent tasks of
+  the same project other than the current one, newest first, each with `id`,
+  `title`, `type`, `status` and `description` (cut to 600 characters, marked
+  with `…`). When more exist, the prompt says the list is truncated; when none
+  exist, it says so. Tasks of other projects are never listed. Later steps do
+  not get the list: they see a resolved reference through the description
+  `judge` revises.
 
 ## 4. Runs, steps and outcomes
 
@@ -165,7 +174,7 @@ still re-runs its tasks that qualify under §3.
 
 | Step | Kind | Does |
 |---|---|---|
-| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one; decides the plan field `sketch` when undecided (§4.5). `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
+| `judge` | agent, read access to the project clone | Reads the task, the current thread and the project's earlier tasks (§3); decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one; decides the plan field `sketch` when undecided (§4.5). `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
 | `plan` | agent, read access to the project clone and the work directory | Runs when the `spec` slot is empty, or on a revision round from `plan-sign-off`: researches the code and writes the solution design to the `spec` slot; decides the plan field `signoff` when undecided (§4.5). |
 | `plan-sign-off` | sign-off gate: harness + agent, no tools | Runs when `signoff: yes` and the `signoff-plan` slot is empty: posts the spec to the thread and returns `suspend`; when resumed, acts on the answer (§4.5). |
 | `sketch` | agent, writes the round directory, reads the project clone | Runs when `sketch` is `single` or `options` and the `sketches` slot is empty, or on a revision round from `sketch-sign-off`: makes mock-ups from the spec, renders them to pictures, fills `sketches` (§4.5). |
@@ -1017,7 +1026,7 @@ the real pipelines with a scripted agent runner.
 
 ## 12. Testing
 
-Tests cover the flow lists, the judge's flow choice and the runner's `includes` option.
+Tests cover the flow lists, the judge's flow choice, the earlier-task list the judge sees (contents, exclusion of the current task and of other projects, the 50-task and 600-character limits) and the runner's `includes` option.
 
 `npm test` runs the suite (`node --import tsx --test "test/**/*.test.ts"`);
 `npm run typecheck` runs `tsc --noEmit`. Both must pass before a change to the

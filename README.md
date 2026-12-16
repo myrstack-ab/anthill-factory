@@ -124,7 +124,9 @@ other status is a usage error. A `waiting` task resumes at the step it waits in.
 go to the task's source thread: the Slack thread (needs `SLACK_BOT_TOKEN`), or stdout for a task
 filed by `run`. Mentioning the bot again in a thread also starts a new run of every task from that
 thread that is `blocked`, `waiting`, or `triaged` with `auto: no`. Every run's `judge` reads the
-thread as it stands, so an answer given there is taken into account.
+thread as it stands, so an answer given there is taken into account. It also sees the project's
+earlier tasks (id, title, type, status and a cut description of the 50 most recent), so a message
+that refers back to one can be resolved.
 
 ```
 npm run factory -- attach <task-id> context|spec <path> [--config <factory.yml>]
@@ -222,6 +224,9 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
 ```
 
 A run can be understood from its task file and its run directory alone.
+
+Tasks are plain files in the factory home; they are not version-controlled. `judge` gets a bounded
+list of the project's earlier tasks in its prompt; later steps get only their own task.
 
 `metrics.json` (task and thread runs) holds, per step and in total, the time spent, retries, tokens
 in and out, each agent's context size at its start and end, and the approximate cost in USD, with the
