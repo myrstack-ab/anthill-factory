@@ -125,8 +125,9 @@ Starts a new run of one task whose status is `blocked`, `triaged` or `waiting`; 
 other status is a usage error. A `waiting` task resumes at the step it waits in. The run gets the next run directory `runs/<ID>/<n>/` and its own branch. Replies
 go to the task's source thread: the Slack thread (needs `SLACK_BOT_TOKEN`), or stdout for a task
 filed by `run`. Mentioning the bot again in a thread also starts a new run of every task from that
-thread that is `blocked`, `waiting`, or `triaged` with `auto: no`. Every run's `judge` reads the
-thread as it stands, so an answer given there is taken into account.
+thread that is `blocked`, `waiting`, or `triaged` with `auto: no`. `judge` reads the thread as it
+stands, so an answer given there is taken into account. To say how a task should run, see
+[Controlling a filed task](#controlling-a-filed-task).
 
 ```
 npm run factory -- attach <task-id> context|spec <path> [--config <factory.yml>]
@@ -148,7 +149,8 @@ larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To
 A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
 or a **controller** request (below). A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
 straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
-the router fails or is unsure it treats the request as a change.
+the router fails it treats the request as a change, or as a controller request when the message names
+a filed task of another thread or answers the bot's question.
 
 A third flow, `investigate` (judge, then one step), answers a question about the project. Mention the
 bot with a question such as "How big is the button and when does the user see it?" (not "Can we make
@@ -159,23 +161,36 @@ branch, commit or pull request is made, and the task ends `done`.
 
 ## Controlling a filed task
 
-To run an already filed task again, mention the bot and name the task's key, for example
-"@bot force FAC-12 from the plan step". The router classifies a request to
-run, re-run, resume, force or change a parameter of a filed task as a **Controller** request. It files
-nothing and does not re-run the thread's other tasks. A mention with no key is a change request as
-before, so name the key ("re-run FAC-12", not "re-run this").
+To have the factory work on a task it already filed, mention the bot and say so in your own words. Name
+the task by its key from any thread in the channel, or leave the key out in a thread that is about the
+task. The request files nothing and does not re-run the thread's other tasks.
 
-The Controller agent has no file tools, only three: `get_task` (read a task by key), `update_task`
-(change `auto` to `yes`/`no` or `flow` to a flow name; nothing else, no statuses) and `resume_task`
-(run the task again from a step of its flow). Examples:
+| You type | What happens |
+|---|---|
+| "implement FAC-6", "try FAC-6 again" | `judge` decides again, with what you wrote. |
+| "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
+| "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
+| "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| "force it", "force FAC-12" | Builds a task `judge` turned down. |
+| "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
+| "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
+| "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
-- "force FAC-12": a task `judge` turned down (`auto: no`) gets `auto: yes`, and the run continues with the step after `judge`; `judge` is not asked again.
-- "run FAC-12 again from the plan step": the old plan, mock-ups and their sign-offs are set aside (kept as `<slot>.previous.md`), so they are made and approved again.
-- "retry FAC-12, the test failed": no worktree outlives a run, so a step after `prepare` restarts at `prepare` and implements again from the kept plan. The thread message says where it started.
+The bot replies with what it will do, then starts the run. The run's replies go to the task's own
+thread.
 
-Limits: only tasks named in the message, only tasks that are `new`, `triaged`, `blocked`, `waiting` or
-`discarded`, and only from a thread of the same channel. The run's replies go to the task's own
-thread. A forced task may have no acceptance criteria, so review has little to check.
+**When the bot asks back.** If your request can mean two things, or something needed is missing (a task
+too vague for acceptance criteria, for example), the bot asks in the thread and starts nothing. Mention
+it there with your answer; you need not repeat the request or the key. If you mention it about
+something else instead, the question is dropped.
+
+What to know:
+
+- Going past `judge` does not skip a missing or unapproved plan or mock-up. Say so if you want to do without one.
+- When `judge` refuses a task again, add something that answers its reason, or force the task. The same request is not judged over and over, and a task you forced stays forced when it runs again.
+- Instructions and changed limits stay with the task through sign-offs and later runs, until a run completes, the task is discarded or you give a new order.
+- Continuing from earlier code repeats the baseline and all checks. If that code conflicts with the current base branch the run aborts; ask for a fresh start then.
+- Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
 
 ## Plan, sketches and sign-off
 
@@ -252,7 +267,9 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   runs/<ID>/<n>/         one directory per task run: step artifacts, agent transcripts, report.md, run.json, metrics.json
   runs/threads/<ts>/     one directory per thread run
   repos/<project>/       the factory's own clone of each project
-  worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends
+  worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
+  work/<ID>/             plan, mock-ups, sign-offs and the standing order of a task, kept across runs
+  controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```

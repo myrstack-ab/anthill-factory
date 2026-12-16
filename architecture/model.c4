@@ -79,10 +79,12 @@ model {
   pipeline -> steps
   pipeline -> tasks
   runs -> src
+  runs -> git
   steps -> src
   steps -> agents
   steps -> channel
   steps -> git
+  steps -> runs
   tasks -> src
   watch -> src
   watch -> channel

@@ -218,7 +218,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
 
   async function attempt<T>(req: AgentRequest<T>, prompt: string, deadline: number, observe: (message: SDKMessage) => void): Promise<Attempt> {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
+    if (remaining <= 0) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
 
     let aborted: { reason: string } | undefined;
     const extraTools = req.tools ?? [];
@@ -295,7 +295,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }
 
     if (aborted !== undefined) return { kind: 'abort', reason: aborted.reason };
-    if (timedOut) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
+    if (timedOut) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
     return outcome ?? { kind: 'error', message: 'agent run ended without a result message' };
   }
 
@@ -315,7 +315,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         return { kind: 'error', message: `cannot create the transcript directory: ${errorMessage(err)}` };
       }
 
-      const deadline = Date.now() + options.stepTimeoutMs;
+      const deadline = Date.now() + (req.timeoutMs ?? options.stepTimeoutMs);
       let costUsd = 0;
       let prompt = req.prompt;
       let invalid = '';

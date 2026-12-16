@@ -7,12 +7,17 @@ import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { SdkTool } from '../../src/types.js';
+import { readOrder, readQuestion } from '../../src/work/order.js';
 import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
 import {
+  applyChange,
+  commitToOrigin,
+  dataBlocks,
   DEFAULT_CRITERIA,
   extracted,
   GOOD_CHANGE,
   implementing,
+  lines,
   logTexts,
   makeFixture,
   okResult,
@@ -45,7 +50,7 @@ const judgedNo: AgentScript = okResult({
 });
 
 /** A controller agent that calls the tools in order, then replies. */
-function controlling(calls: [string, Record<string, string>][], reply = 'Done.'): AgentScript {
+function controlling(calls: [string, Record<string, unknown>][], reply = 'Done.'): AgentScript {
   return async (req) => {
     const tools = req.tools as SdkTool[];
     for (const [name, args] of calls) {
@@ -54,7 +59,7 @@ function controlling(calls: [string, Record<string, string>][], reply = 'Done.')
       const result = (await found.handler(args, {})) as { isError?: boolean; content: { text: string }[] };
       assert.equal(result.isError, undefined, result.content.map((c) => c.text).join());
     }
-    return okResult({ reply });
+    return okResult({ outcome: 'done', reply });
   };
 }
 
@@ -85,7 +90,7 @@ describe('controller request — routing (FAC-14)', () => {
   it('a request classified as controller runs read-thread, router, controller; extract and judge are not called, nothing is filed', async () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-route', 'force FAC-1');
     const before = agents.calls.length;
-    agents.queue('router', okResult({ type: 'controller', reason: 'force' })).queue('controller', okResult({ reply: 'Nothing to change.' }));
+    agents.queue('router', okResult({ type: 'controller', reason: 'force' })).queue('controller', okResult({ outcome: 'done', reply: 'Nothing to change.' }));
     const result = await pipeline.run(THREAD, { runTs: TS2 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
     assert.deepEqual(agents.order().slice(before), ['router', 'controller']);
@@ -105,15 +110,6 @@ describe('controller request — routing (FAC-14)', () => {
     assert.equal(agents.callsTo('router').length, 1);
     assert.equal(agents.callsTo('extract').length, 2);
     assert.equal(result.ending.step === 'extract' || result.ending.kind === 'completed', true);
-  });
-
-  it('a controller answer for a mention without a task key falls back to change: extract runs, controller does not', async () => {
-    const { agents, pipeline } = await afterDeclined('ctl-route-nokey', 'please also greet the moon');
-    agents.queue('router', okResult({ type: 'controller', reason: 'confused' })).queue('extract', extracted());
-    await pipeline.run(THREAD, { runTs: TS2 });
-    assert.equal(agents.callsTo('router').length, 1);
-    assert.equal(agents.callsTo('extract').length, 2);
-    assert.equal(agents.callsTo('controller').length, 0);
   });
 });
 
@@ -160,7 +156,7 @@ describe('controller request — resuming (FAC-14)', () => {
     await work.write('spec', '# Old spec');
     agents
       .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
-      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan' }]]))
+      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'asked', sketch: 'none' } }]]))
       .queue('plan', planned({ needed: false }))
       .queue('implement', implementing(GOOD_CHANGE))
       .queue('review', reviewed());
@@ -179,7 +175,7 @@ describe('controller request — resuming (FAC-14)', () => {
     await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'plan sign-off', postedAt: TS2 });
     agents
       .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
-      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan' }]]))
+      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'asked', sketch: 'none' } }]]))
       .queue('plan', planned({ needed: true }));
     const result = await pipeline.run(THREAD, { runTs: TS3 });
     assert.equal(agents.callsTo('plan').length, 1);
@@ -201,5 +197,209 @@ describe('controller request — resuming (FAC-14)', () => {
     assert.equal(result.ending.kind, 'aborted');
     assert.deepEqual(result.tasks, []);
     assert.match(postTexts(fx).at(-1) ?? '', /changes already made: FAC-1: auto yes/);
+  });
+});
+
+/** The thread a person writes in later, not the one the task was filed from. */
+const OTHER = { channel: THREAD.channel, threadTs: '1734260000.000100' };
+
+/** A later mention in another thread. */
+async function mention(rig: Rig, text: string, ts = OTHER.threadTs): Promise<ThreadRunResult> {
+  await writeThread(rig.fx, [{ ts, user: 'U2', text }]);
+  return rig.pipeline.run(OTHER, { runTs: ts });
+}
+
+const toController = okResult({ type: 'controller', reason: 'operate a filed task' });
+
+describe('controller — operating a task from another thread', () => {
+  it('"implement FAC-1": judged again with the guidance and the earlier refusal, built in its own thread, nothing filed twice', async () => {
+    const rig = await afterDeclined('op-implement', 'unused');
+    const { fx, agents } = rig;
+    agents
+      .queue('router', toController)
+      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge', guidance: 'The size limits are higher now.' }]], 'Judging it again.'))
+      .queue('judge', okResult({ auto: true, reason: 'Fits now.', criteria: DEFAULT_CRITERIA, plan: { sketch: 'none', reason: 'r' }, flow: { name: 'solution', reason: 'r' } }))
+      .queue('plan', planned({ needed: false }))
+      .queue('implement', implementing(GOOD_CHANGE))
+      .queue('review', reviewed());
+    const result = await mention(rig, 'implement the FAC-1 task which was previously reported');
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    assert.equal((await fx.tasks.list()).length, 1);
+    for (const step of ['judge', 'plan', 'implement', 'review']) {
+      const order = dataBlocks(agents.callsTo(step).at(-1)!.prompt, 'order').join();
+      assert.match(order, /The size limits are higher now\./, step);
+      assert.match(order, /Too vague to implement unattended/, step);
+      assert.match(order, /previously reported/, step);
+    }
+    const own = fx.channel.posts.filter((p) => p.thread.threadTs === THREAD.threadTs).map((p) => p.text);
+    assert.ok(own.some((t) => t.includes('Resuming FAC-1 from judge')), own.join('\n---\n'));
+    assert.equal(await readOrder(createWorkDir(fx.home, 'FAC-1')), undefined, 'a completed run ends the order');
+  });
+
+  it('"one-shot FAC-1": the controller decides in place of the judge', async () => {
+    const rig = await afterDeclined('op-oneshot', 'unused');
+    const { fx, agents } = rig;
+    const judgeCalls = agents.callsTo('judge').length;
+    agents
+      .queue('router', toController)
+      .queue(
+        'controller',
+        controlling([['resume_task', { key: 'FAC-1', step: 'prepare', decision: { reason: 'The person asked for one-shot.', flow: 'one-shot', sketch: 'none', signoff: 'no', criteria: DEFAULT_CRITERIA } }]]),
+      )
+      .queue('implement', implementing(GOOD_CHANGE))
+      .queue('review', reviewed());
+    const result = await mention(rig, 'one-shot FAC-1');
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    assert.equal(agents.callsTo('judge').length, judgeCalls);
+    assert.equal(agents.callsTo('plan').length, 0);
+    const task = await fx.tasks.read('FAC-1');
+    assert.deepEqual([task.auto, task.flow, task.sketch, task.signoff], [true, 'one-shot', 'none', false]);
+    assert.ok(logTexts(task).some((l) => l.startsWith('controller: judge overruled — flow one-shot')));
+  });
+
+  it('a question starts nothing, and its answer without a key comes back to the controller', async () => {
+    const rig = await afterDeclined('op-ask', 'unused');
+    const { fx, agents } = rig;
+    const before = await fx.tasks.read('FAC-1');
+    agents.queue('router', toController).queue('controller', async (req) => {
+      const resume = (req.tools as SdkTool[]).find((t) => t.name === 'resume_task')!;
+      const recorded = (await resume.handler({ key: 'FAC-1', step: 'plan', decision: { reason: 'maybe' } }, {})) as { isError?: boolean };
+      assert.equal(recorded.isError, undefined);
+      return okResult({ outcome: 'ask', reply: 'Judge it again or force it?' });
+    });
+    const asked = await mention(rig, 'do something about FAC-1');
+    assert.deepEqual(asked.tasks, []);
+    assert.deepEqual(await fx.tasks.read('FAC-1'), before);
+    assert.match(postTexts(fx).at(-1) ?? '', /Judge it again or force it\?\nNothing was started/);
+
+    agents.queue('router', toController).queue('controller', okResult({ outcome: 'done', reply: 'Fine.' }));
+    await writeThread(fx, [{ ts: OTHER.threadTs, user: 'U2', text: 'the second one' }]);
+    await rig.pipeline.run(OTHER, { runTs: OTHER.threadTs });
+    const call = agents.callsTo('controller').at(-1)!;
+    assert.match(dataBlocks(call.prompt, 'question').join(), /Judge it again or force it\?/);
+    assert.match(call.prompt, /may change or resume: FAC-1/);
+    assert.equal(await readQuestion(fx.home, OTHER), undefined);
+  });
+
+  it('overrides change the limits of the run; a limit is still enforced without them', async () => {
+    const big = { write: { ...GOOD_CHANGE.write, 'src/big.js': lines(6000, '// line') } };
+    const decision = { reason: 'asked', flow: 'solution', sketch: 'none' };
+    for (const [label, overrides, ending] of [
+      ['op-limit', undefined, 'aborted'],
+      ['op-limit-raised', { lines: 7000, rewinds: 0, models: { implement: 'opus' }, stepTimeoutMinutes: 2 }, 'completed'],
+    ] as const) {
+      const rig = await afterDeclined(label, 'unused');
+      rig.agents
+        .queue('router', toController)
+        .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision, ...(overrides !== undefined ? { overrides } : {}) }]]))
+        .queue('plan', planned({ needed: false }))
+        .queue('implement', implementing(big), implementing(big), implementing(big))
+        .queue('review', reviewed());
+      const result = await mention(rig, 'force FAC-1');
+      assert.equal(result.tasks[0]?.ending.kind, ending, JSON.stringify(result.tasks[0]?.ending));
+      if (overrides !== undefined) {
+        const call = rig.agents.callsTo('implement')[0]!;
+        assert.equal(call.model, 'opus');
+        assert.equal(call.timeoutMs, 120_000);
+      }
+    }
+  });
+});
+
+describe('controller — continuing from earlier code', () => {
+  const oneShot = { reason: 'asked', flow: 'one-shot', sketch: 'none', signoff: 'no' };
+
+  /** FAC-1 blocked by an agent error, with the change of run 2 on its branch. */
+  async function afterFailure(label: string, step: 'implement' | 'review'): Promise<Rig> {
+    const rig = await afterDeclined(label, 'unused');
+    rig.agents.queue('router', toController).queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'prepare', decision: oneShot }]]));
+    if (step === 'review') rig.agents.queue('implement', implementing(GOOD_CHANGE)).queue('review', { kind: 'error', message: 'overloaded' });
+    else {
+      rig.agents.queue('implement', async (req) => {
+        await applyChange(req.cwd!, GOOD_CHANGE);
+        return { kind: 'error', message: 'timed out TIMEOUT-MARKER' };
+      });
+    }
+    const result = await mention(rig, 'one-shot FAC-1');
+    assert.equal(result.tasks[0]?.ending.step, step, JSON.stringify(result.tasks[0]?.ending));
+    assert.equal(result.tasks[0]?.status, 'blocked');
+    return rig;
+  }
+
+  const resume = (rig: Rig, args: Record<string, unknown>): void => {
+    rig.agents.queue('router', toController).queue('controller', controlling([['resume_task', { key: 'FAC-1', ...args }]]));
+  };
+
+  it('from gates: the checks run on the earlier code without a new implementation', async () => {
+    const rig = await afterFailure('op-gates', 'review');
+    resume(rig, { step: 'gates', code: 'continue' });
+    rig.agents.queue('review', reviewed());
+    const result = await mention(rig, 'finish FAC-1');
+    const run = result.tasks[0]!;
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    const timeline = await (await openRunDir(run.runDir ?? '')).timeline();
+    assert.deepEqual(timeline.map((e) => e.step), ['prepare', 'gates', 'prove', 'review', 'open-pr', 'report']);
+  });
+
+  it('from gates: a check that sends the work back reaches implement', async () => {
+    const rig = await afterFailure('op-gates-back', 'review');
+    resume(rig, { step: 'gates', code: 'continue' });
+    const rejected = reviewed({ criteria: [{ n: 1, verdict: 'not-met', evidence: 'src/greet.js:2' }, { n: 2, verdict: 'cannot-tell', evidence: 'x', manualSteps: 'y' }] });
+    rig.agents.queue('review', rejected, reviewed()).queue('implement', implementing({ write: { 'src/extra.js': '// more\n' } }));
+    const result = await mention(rig, 'finish FAC-1');
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    assert.equal(rig.agents.callsTo('implement').length, 2);
+  });
+
+  it('from implement: uncommitted work of a failed attempt is kept, and its ending is the findings', async () => {
+    const rig = await afterFailure('op-implement-on', 'implement');
+    resume(rig, { step: 'implement', code: 'continue' });
+    rig.agents
+      .queue('implement', async (req) => {
+        assert.ok(existsSync(join(req.cwd!, 'tests/world.test.js')), 'the earlier change is in the worktree');
+        assert.match(dataBlocks(req.prompt, 'findings').join(), /TIMEOUT-MARKER/);
+        return okResult({ summary: 'Already there.' });
+      })
+      .queue('review', reviewed());
+    const result = await mention(rig, 'go on with FAC-1');
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    assert.equal((await readOrder(createWorkDir(rig.fx.home, 'FAC-1')))?.continueFrom, undefined);
+  });
+
+  it('a forced task stays forced: a plain mention in its thread runs it again, also when the judge refuses', async () => {
+    const rig = await afterFailure('op-stays-forced', 'review');
+    await writeThread(rig.fx, [{ ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' }, { ts: TS2, user: 'U2', text: 'try again' }]);
+    rig.agents
+      .queue('extract', extracted())
+      .queue('judge', okResult({ auto: false, reason: 'Still too vague.', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'solution', reason: 'r' } }))
+      .queue('implement', implementing(GOOD_CHANGE))
+      .queue('review', reviewed());
+    const result = await rig.pipeline.run(THREAD, { runTs: TS2 });
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    const task = await rig.fx.tasks.read('FAC-1');
+    assert.equal(task.acceptance.length, DEFAULT_CRITERIA.length, 'unusable criteria do not replace the ones the order was checked with');
+    assert.ok(logTexts(task).includes('judge: overruled by the order of U2 — Still too vague.'));
+  });
+
+  it('earlier code must be answered for: without code the tool refuses', async () => {
+    const rig = await afterFailure('op-code-missing', 'review');
+    rig.agents.queue('router', toController).queue('controller', async (req) => {
+      const tool = (req.tools as SdkTool[]).find((t) => t.name === 'resume_task')!;
+      const text = async (args: object): Promise<string> => ((await tool.handler({ key: 'FAC-1', ...args }, {})) as { content: { text: string }[] }).content[0]!.text;
+      assert.match(await text({ step: 'prepare' }), /code is missing: run 2 left 1 commit/);
+      assert.match(await text({ step: 'gates', code: 'fresh' }), /gates needs code to work on/);
+      return okResult({ outcome: 'ask', reply: 'Fresh or on top?' });
+    });
+    const result = await mention(rig, 'again FAC-1');
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+  });
+
+  it('a conflict with the base aborts the run and says so', async () => {
+    const rig = await afterFailure('op-conflict', 'review');
+    await commitToOrigin(rig.fx, { write: { 'src/greet.js': "module.exports = function greet() {\n  return 'moved on';\n};\n" } }, 'Move on');
+    resume(rig, { step: 'gates', code: 'continue' });
+    const result = await mention(rig, 'finish FAC-1');
+    assert.equal(result.tasks[0]?.ending.kind, 'aborted');
+    assert.match(result.tasks[0]?.ending.reason ?? '', /code of run 2 conflicts with the current main/);
   });
 });

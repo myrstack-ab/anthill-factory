@@ -1,7 +1,7 @@
 import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
-import { controllerMessage, controllerStep } from '../steps/controller.js';
+import { controllerMessage, controllerStep, elsewhere, resumeLines } from '../steps/controller.js';
 import type { ControllerArtifact } from '../steps/controller.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
@@ -217,7 +217,13 @@ export function createThreadPipeline(
       if (controller !== undefined) {
         // Each run starts at the step the controller recorded, in the thread the task was filed from.
         for (const resume of controller.resumes) {
-          results.push(await taskPipeline.run(resume.taskId, resume.thread, { startAt: resume.startAt }));
+          if (elsewhere(resume, thread)) {
+            // The task's own thread learns why it runs again.
+            await deps.channel.post(resume.thread, resumeLines(resume).join('\n')).catch((err: unknown) => {
+              errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
+            });
+          }
+          results.push(await taskPipeline.run(resume.taskId, resume.thread, { startAt: resume.startAt, keepResults: resume.keepResults }));
         }
       } else {
         for (const taskId of [...filed, ...retried]) {

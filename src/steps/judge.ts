@@ -5,6 +5,7 @@ import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../type
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
 import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
+import type { WorkDir } from '../work/workdir.js';
 import { stepTimeoutMs } from './gates.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -148,6 +149,14 @@ export function autoOverride(criteria: readonly { method: CriterionMethod }[], h
   return undefined;
 }
 
+/** Adds the criterion of an approved sketch to a replaced list of criteria when it is missing. */
+export async function keepApprovedSketch(work: WorkDir, criteria: { method: CriterionMethod; text: string }[]): Promise<void> {
+  const signoff = await readSignoffSlot(work, 'signoff-sketches');
+  if (signoff?.subject !== 'sketches' || signoff.option === undefined || signoff.round === undefined) return;
+  const text = approvedSketchCriterion(signoff.option, signoff.round);
+  if (!criteria.some((c) => c.text === text)) criteria.push({ method: 'human', text });
+}
+
 /**
  * The `judge` step: an agent with read access to the project clone (checked
  * out at `origin/<base>`) reads the task and the current thread (spec §3),
@@ -193,11 +202,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         .map((c) => ({ method: c.method, text: oneLine(c.text, 1000) }))
         .filter((c) => c.text !== '');
       // An approved sketch stays part of the acceptance when judge runs again (FACTORY_SPEC §4.5).
-      const signoff = ctx.work !== undefined ? await readSignoffSlot(ctx.work, 'signoff-sketches') : undefined;
-      if (signoff?.subject === 'sketches' && signoff.option !== undefined && signoff.round !== undefined) {
-        const text = approvedSketchCriterion(signoff.option, signoff.round);
-        if (!criteria.some((c) => c.text === text)) criteria.push({ method: 'human', text });
-      }
+      if (ctx.work !== undefined) await keepApprovedSketch(ctx.work, criteria);
       // The reason is kept whole (spec §4.3); only its whitespace is collapsed to one line.
       const agentReason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
       // The flow is decided first: an investigation has no change to verify, so it needs no criteria.
@@ -207,8 +212,14 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const chosen = task.flow ?? flow?.flow;
       const override =
         output.auto && chosen !== 'investigate' ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
-      const auto = output.auto && override === undefined;
-      const reason = override ?? agentReason;
+      // A person sent the task past the judge, and that order stands: a later plain re-run still brings
+      // description and criteria up to date here, but a refusal does not stop it (FACTORY_SPEC §4.2).
+      const overruled = ctx.order !== undefined && ctx.order.from !== 'judge' && task.auto === true;
+      if (overruled && chosen !== 'investigate' && autoOverride(criteria, ctx.project.commands.test !== undefined) !== undefined) {
+        criteria.splice(0, criteria.length, ...task.acceptance.map(({ method, text }) => ({ method, text })));
+      }
+      const auto = overruled || (output.auto && override === undefined);
+      const reason = overruled ? agentReason : (override ?? agentReason);
 
       const revised = (output.description ?? '').trim();
       const description = revised !== '' && revised !== task.description.trim() ? revised : undefined;
@@ -229,7 +240,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       if (plan !== undefined) await ctx.tasks.appendPlan(task.id, plan.entry);
       if (description !== undefined) await ctx.tasks.appendLog(task.id, 'judge: description revised');
       if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
-      ctx.task = await ctx.tasks.appendLog(task.id, auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
+      ctx.task = await ctx.tasks.appendLog(task.id, overruled && !output.auto ? `judge: overruled by the order of ${ctx.order!.requestedBy} — ${reason}` : auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
 
       const artifact: JudgeArtifact = {
         auto,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { routerStep, taskKeysIn, triggerMessage } from '../../src/steps/router.js';
 import type { RouterArtifact } from '../../src/steps/router.js';
+import { readQuestion, writeQuestion } from '../../src/work/order.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import { dataBlocks, factoryConfig, makeFixture, newRun, okResult, routed, scriptedAgents, TS1, TS2 } from '../fixture.js';
 import type { AgentScript, Fixture } from '../fixture.js';
@@ -15,6 +16,9 @@ after(async () => {
   await fx.cleanup();
 });
 
+/** A thread no task was filed from. */
+const ELSEWHERE = { channel: 'C0123ABCD', threadTs: '1734999999.000100' };
+
 /** A thread whose last message names a task key, so a `controller` answer stands. */
 const KEYED = [
   { ts: TS1, user: 'U1', text: 'Please change FAC-1 somehow' },
@@ -26,9 +30,10 @@ const MESSAGES = [
   { ts: TS2, user: 'U2', text: '<@BOT> please' },
 ];
 
-async function route(script: AgentScript | undefined, options: { messages?: typeof MESSAGES; mentionTs?: string } = {}) {
+async function route(script: AgentScript | undefined, options: { messages?: typeof MESSAGES; mentionTs?: string; thread?: typeof ELSEWHERE } = {}) {
   const ctx = await newRun(fx);
   ctx.factory = factoryConfig(fx);
+  if (options.thread !== undefined) ctx.thread = options.thread;
   const agents = scriptedAgents();
   if (script !== undefined) agents.queue('router', script);
   ctx.agents = agents;
@@ -84,16 +89,42 @@ describe('router step (FACTORY_SPEC §4.2)', () => {
     });
   }
 
-  it('the prompt lists the task keys the mentioning message names', async () => {
+  it('the prompt says what the factory knows of each task the mentioning message names', async () => {
     const run = await route(routed('controller'), { messages: KEYED, mentionTs: TS2 });
-    assert.match(run.agents.calls[0]!.prompt, /task keys the mentioning message names: FAC-1/);
+    const named = JSON.parse(dataBlocks(run.agents.calls[0]!.prompt, 'named')[0]!) as Record<string, unknown>[];
+    assert.equal(named.length, 1);
+    assert.equal(named[0]!.id, 'FAC-1');
+    assert.equal(named[0]!.found, true);
+    assert.equal(named[0]!.title, 'Greet the whole world');
+    assert.equal(named[0]!.status, 'triaged');
+    assert.equal(named[0]!.fromThisThread, true);
   });
 
-  it('falls back to change when controller is chosen but the mentioning message names no task key', async () => {
-    const run = await route(routed('controller'), { mentionTs: TS2 });
+  it('controller stands without a key in a thread that has tasks, and falls back to change in one that has none', async () => {
+    assert.equal((await route(routed('controller'), { mentionTs: TS2 })).ctx.requestType, 'controller');
+    const run = await route(routed('controller'), { mentionTs: TS2, thread: ELSEWHERE });
     assert.equal(run.ctx.requestType, 'change');
-    assert.equal(run.artifact.type, 'change');
     assert.equal(run.artifact.fallback, true);
+  });
+
+  it('a failed router falls back to controller when the message names a filed task of another thread', async () => {
+    const failed: AgentScript = { kind: 'error', message: 'boom' };
+    assert.equal((await route(failed, { messages: KEYED, thread: ELSEWHERE })).ctx.requestType, 'controller');
+    assert.equal((await route(failed, { messages: KEYED })).ctx.requestType, 'change');
+    const unknown = [{ ts: TS1, user: 'U1', text: 'implement FAC-999' }];
+    assert.equal((await route(failed, { messages: unknown, thread: ELSEWHERE })).ctx.requestType, 'change');
+  });
+
+  it('the prompt carries the open question of the controller; any other request type drops it', async () => {
+    await writeQuestion(fx.home, ELSEWHERE, { question: 'Force it? QUESTION-MARKER', keys: ['FAC-1'] });
+    const answered = await route(routed('controller'), { mentionTs: TS2, thread: ELSEWHERE });
+    assert.match(dataBlocks(answered.agents.calls[0]!.prompt, 'question').join(), /QUESTION-MARKER/);
+    assert.equal(answered.ctx.requestType, 'controller');
+    assert.notEqual(await readQuestion(fx.home, ELSEWHERE), undefined);
+    assert.equal((await route({ kind: 'error', message: 'boom' }, { mentionTs: TS2, thread: ELSEWHERE })).ctx.requestType, 'controller');
+    assert.notEqual(await readQuestion(fx.home, ELSEWHERE), undefined, 'a failed router keeps the question');
+    await route(routed('change'), { mentionTs: TS2, thread: ELSEWHERE });
+    assert.equal(await readQuestion(fx.home, ELSEWHERE), undefined);
   });
 
   it('an empty thread is a change without an agent call', async () => {

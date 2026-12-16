@@ -2,15 +2,24 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { callAgent, dataBlock, projectVars } from '../agents/prompt.js';
-import { DEFAULT_FLOW, FLOW_NAMES, FLOWS } from '../types.js';
-import type { FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
+import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
+import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
+import type { EarlierCode } from '../runs/diagnosis.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
+import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
+import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion } from '../work/order.js';
+import type { RunOrder } from '../work/order.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
-import { taskKeysIn, triggerMessage } from './router.js';
+import type { WorkDir } from '../work/workdir.js';
+import { autoOverride, keepApprovedSketch } from './judge.js';
+import { controllableKeys, triggerMessage } from './router.js';
 import { parseTaskSource } from './file.js';
 import type { ThreadArtifact } from './read-thread.js';
 
-/** The statuses of a task a controller may change or resume; the others have a run in flight or are finished. */
+/**
+ * The statuses of a task a controller may change or resume; the others are finished. A task left
+ * `in-progress` by a run that died is accepted too (`isRunLive`).
+ */
 export const CONTROLLABLE_STATUSES: readonly TaskStatus[] = ['new', 'triaged', 'blocked', 'waiting', 'discarded'];
 
 /** The task parameters `update_task` can change, each with the values it accepts. */
@@ -19,6 +28,40 @@ export const UPDATABLE = {
   flow: z.enum(FLOW_NAMES),
 } as const;
 
+/**
+ * What `judge` would have decided, given by the controller when a run starts after `judge`. A field
+ * left out keeps the task's recorded value; `decisionProblems` refuses a run whose result is incomplete.
+ */
+export const decisionSchema = z.strictObject({
+  reason: z.string().trim().min(1).describe('Why the task runs without the judge, in one sentence, from what the person said.'),
+  flow: z.enum(FLOW_NAMES).optional().describe('The flow the task runs.'),
+  sketch: z.enum(SKETCH_PLANS).optional().describe('Mock-ups before the build: none, single or options. one-shot needs none.'),
+  signoff: z.enum(['yes', 'no']).optional().describe('Whether a person approves the plan before the build. one-shot needs no.'),
+  criteria: z
+    .array(z.strictObject({ method: z.enum(CRITERION_METHODS), text: z.string().trim().min(1) }))
+    .min(1)
+    .optional()
+    .describe('The complete list of acceptance criteria; it replaces the recorded one.'),
+  description: z.string().trim().min(1).optional().describe('The complete task description; it replaces the recorded one.'),
+});
+export type ControllerDecision = z.infer<typeof decisionSchema>;
+
+const resumeShape = {
+  key: z.string().describe('The task key, for example FAC-12.'),
+  step: z.string().describe("The step to start at: `judge`, or a later step of the task's flow to go past the judge."),
+  guidance: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe('What the person wants done differently, complete and in their terms. Every agent of the run reads it.'),
+  decision: decisionSchema.optional().describe('Only for a step after `judge`: what the judge would have decided.'),
+  code: z.enum(['fresh', 'continue']).optional().describe("Required when get_task shows earlierCode: start from the base branch, or from the earlier run's code."),
+  plan: z.enum(['keep', 'redo']).optional().describe('Only for step `judge`, and required when get_task shows a plan: keep the plan and its sign-offs, or make them again.'),
+  overrides: overridesSchema.optional().describe('Execution limits and models for this task, only when the person asks for them or the last run failed on one.'),
+};
+const resumeSchema = z.strictObject(resumeShape);
+
 /** A run the controller asked for; the harness starts it after the agent has finished. */
 export interface ResumeRequest {
   taskId: string;
@@ -26,6 +69,10 @@ export interface ResumeRequest {
   requested: string;
   /** The step the run starts at: `prepare` for a step after it (no worktree outlives a run). */
   startAt: string;
+  /** The results of `startAt` and later steps stand (a new judgement that keeps the plan). */
+  keepResults: boolean;
+  decision?: ControllerDecision;
+  order: RunOrder;
   /** The thread the task was filed from; the run happens there. */
   thread: { channel: string; threadTs: string };
 }
@@ -33,19 +80,23 @@ export interface ResumeRequest {
 export interface ControllerSession {
   keys: string[];
   requestedBy: string;
+  /** The person's message, verbatim. */
+  request: string;
   updates: string[];
   resumes: Map<string, ResumeRequest>;
 }
 
 /** The `controller` artifact. */
 export interface ControllerArtifact {
+  /** `ask`: the agent needs an answer; nothing it recorded was carried out. */
+  outcome: 'done' | 'ask';
   reply: string;
   updates: string[];
   resumes: ResumeRequest[];
   costUsd: number;
 }
 
-export const controllerSchema = z.object({ reply: z.string() });
+export const controllerSchema = z.object({ outcome: z.enum(['done', 'ask']), reply: z.string().trim().min(1) });
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: true };
 const ok = (text: string): ToolResult => ({ content: [{ type: 'text', text }] });
@@ -60,6 +111,60 @@ export function startStepFor(flow: FlowName, step: string): string {
   const steps = FLOWS[flow];
   const prepare = steps.indexOf('prepare');
   return prepare >= 0 && steps.indexOf(step) > prepare ? 'prepare' : step;
+}
+
+/** The task as it would be with the decision applied. */
+function decided(task: Task, decision: ControllerDecision | undefined): Task {
+  return {
+    ...task,
+    ...(decision?.flow !== undefined ? { flow: decision.flow } : {}),
+    ...(decision?.sketch !== undefined ? { sketch: decision.sketch } : {}),
+    ...(decision?.signoff !== undefined ? { signoff: decision.signoff === 'yes' } : {}),
+    ...(decision?.criteria !== undefined ? { acceptance: decision.criteria.map((c, i) => ({ n: i + 1, ...c })) } : {}),
+  };
+}
+
+/**
+ * Why a run of `task` (the decision applied) cannot start at `step`, a step after `judge`: what the
+ * judge would have decided is missing or contradicts itself, or the run would pass over a plan or a
+ * sign-off that does not exist. Empty when it can start.
+ */
+export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean): Promise<string[]> {
+  if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${FLOW_NAMES.join(', ')})`];
+  const flow = task.flow;
+  const steps = FLOWS[flow];
+  if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
+  if (flow === 'investigate') return [];
+
+  const problems: string[] = [];
+  if (task.sketch === undefined) problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
+  if (task.acceptance.length === 0) problems.push('decision.criteria is missing: the task has no acceptance criteria');
+  else {
+    const refused = autoOverride(task.acceptance, hasTestCommand);
+    if (refused !== undefined) problems.push(`the acceptance criteria cannot be used: ${refused}`);
+  }
+
+  if (flow === 'one-shot') {
+    if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`one-shot makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
+    if (task.signoff === true) problems.push('one-shot has no sign-off but signoff is yes: give decision.signoff no if the person accepts that, or use solution');
+    return problems;
+  }
+
+  const after = (name: string): boolean => steps.indexOf(step) > steps.indexOf(name);
+  if (after('plan')) {
+    if (!(await work.filled('spec'))) problems.push('there is no plan yet: start at plan, or use the one-shot flow');
+    else if (task.signoff === undefined && !existsSync(join(work.path, 'spec.attach'))) problems.push('decision.signoff is missing: whether the plan needs a sign-off is undecided');
+  }
+  if (after('plan-sign-off') && task.signoff === true && !(await work.filled('signoff-plan'))) {
+    problems.push('the plan is not approved: start at plan-sign-off, or give decision.signoff no if the person explicitly waives it');
+  }
+  if (after('sketch') && task.sketch !== undefined && task.sketch !== 'none') {
+    if (!(await work.filled('sketches'))) problems.push('there are no mock-ups yet: start at sketch, or give decision.sketch none if the person explicitly waives them');
+    else if (after('sketch-sign-off') && !(await work.filled('signoff-sketches'))) {
+      problems.push('no mock-up is approved: start at sketch-sign-off, or give decision.sketch none if the person explicitly waives it');
+    }
+  }
+  return problems;
 }
 
 /** The three tools of the controller agent: `get_task`, `update_task`, `resume_task`. */
@@ -82,10 +187,12 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
   };
 
   /** Extra checks for a tool that changes something. */
-  const mutable = (task: Task): string | undefined => {
+  const mutable = async (task: Task): Promise<string | undefined> => {
     if (!session.keys.includes(task.id)) {
-      return `${task.id} is not named in the request; you may only change ${session.keys.join(', ') || '(no task)'}`;
+      return `${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`;
     }
+    if (await isRunLive(ctx.factory.home, task.id)) return `${task.id} has a run in flight; it can be changed or resumed when that run ends`;
+    if (task.status === 'in-progress' && (await lastRunOf(ctx.factory.home, task.id))?.ended === 'crashed') return undefined;
     if (!CONTROLLABLE_STATUSES.includes(task.status)) {
       return `${task.id} is ${task.status}: only tasks that are ${CONTROLLABLE_STATUSES.join(', ')} can be changed or resumed`;
     }
@@ -94,13 +201,19 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
 
   const getTask = tool(
     'get_task',
-    'Reads a filed task of this project by its key (for example FAC-12): status, parameters, description, acceptance criteria, recent log and the steps of its flow.',
+    'Reads a filed task of this project by its key (for example FAC-12): status, parameters, description, acceptance criteria, recent log, how its last run ended, why the judge turned it down, its plan, earlier code and standing order.',
     { key: z.string().describe('The task key, for example FAC-12.') },
     async (args) => {
       const found = await lookup(args.key);
       if ('error' in found) return fail(found.error);
       const { task } = found;
       const suspended = task.status === 'waiting' ? await readSuspended(createWorkDir(ctx.factory.home, task.id)).catch(() => undefined) : undefined;
+      const work = createWorkDir(ctx.factory.home, task.id);
+      const live = await isRunLive(ctx.factory.home, task.id);
+      const last = await lastRunOf(ctx.factory.home, task.id);
+      const refusal = await lastRefusal(ctx.factory.home, task.id);
+      const code = live ? undefined : await earlierCode(ctx.factory.home, ctx.project, task);
+      const order = await readOrder(work);
       return ok(
         JSON.stringify(
           {
@@ -116,6 +229,13 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
             acceptance: task.acceptance.map((c) => `${c.n}. [${c.method}] ${c.text}`),
             log: task.log.slice(-10),
             steps: FLOWS[flowOf(task)],
+            limits: { ...ctx.project.limits, ...flowLimits(flowOf(task), ctx.project.limits) },
+            ...(live ? { lastRun: 'in flight' } : last === undefined ? {} : { lastRun: { ...last, ...(last.detail !== undefined ? { detail: last.detail.slice(-4000) } : {}) } }),
+            ...(refusal === undefined ? {} : { judgeRefusal: refusal }),
+            plan: (await work.filled('spec')) ? `exists, ${(await work.filled('signoff-plan')) ? 'approved' : 'not approved'}` : 'none',
+            sketches: (await work.filled('sketches')) ? `exist, ${(await work.filled('signoff-sketches')) ? 'one approved' : 'none approved'}` : 'none',
+            ...(code === undefined ? {} : { earlierCode: code }),
+            ...(order === undefined ? {} : { standingOrder: order }),
             ...(suspended === undefined ? {} : { waitingAt: suspended.step, waitingFor: suspended.waitingFor }),
           },
           null,
@@ -139,7 +259,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const found = await lookup(args.key);
       if ('error' in found) return fail(found.error);
       const { task } = found;
-      const refused = mutable(task);
+      const refused = await mutable(task);
       if (refused !== undefined) return fail(refused);
       if (!Object.hasOwn(UPDATABLE, args.field)) {
         return fail(`field ${JSON.stringify(args.field)} cannot be updated; allowed fields: ${Object.keys(UPDATABLE).join(', ')}`);
@@ -167,40 +287,87 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
 
   const resumeTask = tool(
     'resume_task',
-    'Records that a task is to run again from a step of its flow. Nothing runs until you have finished; the harness then starts the run. Steps after `judge` need auto: yes (use update_task first).',
-    {
-      key: z.string().describe('The task key, for example FAC-12.'),
-      step: z.string().describe('A step of the task\'s flow, for example plan.'),
-    },
+    "Records that a task is to run again. Nothing runs until you have finished with outcome done; the harness then starts the run. At step `judge` the judge decides again. At a later step the judge is passed over, and the task's recorded decision completed by `decision` must be whole. Call it again for the same task to replace the recorded run.",
+    resumeShape,
     async (args) => {
-      const found = await lookup(args.key);
+      // The SDK validates the shape too; a second check here makes every unknown field an error.
+      const parsed = resumeSchema.safeParse(args);
+      if (!parsed.success) {
+        return fail(`nothing recorded:\n${parsed.error.issues.map((i) => `- ${i.path.join('.') || 'arguments'}: ${i.message}`).join('\n')}`);
+      }
+      const { guidance, decision, code, plan, overrides } = parsed.data;
+      const found = await lookup(parsed.data.key);
       if ('error' in found) return fail(found.error);
       const { task } = found;
-      const refused = mutable(task);
+      const refused = await mutable(task);
       if (refused !== undefined) return fail(refused);
-      const flow = flowOf(task);
-      const steps = FLOWS[flow];
-      const step = args.step.trim();
-      if (!steps.includes(step)) {
-        return fail(`${JSON.stringify(args.step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`);
-      }
-      if (steps.indexOf(step) > steps.indexOf('judge') && task.auto !== true) {
-        return fail(`${task.id} is not auto-implementable (auto: ${task.auto === undefined ? 'undecided' : 'no'}), so it cannot run past judge; set auto to yes with update_task first`);
-      }
       const source = parseTaskSource(task.source);
       if (source === undefined || source.thread.channel !== ctx.thread.channel) {
         return fail(`${task.id} was not filed from a thread of this channel; it cannot be resumed from here`);
       }
-      const startAt = startStepFor(flow, step);
-      session.resumes.set(task.id, { taskId: task.id, requested: step, startAt, thread: source.thread });
-      const notes: string[] = [`${task.id}: will run from ${startAt} when you are done.`];
-      if (startAt !== step) {
-        notes.push(`${step} cannot start alone: worktrees are removed when a run ends, so the run restarts at ${startAt} and rebuilds from the kept plan and sign-offs. Say so in your reply.`);
+
+      const home = ctx.factory.home;
+      const step = parsed.data.step.trim();
+      const work = createWorkDir(home, task.id);
+      const refusal = await lastRefusal(home, task.id);
+      const standing = await readOrder(work);
+      const result = decided(task, decision);
+      const problems: string[] = [];
+
+      if (step === 'judge') {
+        if (decision !== undefined) problems.push('decision contradicts step judge, which decides itself: put what the person said in guidance, or start at a later step');
+        const planned = await work.filled('spec');
+        if (planned && plan === undefined) problems.push('plan is missing: the task has a plan; say keep or redo');
+        if (!planned && plan !== undefined) problems.push('plan does not apply: the task has no plan');
+        // The judge must not be asked the same question over and over.
+        if (refusal !== undefined && standing?.from === 'judge' && (guidance === undefined || guidance === standing.guidance)) {
+          problems.push('the judge already refused this very request: add guidance that answers its refusal, start at a later step if the person overrules it, or ask the person');
+        }
+      } else {
+        if (plan !== undefined) problems.push('plan applies to step judge only: a later start step already says what is made again');
+        if (task.auto !== true && decision === undefined) {
+          problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
+        }
+        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
       }
-      if (steps.indexOf(startAt) <= steps.indexOf('plan') && existsSync(join(createWorkDir(ctx.factory.home, task.id).path, 'spec.attach'))) {
+
+      const earlier: EarlierCode | undefined = await earlierCode(home, ctx.project, task);
+      const steps = FLOWS[flowOf(result)];
+      const needsCode = steps.includes('implement') && steps.indexOf(step) > steps.indexOf('implement');
+      if (earlier === undefined) {
+        if (code === 'continue') problems.push('there is no earlier code to continue from');
+        else if (needsCode) problems.push(`there is no earlier code to run ${step} on: start at prepare`);
+      } else if (code === undefined && steps.includes('implement')) {
+        problems.push(`code is missing: run ${earlier.run} left ${earlier.commits} commit(s); say fresh or continue`);
+      } else if (code === 'fresh' && needsCode) {
+        problems.push(`${step} needs code to work on: use code continue, or start at prepare`);
+      }
+      if (problems.length > 0) return fail(`${task.id}: nothing recorded:\n${problems.map((p) => `- ${p}`).join('\n')}`);
+
+      const order: RunOrder = {
+        from: step,
+        requestedBy: session.requestedBy,
+        request: session.request,
+        ...(guidance !== undefined ? { guidance } : {}),
+        ...(task.auto === false && refusal !== undefined ? { refusal } : {}),
+        ...(overrides !== undefined && overridesText(overrides) !== '' ? { overrides } : {}),
+        ...(code === 'continue' && earlier !== undefined ? { continueFrom: { run: earlier.run, branch: earlier.branch } } : {}),
+      };
+      const startAt = step === 'judge' ? 'judge' : startStepFor(flowOf(result), step);
+      const resume: ResumeRequest = {
+        taskId: task.id,
+        requested: step,
+        startAt,
+        keepResults: step === 'judge' && plan !== 'redo',
+        ...(decision !== undefined ? { decision } : {}),
+        order,
+        thread: source.thread,
+      };
+      session.resumes.set(task.id, resume);
+      const notes = [`${task.id}: recorded, will run when you are done:`, ...resumeLines(resume)];
+      if (steps.indexOf(startAt) <= steps.indexOf('plan') && existsSync(join(work.path, 'spec.attach'))) {
         notes.push('The task has an attached spec; it still stands and plan will pass over it.');
       }
-      if (task.acceptance.length === 0) notes.push('The task has no acceptance criteria, so review has little to check; say so in your reply.');
       return ok(notes.join('\n'));
     },
   );
@@ -213,10 +380,62 @@ function flowsText(): string {
   return FLOW_NAMES.map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
 }
 
+/** Carries out one recorded run request: the decision on the task, then the order for its next run. */
+async function applyResume(ctx: RunContext, resume: ResumeRequest): Promise<void> {
+  const { taskId, decision, order } = resume;
+  const work = createWorkDir(ctx.factory.home, taskId);
+  if (resume.requested !== 'judge') {
+    const before = await ctx.tasks.read(taskId);
+    await ctx.tasks.update(taskId, {
+      auto: true,
+      ...(decision?.flow !== undefined ? { flow: decision.flow } : {}),
+      ...(decision?.sketch !== undefined ? { sketch: decision.sketch } : {}),
+      ...(decision?.signoff !== undefined ? { signoff: decision.signoff === 'yes' } : {}),
+      ...(decision?.description !== undefined ? { description: decision.description } : {}),
+    });
+    if (decision?.criteria !== undefined) {
+      const criteria: { method: CriterionMethod; text: string }[] = decision.criteria.map((c) => ({ method: c.method, text: oneLine(c.text, 1000) }));
+      await keepApprovedSketch(work, criteria);
+      await ctx.tasks.setAcceptance(taskId, criteria);
+    }
+    if (decision !== undefined) {
+      const over = before.auto === false ? 'judge overruled' : 'judge passed over';
+      await ctx.tasks.appendLog(taskId, `controller: ${over} — ${decisionText(decision)}, asked by ${order.requestedBy}`);
+    }
+  }
+  await writeOrder(work, order);
+  await ctx.tasks.appendLog(taskId, `controller: run from ${resume.requested}, asked by ${order.requestedBy}${order.guidance !== undefined ? ` — ${oneLine(order.guidance, 400)}` : ''}`);
+}
+
+/** A decision on one line. */
+function decisionText(decision: ControllerDecision): string {
+  const fields = [
+    decision.flow !== undefined ? `flow ${decision.flow}` : undefined,
+    decision.sketch !== undefined ? `sketch ${decision.sketch}` : undefined,
+    decision.signoff !== undefined ? `signoff ${decision.signoff}` : undefined,
+    decision.criteria !== undefined ? `${decision.criteria.length} new acceptance criteria` : undefined,
+    decision.description !== undefined ? 'new description' : undefined,
+  ].filter((f) => f !== undefined);
+  return [...fields, oneLine(decision.reason)].join(', ');
+}
+
+/** What a recorded run will do, one line per fact. */
+export function resumeLines(resume: ResumeRequest): string[] {
+  const { order, decision } = resume;
+  const lines = [`- Resuming ${resume.taskId} from ${resume.requested}${resume.requested === 'judge' ? ' (it decides again)' : ''}`];
+  if (decision !== undefined) lines.push(`  - Without the judge: ${decisionText(decision)}`);
+  if (order.guidance !== undefined) lines.push(`  - Guidance: ${oneLine(order.guidance)}`);
+  if (order.overrides !== undefined) lines.push(`  - For this task: ${overridesText(order.overrides)}`);
+  if (order.continueFrom !== undefined) lines.push(`  - Continues from the code of run ${order.continueFrom.run}`);
+  return lines;
+}
+
 /**
  * The `controller` step: an agent whose only tools are `get_task`, `update_task` and `resume_task`
- * carries out a request to control a filed task. The tools validate everything; resumes are only
- * recorded here and the thread pipeline starts them (FACTORY_SPEC §4.2).
+ * operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
+ * with outcome `done` the step applies each decision and writes each order, and the thread pipeline
+ * starts the runs. With outcome `ask` nothing recorded is carried out and the question is kept, so
+ * that the answer in the thread comes back here (FACTORY_SPEC §4.2).
  */
 export const controllerStep: Step = {
   name: 'controller',
@@ -224,8 +443,9 @@ export const controllerStep: Step = {
     const thread = await ctx.run.read<ThreadArtifact>('thread');
     const message = triggerMessage(thread.messages, ctx.mentionTs);
     if (message === undefined) return { kind: 'stop', reason: 'nothing to act on' };
-    const keys = taskKeysIn(message.text, ctx.factory.taskPrefix);
-    const session: ControllerSession = { keys, requestedBy: message.user, updates: [], resumes: new Map() };
+    const asked = await readQuestion(ctx.factory.home, ctx.thread);
+    const keys = await controllableKeys(ctx, thread.messages, message, asked);
+    const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map() };
 
     const called = await callAgent(ctx, {
       step: 'controller',
@@ -235,12 +455,13 @@ export const controllerStep: Step = {
       vars: {
         ...projectVars(ctx.project),
         message: dataBlock('message', JSON.stringify(message, null, 2)),
+        thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
+        question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
         keys: keys.join(', '),
         flows: flowsText(),
       },
     });
     if (!called.ok) {
-      session.resumes.clear();
       const result = called.result;
       if (result.kind === 'abort' && session.updates.length > 0) {
         return { ...result, reason: `${result.reason} (changes already made: ${session.updates.join('; ')})` };
@@ -248,12 +469,13 @@ export const controllerStep: Step = {
       return result;
     }
 
-    const artifact: ControllerArtifact = {
-      reply: called.output.reply,
-      updates: session.updates,
-      resumes: [...session.resumes.values()],
-      costUsd: called.costUsd,
-    };
+    const { outcome, reply } = called.output;
+    const resumes = outcome === 'ask' ? [] : [...session.resumes.values()];
+    for (const resume of resumes) await applyResume(ctx, resume);
+    if (outcome === 'ask') await writeQuestion(ctx.factory.home, ctx.thread, { question: reply, keys });
+    else await clearQuestion(ctx.factory.home, ctx.thread);
+
+    const artifact: ControllerArtifact = { outcome, reply, updates: session.updates, resumes, costUsd: called.costUsd };
     await ctx.run.write('controller', artifact);
     return { kind: 'continue' };
   },
@@ -264,12 +486,14 @@ export function controllerMessage(artifact: ControllerArtifact, current: { chann
   const lines: string[] = [artifact.reply.trim()];
   for (const update of artifact.updates) lines.push(`- Changed ${update}`);
   for (const resume of artifact.resumes) {
-    let line = `- Resuming ${resume.taskId} from ${resume.startAt}`;
-    if (resume.startAt !== resume.requested) line += ` (${resume.requested} needs a worktree, which no run keeps, so it rebuilds from the kept plan)`;
-    if (resume.thread.channel !== current.channel || resume.thread.threadTs !== current.threadTs) {
-      line += `; replies will appear in its own thread (${resume.thread.threadTs})`;
-    }
-    lines.push(line);
+    lines.push(...resumeLines(resume));
+    if (elsewhere(resume, current)) lines.push(`  - Replies will appear in its own thread (${resume.thread.threadTs})`);
   }
+  if (artifact.outcome === 'ask') lines.push('Nothing was started. Mention me with your answer here.');
   return lines.filter((l) => l !== '').join('\n');
+}
+
+/** True when the task's own thread is not the one the request came from. */
+export function elsewhere(resume: ResumeRequest, current: { channel: string; threadTs: string }): boolean {
+  return resume.thread.channel !== current.channel || resume.thread.threadTs !== current.threadTs;
 }

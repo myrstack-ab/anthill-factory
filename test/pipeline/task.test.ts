@@ -1237,7 +1237,10 @@ describe('reasons are never shortened (spec §4.3)', () => {
     assert.ok(!note.includes('…'), note);
     const [head = '', ...below] = note.split('\n');
     assert.ok(head.includes(reason), `the reason is whole on the first line of the note:\n${note}`);
-    if (detail === 'no detail') {
+    if (flow.run.ending.kind === 'stopped' && flow.run.ending.step === 'judge') {
+      assert.equal(below.length, 1, 'a refusal has one more line: how to go on');
+      assert.match(below[0] ?? '', /Mention me here .* "force FAC-1"/);
+    } else if (detail === 'no detail') {
       assert.deepEqual(below, [], 'the task note is one line');
     } else {
       assert.equal(below[0], '```', note);
@@ -1477,8 +1480,9 @@ describe('an abort with a detail: its last 20 lines in the thread message (spec 
       assert.ok(message.includes('const a = 1;') && message.includes('after AFTER-MARKER'), message);
     });
 
-    it('the endings that are not aborts are one line each; a completed run has no message', () => {
-      assert.equal(taskEndingMessage('FAC-7', { kind: 'stopped', step: 'judge', reason: 'Too vague.' }), 'FAC-7: filed, not implemented automatically — Too vague.');
+    it('a refusal of the judge says how to go on; the other endings that are not aborts are one line; a completed run has no message', () => {
+      assert.equal(taskEndingMessage('FAC-7', { kind: 'stopped', step: 'judge', reason: 'Too vague.' }), 'FAC-7: filed, not implemented automatically — Too vague.\nMention me here with an answer to have it judged again, or with "force FAC-7" to build it anyway.');
+      assert.equal(taskEndingMessage('FAC-7', { kind: 'stopped', step: 'gate', reason: 'Not now.' }), 'FAC-7: filed, not implemented automatically — Not now.');
       assert.ok(!(taskEndingMessage('FAC-7', { kind: 'suspended', step: 'sign-off', reason: 'approval' }) ?? '').includes('\n'));
       assert.equal(taskEndingMessage('FAC-7', { kind: 'completed', step: 'report', reason: 'completed' }), undefined);
     });

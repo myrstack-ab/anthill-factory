@@ -6,6 +6,7 @@ import type { TaskStore } from './tasks/store.js';
 import type { RunDir } from './runs/rundir.js';
 import type { AgentUsage, RunMetrics } from './metrics.js';
 import type { WorkDir } from './work/workdir.js';
+import type { RunOrder } from './work/order.js';
 
 // ---- Tasks (spec §5) ----
 
@@ -163,8 +164,12 @@ export interface RunContext {
   task?: Task;
   /** Task pipeline only: the task's work directory `<home>/work/<ID>/` (ROUTE_SPEC §3). */
   work?: WorkDir;
+  /** Task pipeline only: the standing order of the `controller` for this task (FACTORY_SPEC §4.2). */
+  order?: RunOrder;
   /** Set by `prepare`. */
   workspace?: { path: string; branch: string; baseSha: string };
+  /** Set by `prepare` when the worktree already holds an earlier run's code: how that run ended. */
+  continued?: { run: number; findings: { from: string; text: string } };
   /** Set by the runner on rewind. */
   findings?: { from: string; text: string };
   rewinds: number;
@@ -203,6 +208,8 @@ export interface AgentRequest<T> {
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
+  /** Wall-clock budget of the call; default the runner's own. */
+  timeoutMs?: number;
   /** Called after each attempt with what it used, however it ended. */
   onAttempt?: (usage: AgentUsage) => void;
 }
