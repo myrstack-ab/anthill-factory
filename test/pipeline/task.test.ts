@@ -167,10 +167,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array judge, prepare, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array judge, sketch, sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
   });
 });
@@ -199,7 +199,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('runs every step once, in order', () => {
     assert.deepEqual(
       flow.timeline.map((entry) => entry.step),
-      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
   });
@@ -545,6 +545,8 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'sketch:continue',
+        'sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:rewind',
@@ -634,6 +636,8 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'sketch:continue',
+        'sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:continue',
@@ -763,6 +767,8 @@ describe('red/green in the pipeline (spec §7.3)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'sketch:continue',
+        'sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:continue',
@@ -888,7 +894,8 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
     };
     const flow = await drive('task-throw', (agents) => agents.queue('judge', judged(true)), {
       steps: (steps) => {
-        steps.splice(2, 0, boom);
+        // Right after prepare: the worktree exists.
+        steps.splice(steps.findIndex((step) => step.name === 'prepare') + 1, 0, boom);
       },
     });
 
@@ -1346,7 +1353,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'sketch:continue', 'sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
   });
@@ -1396,7 +1403,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'sketch:continue', 'sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.agents.callsTo('implement').length, 1);
   });
@@ -1531,7 +1538,8 @@ describe('run metrics (spec §4.4)', () => {
   });
 
   it('stopped: start and end tokens come from the SDK stream, an invalid output counts as a retry', async () => {
-    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [] });
+    // The judge schema requires the route (`plan`, FACTORY_SPEC §4.5).
+    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [], plan: { sketch: 'none', signoff: false, reason: 'Routine.' } });
     const query = fakeQuery([says('a', 90, 1), says('b', 190, 5), ends({ nonsense: 1 })], [says('c', 140, 2), says('d', 290, 7), valid]);
     const { result, post, file } = await runSteps('metrics-sdk', undefined, createSdkAgentRunner({ stepTimeoutMs: 60_000, query }));
     assert.equal(result.ending.kind, 'stopped', JSON.stringify(result.ending));

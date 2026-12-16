@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ThreadRef } from '../../src/channel/channel.js';
-import { createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE } from '../../src/channel/slack.js';
+import { createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
 import type { SlackWebApi } from '../../src/channel/slack.js';
 import { taskEndingMessage } from '../../src/pipeline/task.js';
 
@@ -392,5 +392,30 @@ describe('Slack channel — post (spec §3)', () => {
     await createSlackChannel(slack.client).post(THREAD, 'hello');
     assert.equal(slack.authCalls(), 0);
     assert.equal(slack.replies.length, 0);
+  });
+});
+
+describe('Slack channel — the mentions a post may ping (FACTORY_SPEC §4.5 sign-off)', () => {
+  it('restoreMentions: only the listed user ids become live mentions again', () => {
+    const neutralised = neutraliseSlackText('<@U0REQ1> and <@U0OTHER> and <!channel>');
+    assert.equal(restoreMentions(neutralised, ['U0REQ1']), '<@U0REQ1> and &lt;@U0OTHER&gt; and &lt;!channel&gt;');
+    assert.equal(restoreMentions(neutralised), neutralised);
+  });
+
+  it('restoreMentions: an id that is not a Slack user id is ignored', () => {
+    const neutralised = neutraliseSlackText('<!channel> <@here>');
+    assert.equal(restoreMentions(neutralised, ['!channel', 'here', 'C0123ABCD']), neutralised);
+  });
+
+  it('post with mentions: the requester ping stays live, anything else stays escaped', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, '<@U0REQ1> FAC-1: sign-off needed <@U0OTHER> <!here>', { mentions: ['U0REQ1'] });
+    assert.equal(slack.posted[0]?.text, '<@U0REQ1> FAC-1: sign-off needed &lt;@U0OTHER&gt; &lt;!here&gt;');
+  });
+
+  it('post without mentions escapes every mention', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, '<@U0REQ1> hi');
+    assert.equal(slack.posted[0]?.text, '&lt;@U0REQ1&gt; hi');
   });
 });

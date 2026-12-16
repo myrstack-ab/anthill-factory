@@ -229,6 +229,28 @@ describe('task store — find by source (spec §3, §5)', () => {
   });
 });
 
+describe('task store — listByThread (FACTORY_SPEC §3, §4.2 extract)', () => {
+  it('returns the tasks filed from one thread of one channel, in id-number order', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const ids: string[] = [];
+    for (let i = 1; i <= 11; i += 1) {
+      // Tasks 2, 5 and 8 come from other threads or channels.
+      const source = i === 2 ? 'slack:C1/999.9/999.9' : i === 5 ? 'slack:C2/100.1/500.5' : i === 8 ? 'slack:C1/100.10/800.8' : `slack:C1/100.1/${i}00.${i}`;
+      const task = await store.create(newTask({ source }));
+      if (![2, 5, 8].includes(i)) ids.push(task.id);
+    }
+    const found = await store.listByThread({ channel: 'C1', threadTs: '100.1' });
+    assert.deepEqual(found.map((t) => t.id), ids);
+    assert.deepEqual(ids.slice(-2), ['FAC-10', 'FAC-11']);
+  });
+
+  it('an unknown thread has no tasks', async () => {
+    const store = createTaskStore(home, 'FAC');
+    await store.create(newTask({ source: 'slack:C1/100.1/100.1' }));
+    assert.deepEqual(await store.listByThread({ channel: 'C1', threadTs: '1.0' }), []);
+  });
+});
+
 describe('task store — acceptance lines `<n>. [<method>] <text>` (spec §5, §7.1)', () => {
   it('renders a criterion in the spec form', () => {
     assert.equal(

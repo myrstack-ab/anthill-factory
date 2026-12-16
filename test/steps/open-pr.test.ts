@@ -11,6 +11,8 @@ import type { GateResult } from '../../src/steps/gates.js';
 import { openPrStep } from '../../src/steps/open-pr.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import type { StepResult } from '../../src/types.js';
+import { renderSignoffSlot } from '../../src/work/slots.js';
+import { createWorkDir } from '../../src/work/workdir.js';
 import { addWorkspace, applyChange, COMMANDS, GOOD_CHANGE, gitOut, makeFixture, newRun } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
@@ -137,6 +139,39 @@ describe('open-pr with dry-run — the report (spec §7.5, §8 dry-run)', () => 
     const report = await readFile(ctx.run.reportPath, 'utf8');
     assert.ok(report.includes('greet() addresses the world.'));
     assert.ok(report.includes('The tone is friendly.'));
+  });
+});
+
+describe('open-pr — the sign-off in the report (FACTORY_SPEC §4.5, §7.5)', () => {
+  it('a filled signoff slot puts a Sign-off section with the approver, option and quote into report.md', async () => {
+    const { ctx } = await readyRun();
+    ctx.work = createWorkDir(fx.home, ctx.task.id);
+    await ctx.work.write(
+      'signoff',
+      renderSignoffSlot({
+        subject: 'sketches',
+        round: 1,
+        option: 2,
+        title: 'Button beside',
+        source: 'sketches/round-1/2.md',
+        by: 'U0APPROVER',
+        when: '2026-12-16T10:02:11Z',
+        link: 'https://slack.com/archives/C0123ABCD/p1734343331000100',
+        quote: 'OPEN-PR-QUOTE-MARKER option 2',
+      }),
+    );
+    assert.deepEqual(await openPrStep.run(ctx), { kind: 'continue' });
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.ok(report.includes('## Sign-off'), report);
+    assert.ok(report.includes('Approved by Slack user U0APPROVER on 2026-12-16T10:02:11Z: option 2 "Button beside" of sketch round 1'), report);
+    assert.ok(report.includes('> OPEN-PR-QUOTE-MARKER option 2'), report);
+  });
+
+  it('an empty work directory: no Sign-off section', async () => {
+    const { ctx } = await readyRun();
+    ctx.work = createWorkDir(fx.home, ctx.task.id);
+    await openPrStep.run(ctx);
+    assert.doesNotMatch(await readFile(ctx.run.reportPath, 'utf8'), /## Sign-off/);
   });
 });
 

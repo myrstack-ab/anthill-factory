@@ -144,7 +144,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
     assert.deepEqual(
       (await (await openRunDir(second.runDir ?? '')).timeline()).map((entry) => entry.step),
-      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(second.runDir ?? '', 'report.md')));
     assert.equal((await (await openRunDir(join(fx.home, 'runs', taskId, '1'))).read<RunEnding>('ending')).kind, 'aborted', 'run 1 keeps its ending');
@@ -300,8 +300,7 @@ describe('factory retry — a waiting task (ROUTE_SPEC §7)', () => {
   it('resumes at the step named in suspended.json: the steps before it do not run, and suspended.json is deleted', async () => {
     const rig = await waitingRig('retry-waiting');
     const { fx, agents, taskId } = rig;
-    // The default task steps have no step that may suspend after judge; the file names prepare so
-    // the resumed run visibly skips judge.
+    // The file names prepare so the resumed run visibly skips judge, sketch and sign-off.
     const work = createWorkDir(fx.home, taskId);
     await writeSuspended(work, { step: 'prepare', waitingFor: 'approval' });
     agents.queue('implement', { kind: 'abort', reason: 'cannot find the greeting RESUMED-MARKER' });

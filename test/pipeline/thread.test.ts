@@ -1196,7 +1196,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     const timeline = await (await openRunDir(rerun.runDir ?? '')).timeline();
     assert.deepEqual(
       timeline.map((entry) => entry.step),
-      ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(rerun.runDir ?? '', 'report.md')));
 

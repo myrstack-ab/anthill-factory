@@ -73,8 +73,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, implement and review', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'implement', 'review']);
+  it('the agent steps are extract, judge, sketch, sign-off, implement and review (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'sketch', 'sign-off', 'implement', 'review']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -98,15 +98,35 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
   it('each prompt renders completely from the project values and its step values', async () => {
     const project = projectVars(fakeProject());
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
-      extract: { thread: dataBlock('thread', '[]') },
-      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]') },
-      implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.' },
+      extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
+      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      sketch: {
+        task: taskBlock(TASK),
+        plan: dataBlock('plan', 'sketch: options'),
+        criteria: criteriaBlock(TASK),
+        context: 'None.',
+        previous: 'None. This is the first round.',
+        optionsRule: 'Make 2 to 4 options.',
+        roundDir: '/work/FAC-7/sketches/round-1',
+        clone: '/repos/fake',
+        problems: 'None.',
+      },
+      'sign-off': {
+        id: TASK.id,
+        task: taskBlock(TASK),
+        criteria: criteriaBlock(TASK),
+        subjectKind: 'Sketch round 1: options 1 or 2.',
+        subject: dataBlock('subject', 'FAC-7: sketches'),
+        messages: dataBlock('messages', '[]'),
+      },
+      implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.' },
       review: {
         task: taskBlock(TASK),
         criteria: criteriaBlock(TASK),
         diff: dataBlock('diff', 'diff --git a/x b/x'),
         gates: dataBlock('gates', '[]'),
         prove: dataBlock('prove', '{}'),
+        references: 'None.',
       },
     };
     for (const step of AGENT_STEPS) {
@@ -116,7 +136,8 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       const prompt = renderTemplate(template.prompt, vars);
       assert.equal(hasPlaceholder(system), false, `${step}: system has no placeholder left`);
       assert.equal(hasPlaceholder(prompt), false, `${step}: prompt has no placeholder left`);
-      assert.ok(prompt.includes('fake'), `${step}: the prompt names the project`);
+      // `sign-off` classifies thread answers; it is told nothing about the project.
+      if (step !== 'sign-off') assert.ok(prompt.includes('fake'), `${step}: the prompt names the project`);
     }
   });
 });

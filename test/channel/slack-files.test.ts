@@ -171,6 +171,18 @@ describe('Slack channel — postFiles uploads the files into the thread (spec §
     assert.equal(slack.posted[0]?.text, 'no pictures');
   });
 
+  it('the mentions of the options stay live in the initial comment (FACTORY_SPEC §4.5 sign-off)', async () => {
+    const slack = fakeSlack({ threadAt: () => [[HUMAN, SHARE]] });
+    await createSlackChannel(slack.client, { shareLookup: FAST }).postFiles(THREAD, '<@U0REQ1> FAC-1: sketches <@U0OTHER>', FILES, { mentions: ['U0REQ1'] });
+    assert.equal(slack.uploads[0]?.initial_comment, '<@U0REQ1> FAC-1: sketches &lt;@U0OTHER&gt;');
+  });
+
+  it('without files, the mentions stay live in the plain post', async () => {
+    const slack = fakeSlack({ postTs: '1734251200.000300' });
+    await createSlackChannel(slack.client, { shareLookup: FAST }).postFiles(THREAD, '<@U0REQ1> plan', [], { mentions: ['U0REQ1'] });
+    assert.equal(slack.posted[0]?.text, '<@U0REQ1> plan');
+  });
+
   it('the default share lookup is ten scans one second apart', () => {
     assert.deepEqual(DEFAULT_SHARE_LOOKUP, { attempts: 10, intervalMs: 1000 });
   });

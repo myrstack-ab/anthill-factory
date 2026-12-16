@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_SKETCH_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, sketchRoundsOf } from '../src/config.js';
+import { ConfigError, DEFAULT_ROUTE_MODELS, DEFAULT_SKETCH_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, sketchRoundsOf, stepModel } from '../src/config.js';
+import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
@@ -255,5 +256,27 @@ describe('route configuration: models sketch and sign-off, limits.sketch-rounds 
   it('sketchRoundsOf a config built in code without sketchRounds is the default', () => {
     assert.equal(sketchRoundsOf(fakeProject()), DEFAULT_SKETCH_ROUNDS);
     assert.equal(sketchRoundsOf(fakeProject({ limits: { files: 1, lines: 1, rewinds: 0, stepTimeoutMinutes: 1, sketchRounds: 7 } })), 7);
+  });
+});
+
+describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () => {
+  const base: FactoryConfig = {
+    home: 'h',
+    taskPrefix: 'FAC',
+    slack: { channels: {} },
+    models: { extract: 'm-extract', judge: 'm-judge', implement: 'm-implement', review: 'm-review' },
+    dryRun: true,
+  };
+
+  it('the configured model of a step', () => {
+    assert.equal(stepModel(base, 'judge'), 'm-judge');
+    assert.equal(stepModel({ ...base, models: { ...base.models, sketch: 'opus', 'sign-off': 'sonnet' } }, 'sketch'), 'opus');
+    assert.equal(stepModel({ ...base, models: { ...base.models, sketch: 'opus', 'sign-off': 'sonnet' } }, 'sign-off'), 'sonnet');
+  });
+
+  it('sketch and sign-off fall back to their defaults: sonnet and haiku', () => {
+    assert.deepEqual(DEFAULT_ROUTE_MODELS, { sketch: 'sonnet', 'sign-off': 'haiku' });
+    assert.equal(stepModel(base, 'sketch'), 'sonnet');
+    assert.equal(stepModel(base, 'sign-off'), 'haiku');
   });
 });

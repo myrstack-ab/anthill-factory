@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-import type { ThreadMessage, ThreadRef } from '../src/channel/channel.js';
+import type { ChannelFile, PostOptions, ThreadMessage, ThreadRef } from '../src/channel/channel.js';
 import { createConsoleChannel } from '../src/channel/console.js';
 import type { ConsoleChannel } from '../src/channel/console.js';
 import type { FactoryConfig, ProjectConfig } from '../src/config.js';
@@ -15,7 +15,7 @@ import type { TaskStore } from '../src/tasks/store.js';
 import type { PipelineDeps } from '../src/pipeline/task.js';
 import type { ReviewArtifact } from '../src/report.js';
 import type { ExtractedRequest } from '../src/steps/extract.js';
-import type { AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, Task } from '../src/types.js';
+import type { AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, SketchPlan, Task } from '../src/types.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
 // Git configuration for every git process this test process starts, directly or
@@ -452,6 +452,23 @@ export function judged(
   return okResult({ auto, reason, criteria, ...(description !== undefined ? { description } : {}) });
 }
 
+/** The plan reason `judgedRoute` answers with unless told otherwise. */
+export const ROUTE_REASON = 'The change alters what a user sees. ROUTE-REASON-MARKER-41c2';
+
+/** The `judge` agent's answer with the route decided: `plan` is `{ sketch, signoff, reason }` (FACTORY_SPEC §4.5). */
+export function judgedRoute(
+  plan: { sketch: SketchPlan; signoff: boolean; reason?: string },
+  auto = true,
+  criteria: { method: CriterionMethod; text: string }[] = DEFAULT_CRITERIA,
+): AnyAgentResult {
+  return okResult({
+    auto,
+    reason: auto ? 'A one-line change with a test.' : 'The request does not say which greeting is meant.',
+    criteria,
+    plan: { sketch: plan.sketch, signoff: plan.signoff, reason: plan.reason ?? ROUTE_REASON },
+  });
+}
+
 /**
  * A reason of more than 600 characters in ten sentences on one line. The first
  * sentence ends with `<marker>-START`, the last with `<marker>-END`, so a
@@ -534,4 +551,52 @@ export function withoutDataBlocks(text: string): string {
 /** True when a rendered text still holds a `{{name}}` placeholder. */
 export function hasPlaceholder(text: string): boolean {
   return /\{\{\s*[A-Za-z][\w-]*\s*\}\}/.test(text);
+}
+
+// ---- Thread timestamps and a recording channel ----
+
+/** A Slack ts `seconds` (may be fractional, to the microsecond) later than `ts`. */
+export function tsPlus(ts: string, seconds: number): string {
+  const [s = '0', f = '0'] = ts.split('.');
+  const micros = BigInt(s) * 1_000_000n + BigInt((f + '000000').slice(0, 6)) + BigInt(Math.round(seconds * 1_000_000));
+  return `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, '0')}`;
+}
+
+/** Appends messages to the JSON thread file of the fixture's console channel. */
+export async function appendThread(fx: Fixture, ...messages: ThreadMessage[]): Promise<void> {
+  const file = join(fx.root, 'thread.json');
+  const current = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as ThreadMessage[]) : [];
+  await writeThread(fx, [...current, ...messages]);
+}
+
+/** One message a `RecordingChannel` sent, with the options it was sent with. */
+export interface SentMessage {
+  kind: 'post' | 'postFiles';
+  text: string;
+  files?: ChannelFile[];
+  options?: PostOptions;
+  ts: string;
+}
+
+/** The fixture's console channel, also recording the `PostOptions` of every post (the console ignores them). */
+export interface RecordingChannel extends ConsoleChannel {
+  sent: SentMessage[];
+}
+
+export function recordingChannel(inner: ConsoleChannel): RecordingChannel {
+  const sent: SentMessage[] = [];
+  return {
+    ...inner,
+    sent,
+    async post(thread, text, options) {
+      const { ts } = await inner.post(thread, text, options);
+      sent.push({ kind: 'post', text, ...(options !== undefined ? { options } : {}), ts });
+      return { ts };
+    },
+    async postFiles(thread, text, files, options) {
+      const { ts } = await inner.postFiles(thread, text, files, options);
+      sent.push({ kind: 'postFiles', text, files: files.map((f) => ({ ...f })), ...(options !== undefined ? { options } : {}), ts });
+      return { ts };
+    },
+  };
 }

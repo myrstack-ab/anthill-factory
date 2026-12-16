@@ -1,12 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { flakyBaselineLine, PROOF_NOT_APPLICABLE, renderReport, rewindHistory, slackThreadLink } from '../src/report.js';
+import { flakyBaselineLine, PROOF_NOT_APPLICABLE, renderReport, rewindHistory, signoffLine, slackMessageLink, slackThreadLink } from '../src/report.js';
 import type { ReportInput, ReviewArtifact } from '../src/report.js';
 import type { TimelineEntry } from '../src/runs/rundir.js';
 import type { GateResult } from '../src/steps/gates.js';
 import type { BaselineArtifact } from '../src/steps/prepare.js';
 import type { Task } from '../src/types.js';
+import type { SignoffRecord } from '../src/work/slots.js';
 
 const TASK: Task = {
   id: 'FAC-12',
@@ -385,5 +386,55 @@ describe('slackThreadLink — the link to the Slack thread (spec §5 source, §7
 
   it('returns any other source unchanged', () => {
     assert.equal(slackThreadLink('console:thread.json'), 'console:thread.json');
+  });
+});
+
+describe('renderReport — the sign-off (FACTORY_SPEC §4.5, §7.5)', () => {
+  const LINK = 'https://slack.com/archives/C0123ABCD/p1734343331000100?thread_ts=1734251000.001200&cid=C0123ABCD';
+  const SKETCH: SignoffRecord = {
+    subject: 'sketches',
+    round: 2,
+    option: 1,
+    title: 'Card with a button',
+    source: 'sketches/round-2/1.html',
+    picture: 'sketches/round-2/1.png',
+    by: 'U0123ABCD',
+    when: '2026-12-16T10:02:11Z',
+    link: LINK,
+    quote: 'Option 1, ship it.',
+  };
+  const PLAN: SignoffRecord = { subject: 'plan', by: 'U0123ABCD', when: '2026-12-16T10:02:11Z', link: LINK, quote: 'go' };
+
+  it('signoffLine: who, when, which option of which round, and the link', () => {
+    assert.equal(signoffLine(SKETCH), `Approved by Slack user U0123ABCD on 2026-12-16T10:02:11Z: option 1 "Card with a button" of sketch round 2 — ${LINK}`);
+    assert.equal(signoffLine(PLAN), `Approved by Slack user U0123ABCD on 2026-12-16T10:02:11Z: the plan — ${LINK}`);
+  });
+
+  it('a "## Sign-off" section with the line and the quote, after the header list and before the criteria', () => {
+    const lines = reportLines(renderReport(input({ signoff: SKETCH })));
+    const at = lines.indexOf('## Sign-off');
+    assert.ok(at > lines.findIndex((l) => l.startsWith('- Slack thread:')), lines.join('\n'));
+    assert.ok(at < lines.indexOf('## Acceptance criteria'));
+    assert.equal(lines[at + 2], signoffLine(SKETCH));
+    assert.equal(lines[at + 4], '> Option 1, ship it.');
+  });
+
+  it('no sign-off, no section', () => {
+    assert.doesNotMatch(renderReport(input()), /## Sign-off/);
+  });
+
+  it('no live Slack mention in the report: the approver is named as a Slack user id', () => {
+    assert.doesNotMatch(renderReport(input({ signoff: SKETCH })), /<@/);
+  });
+});
+
+describe('slackMessageLink — the link to one Slack message', () => {
+  it('a reply carries thread_ts and cid; the thread message itself does not', () => {
+    assert.equal(
+      slackMessageLink('C0123ABCD', '1734343331.000100', '1734251000.001200'),
+      'https://slack.com/archives/C0123ABCD/p1734343331000100?thread_ts=1734251000.001200&cid=C0123ABCD',
+    );
+    assert.equal(slackMessageLink('C0123ABCD', '1734251000.001200', '1734251000.001200'), 'https://slack.com/archives/C0123ABCD/p1734251000001200');
+    assert.equal(slackMessageLink('C0123ABCD', '1734251000.001200'), 'https://slack.com/archives/C0123ABCD/p1734251000001200');
   });
 });
