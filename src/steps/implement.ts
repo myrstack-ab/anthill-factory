@@ -24,8 +24,9 @@ export const NO_FINDINGS = 'None. This is the first attempt.';
 /**
  * The `implement` step: an agent with write access makes the change in the
  * run's worktree. It leaves the change uncommitted; `gates` commits it. The
- * prompt carries the task's references (ROUTE_SPEC §6: context, sign-off, the
- * approved sketch), with the work directory as a read root when there are any.
+ * prompt carries the task's references (FACTORY_SPEC §4.5: context, the spec to
+ * implement according to, the sign-offs, the approved sketch), with the work
+ * directory as a read root when there are any.
  */
 export const implementStep: Step = {
   name: 'implement',

@@ -168,7 +168,7 @@ describe('route end to end — second mention: nothing new filed, resumed, appro
   });
 
   it('the signoff slot records option 2 of round 1 by U1; the criterion and the log line are on the task', async () => {
-    const record = parseSignoffSlot((await createWorkDir(fx.home, 'FAC-1').read('signoff')) ?? '');
+    const record = parseSignoffSlot((await createWorkDir(fx.home, 'FAC-1').read('signoff-sketches')) ?? '');
     assert.equal(record?.option, 2);
     assert.equal(record?.round, 1);
     assert.equal(record?.by, 'U1');

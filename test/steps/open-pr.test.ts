@@ -147,7 +147,7 @@ describe('open-pr — the sign-off in the report (FACTORY_SPEC §4.5, §7.5)', (
     const { ctx } = await readyRun();
     ctx.work = createWorkDir(fx.home, ctx.task.id);
     await ctx.work.write(
-      'signoff',
+      'signoff-sketches',
       renderSignoffSlot({
         subject: 'sketches',
         round: 1,

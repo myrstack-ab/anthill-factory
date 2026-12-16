@@ -1,10 +1,11 @@
 import { isAbsolute, join, resolve } from 'node:path';
-import type { WorkDir } from './workdir.js';
+import type { SlotName, WorkDir } from './workdir.js';
 
 /**
- * The content formats of the `sketches` and `signoff` slots (ROUTE_SPEC §3–§5). Both are Markdown
- * written by the harness: readable as they are by a person and by an agent, and parsed back by
- * the steps that consume them. Paths in a slot are relative to the work directory, forward slashes.
+ * The content formats of the `spec`, `sketches`, `signoff-plan` and `signoff-sketches` slots
+ * (FACTORY_SPEC §4.5, §6). All are Markdown written by the harness: readable as they are by a person
+ * and by an agent, and parsed back by the steps that consume them. Paths in a slot are relative to
+ * the work directory, forward slashes.
  */
 
 /** The directory of a sketch round: `<work>/sketches/round-<k>`. */
@@ -22,6 +23,117 @@ export function slotPath(work: WorkDir, file: string): string {
 /** The absolute path of a path written in a slot. */
 export function slotFile(work: WorkDir, path: string): string {
   return isAbsolute(path) ? path : resolve(work.path, path);
+}
+
+// ---- spec ----
+
+/** One file the plan creates or modifies. */
+export interface SpecChange {
+  path: string;
+  intent: string;
+}
+
+/** What the `plan` step writes to the `spec` slot. */
+export interface SpecDocument {
+  /** The task id. */
+  id: string;
+  round: number;
+  summary: string;
+  design: string;
+  changes: SpecChange[];
+  implications: string;
+  risks: string;
+  alternatives: string;
+  testing: string;
+}
+
+/** The `## ` sections of the `spec` slot, in order, with the field each holds. */
+export const SPEC_SECTIONS = [
+  ['Summary', 'summary'],
+  ['Design', 'design'],
+  ['Changes', 'changes'],
+  ['Implications', 'implications'],
+  ['Risks', 'risks'],
+  ['Alternatives', 'alternatives'],
+  ['Testing', 'testing'],
+] as const;
+
+/** The `## Changes` lines: `- \`<path>\` — <intent>`. */
+export function changeLines(changes: readonly SpecChange[]): string {
+  if (changes.length === 0) return '(none)';
+  return changes.map((c) => `- \`${flat(c.path)}\` — ${flat(c.intent)}`).join('\n');
+}
+
+/**
+ * Renders the `spec` slot:
+ *
+ * ```markdown
+ * # Spec — FAC-12
+ *
+ * - Round: 1
+ *
+ * ## Summary
+ * …
+ * ## Design
+ * …
+ * ## Changes
+ * - `src/a.ts` — <intent>
+ * ## Implications
+ * ## Risks
+ * ## Alternatives
+ * ## Testing
+ * ```
+ */
+export function renderSpecSlot(doc: SpecDocument): string {
+  const out = [`# Spec — ${doc.id}`, '', `- Round: ${doc.round}`];
+  for (const [heading, field] of SPEC_SECTIONS) {
+    const body = field === 'changes' ? changeLines(doc.changes) : doc[field].trim() || '(none)';
+    out.push('', `## ${heading}`, body);
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/** A `spec` slot read back: its round (absent for an attached document without one) and its `## ` sections by heading. */
+export interface SpecSlot {
+  round?: number;
+  sections: Map<string, string>;
+  /** The whole text. */
+  text: string;
+}
+
+/** Parses a `spec` slot, or any attached Markdown document standing in for it. */
+export function parseSpecSlot(text: string): SpecSlot {
+  const normalised = text.replace(/\r\n/g, '\n');
+  const round = Number(/^- Round: (\d+)\s*$/m.exec(normalised)?.[1]);
+  const sections = new Map<string, string>();
+  let heading: string | undefined;
+  let body: string[] = [];
+  const finish = (): void => {
+    if (heading !== undefined) sections.set(heading, body.join('\n').trim());
+  };
+  for (const line of normalised.split('\n')) {
+    const match = /^## (.+?)\s*$/.exec(line);
+    if (match) {
+      finish();
+      heading = match[1]!;
+      body = [];
+    } else if (heading !== undefined) {
+      body.push(line);
+    }
+  }
+  finish();
+  return { ...(Number.isInteger(round) && round >= 1 ? { round } : {}), sections, text: normalised };
+}
+
+/** The `spec` slot of a work directory, parsed; undefined when it is empty. */
+export async function readSpecSlot(work: WorkDir): Promise<SpecSlot | undefined> {
+  const text = await work.read('spec');
+  return text === undefined ? undefined : parseSpecSlot(text);
+}
+
+/** The directory of the posted spec copies: `<work>/spec`. */
+export function specDir(work: WorkDir): string {
+  return join(work.path, 'spec');
 }
 
 // ---- sketches ----
@@ -124,12 +236,19 @@ export async function readSketchesSlot(work: WorkDir): Promise<SketchesSlot | un
   return text === undefined ? undefined : parseSketchesSlot(text);
 }
 
-// ---- signoff ----
+// ---- signoff-plan, signoff-sketches ----
 
-/** The content of the `signoff` slot: a person's approval (ROUTE_SPEC §5). */
+/** What a sign-off gate asks a person to approve. */
+export type SignoffSubject = 'plan' | 'sketches';
+
+/** The decision slot of each sign-off subject. */
+export const SIGNOFF_SLOTS = { plan: 'signoff-plan', sketches: 'signoff-sketches' } as const satisfies Record<SignoffSubject, SlotName>;
+export type SignoffSlotName = (typeof SIGNOFF_SLOTS)[SignoffSubject];
+
+/** The content of a sign-off slot: a person's approval (FACTORY_SPEC §4.5). */
 export interface SignoffRecord {
-  subject: 'sketches' | 'plan';
-  /** The sketch round approved; sketches only. */
+  subject: SignoffSubject;
+  /** The round of the subject approved (the plan round, or the sketch round). */
   round?: number;
   /** The chosen option; sketches only. */
   option?: number;
@@ -150,7 +269,7 @@ export interface SignoffRecord {
 }
 
 /**
- * Renders the `signoff` slot:
+ * Renders a sign-off slot:
  *
  * ```markdown
  * # Sign-off
@@ -169,7 +288,8 @@ export interface SignoffRecord {
  * <the message>
  * ```
  *
- * The sketch lines are left out for a plan subject, `Picture` for an `md` option.
+ * A plan subject has `Subject: plan` and its `Round`, without the option lines; `Picture` is left
+ * out for an `md` option.
  */
 export function renderSignoffSlot(record: SignoffRecord): string {
   const out = ['# Sign-off', '', `- Subject: ${record.subject}`];
@@ -182,7 +302,7 @@ export function renderSignoffSlot(record: SignoffRecord): string {
   return out.join('\n');
 }
 
-/** Parses the `signoff` slot; undefined when the text is not one. */
+/** Parses a sign-off slot; undefined when the text is not one. */
 export function parseSignoffSlot(text: string): SignoffRecord | undefined {
   const normalised = text.replace(/\r\n/g, '\n');
   const quoteAt = normalised.indexOf('\n## Quote\n');
@@ -215,13 +335,13 @@ export function parseSignoffSlot(text: string): SignoffRecord | undefined {
   };
 }
 
-/** The `signoff` slot of a work directory, parsed; undefined when it is empty or unreadable. */
-export async function readSignoffSlot(work: WorkDir): Promise<SignoffRecord | undefined> {
-  const text = await work.read('signoff');
+/** A sign-off slot of a work directory, parsed; undefined when it is empty or unreadable. */
+export async function readSignoffSlot(work: WorkDir, slot: SignoffSlotName): Promise<SignoffRecord | undefined> {
+  const text = await work.read(slot);
   return text === undefined ? undefined : parseSignoffSlot(text);
 }
 
-/** The `[human]` criterion an approved sketch adds to the task (ROUTE_SPEC §5). */
+/** The `[human]` criterion an approved sketch adds to the task (FACTORY_SPEC §4.5). */
 export function approvedSketchCriterion(option: number, round: number): string {
   return `The result matches the approved sketch, option ${option} (round ${round})`;
 }

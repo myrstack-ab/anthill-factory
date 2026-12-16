@@ -72,14 +72,14 @@ describe('work directory — a slot filled by its file (ROUTE_SPEC §3)', () => 
     assert.equal(await work.filled('sketches'), true);
     assert.equal(await work.read('sketches'), '1. A button\n2. A link\n');
     assert.equal(await work.location('sketches'), join(workPath(), 'sketches.md'));
-    assert.equal(await work.filled('signoff'), false, 'the other slots stay empty');
+    assert.equal(await work.filled('signoff-sketches'), false, 'the other slots stay empty');
   });
 
   it('a later write replaces the text', async () => {
     const work = createWorkDir(home, 'FAC-1');
-    await work.write('signoff', 'first');
-    await work.write('signoff', 'second');
-    assert.equal(await work.read('signoff'), 'second');
+    await work.write('signoff-sketches', 'first');
+    await work.write('signoff-sketches', 'second');
+    assert.equal(await work.read('signoff-sketches'), 'second');
   });
 
   it('an empty or whitespace-only slot file does not fill the slot', async () => {
@@ -93,9 +93,9 @@ describe('work directory — a slot filled by its file (ROUTE_SPEC §3)', () => 
   });
 
   it('a second WorkDir over the same home reads what the first wrote: the directory persists across runs', async () => {
-    await createWorkDir(home, 'FAC-1').write('signoff', 'approved');
-    assert.equal(await createWorkDir(home, 'FAC-1').read('signoff'), 'approved');
-    assert.equal(await createWorkDir(home, 'FAC-2').filled('signoff'), false, 'another task has its own directory');
+    await createWorkDir(home, 'FAC-1').write('signoff-sketches', 'approved');
+    assert.equal(await createWorkDir(home, 'FAC-1').read('signoff-sketches'), 'approved');
+    assert.equal(await createWorkDir(home, 'FAC-2').filled('signoff-sketches'), false, 'another task has its own directory');
   });
 });
 
@@ -165,7 +165,7 @@ describe('work directory — a slot filled by an attachment (ROUTE_SPEC §3)', (
     }
   });
 
-  for (const slot of ['sketches', 'signoff'] as const) {
+  for (const slot of ['sketches', 'signoff-sketches'] as const) {
     it(`attach refuses the slot ${slot}: it is not attachable`, async () => {
       const doc = await document('docs/brief.md', 'Attached.');
       const work = createWorkDir(home, 'FAC-1');

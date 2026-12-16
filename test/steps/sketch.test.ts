@@ -357,7 +357,7 @@ describe('sketch — a revision round (FACTORY_SPEC §4.5)', () => {
   });
 
   it('a round beyond limits.sketch-rounds aborts "no sign-off after <n> sketch rounds" without an agent call', async () => {
-    const project = fakeProject({ limits: { ...fakeProject().limits, sketchRounds: 2 } });
+    const project = fakeProject({ limits: { ...fakeProject().limits, revisionRounds: 2 } });
     const beyond = await runSketch([], { taskId: run.ctx.task.id, project, findings: { from: 'sign-off', text: 'Again.' } });
     assert.deepEqual(beyond.result, { kind: 'abort', reason: 'no sign-off after 2 sketch rounds' });
     assert.equal(beyond.agents.calls.length, 0);

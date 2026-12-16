@@ -411,7 +411,7 @@ describe('renderReport — the sign-off (FACTORY_SPEC §4.5, §7.5)', () => {
   });
 
   it('a "## Sign-off" section with the line and the quote, after the header list and before the criteria', () => {
-    const lines = reportLines(renderReport(input({ signoff: SKETCH })));
+    const lines = reportLines(renderReport(input({ signoffs: [SKETCH] })));
     const at = lines.indexOf('## Sign-off');
     assert.ok(at > lines.findIndex((l) => l.startsWith('- Slack thread:')), lines.join('\n'));
     assert.ok(at < lines.indexOf('## Acceptance criteria'));
@@ -424,7 +424,7 @@ describe('renderReport — the sign-off (FACTORY_SPEC §4.5, §7.5)', () => {
   });
 
   it('no live Slack mention in the report: the approver is named as a Slack user id', () => {
-    assert.doesNotMatch(renderReport(input({ signoff: SKETCH })), /<@/);
+    assert.doesNotMatch(renderReport(input({ signoffs: [SKETCH] })), /<@/);
   });
 });
 

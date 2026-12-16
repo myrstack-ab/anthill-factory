@@ -52,7 +52,7 @@ export function reviewFailures(acceptance: readonly Criterion[], review: ReviewA
  * The `review` step: an agent with read access to the worktree checks the
  * diff against the acceptance criteria. Its input is the task, the criteria,
  * the diff from the base commit and the `gates` and `prove` artifacts — never
- * the `implement` artifact or transcript — and the task's references (ROUTE_SPEC §6),
+ * the `implement` artifact or transcript — and the task's references (FACTORY_SPEC §4.5),
  * with the work directory as a read root when there are any. A failed review rewinds to `implement`.
  */
 export const reviewStep: Step = {

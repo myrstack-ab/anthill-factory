@@ -14,7 +14,8 @@ import { createPrepareStep } from '../steps/prepare.js';
 import { proveStep } from '../steps/prove.js';
 import { reportStep } from '../steps/report.js';
 import { reviewStep } from '../steps/review.js';
-import { signOffStep } from '../steps/sign-off.js';
+import { createPlanStep } from '../steps/plan.js';
+import { planSignOffStep, sketchSignOffStep } from '../steps/sign-off.js';
 import { createSketchStep } from '../steps/sketch.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
@@ -40,17 +41,20 @@ export function tasksOf(deps: PipelineDeps): TaskStore {
 }
 
 /**
- * The task pipeline as an ordered array (spec §4.2): judge, sketch, sign-off,
- * prepare, implement, gates, prove, review, open-pr, report. `sketch` and
- * `sign-off` continue at once when the task's route does not include them
- * (ROUTE_SPEC §1). Adding a step to the process is inserting an element.
+ * The task pipeline as an ordered array (FACTORY_SPEC §4.2): judge, plan,
+ * plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove,
+ * review, open-pr, report. `plan`, `sketch` and the gates continue at once when
+ * the task's route does not include them (FACTORY_SPEC §4.5). Adding a step to
+ * the process is inserting an element.
  */
 export function taskSteps(options: { remote?: string } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [
     createJudgeStep(remote),
+    createPlanStep(remote),
+    planSignOffStep,
     createSketchStep(remote),
-    signOffStep,
+    sketchSignOffStep,
     createPrepareStep(remote),
     implementStep,
     gatesStep,

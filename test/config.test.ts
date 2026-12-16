@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_ROUTE_MODELS, DEFAULT_SKETCH_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, sketchRoundsOf, stepModel } from '../src/config.js';
+import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, revisionRoundsOf, stepModel } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -234,16 +234,16 @@ describe('route configuration: models sketch and sign-off, limits.sketch-rounds 
 
   it('limits.sketch-rounds defaults to 3', async () => {
     const config = await loadProjectConfig(await writeConfig('projects/spark.yml', PROJECT_YML));
-    assert.equal(DEFAULT_SKETCH_ROUNDS, 3);
-    assert.equal(config.limits.sketchRounds, 3);
-    assert.equal(sketchRoundsOf(config), 3);
+    assert.equal(DEFAULT_REVISION_ROUNDS, 3);
+    assert.equal(config.limits.revisionRounds, 3);
+    assert.equal(revisionRoundsOf(config), 3);
   });
 
   it('reads an explicit limits.sketch-rounds', async () => {
     const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: 5\n`));
     const config = await loadProjectConfig(file);
-    assert.equal(config.limits.sketchRounds, 5);
-    assert.equal(sketchRoundsOf(config), 5);
+    assert.equal(config.limits.revisionRounds, 5);
+    assert.equal(revisionRoundsOf(config), 5);
   });
 
   for (const bad of ['0', '-1', '1.5', 'many']) {
@@ -253,9 +253,9 @@ describe('route configuration: models sketch and sign-off, limits.sketch-rounds 
     });
   }
 
-  it('sketchRoundsOf a config built in code without sketchRounds is the default', () => {
-    assert.equal(sketchRoundsOf(fakeProject()), DEFAULT_SKETCH_ROUNDS);
-    assert.equal(sketchRoundsOf(fakeProject({ limits: { files: 1, lines: 1, rewinds: 0, stepTimeoutMinutes: 1, sketchRounds: 7 } })), 7);
+  it('revisionRoundsOf a config built in code without revisionRounds is the default', () => {
+    assert.equal(revisionRoundsOf(fakeProject()), DEFAULT_REVISION_ROUNDS);
+    assert.equal(revisionRoundsOf(fakeProject({ limits: { files: 1, lines: 1, rewinds: 0, stepTimeoutMinutes: 1, revisionRounds: 7 } })), 7);
   });
 });
 
@@ -275,7 +275,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('sketch and sign-off fall back to their defaults: sonnet and haiku', () => {
-    assert.deepEqual(DEFAULT_ROUTE_MODELS, { sketch: 'sonnet', 'sign-off': 'haiku' });
+    assert.deepEqual(DEFAULT_MODELS, { sketch: 'sonnet', 'sign-off': 'haiku' });
     assert.equal(stepModel(base, 'sketch'), 'sonnet');
     assert.equal(stepModel(base, 'sign-off'), 'haiku');
   });

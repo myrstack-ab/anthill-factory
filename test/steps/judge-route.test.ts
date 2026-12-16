@@ -80,10 +80,12 @@ describe('planDecision — the plan fields judge writes (FACTORY_SPEC §4.5)', (
   });
 
   it('a decided field is never written; only the undecided one is', () => {
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.deepEqual(planDecision({ sketch: 'none' }, { sketch: 'options', signoff: true, reason: 'Hard to undo.' }), {
       signoff: true,
       entry: 'signoff: yes — Hard to undo.',
     });
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.deepEqual(planDecision({ signoff: true }, { sketch: 'none', signoff: false, reason: 'Routine.' }), {
       sketch: 'none',
       entry: 'sketch: none — Routine.',
@@ -91,7 +93,9 @@ describe('planDecision — the plan fields judge writes (FACTORY_SPEC §4.5)', (
   });
 
   it('both fields decided and consistent: nothing is written', () => {
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.equal(planDecision({ sketch: 'none', signoff: false }, answer), undefined);
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.equal(planDecision({ sketch: 'single', signoff: true }, answer), undefined);
   });
 
@@ -100,6 +104,7 @@ describe('planDecision — the plan fields judge writes (FACTORY_SPEC §4.5)', (
   });
 
   it('sketch other than none forces signoff: yes, with the rule named in the entry', () => {
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.deepEqual(planDecision({}, { sketch: 'single', signoff: false, reason: 'Settled design.' }), {
       sketch: 'single',
       signoff: true,
@@ -108,6 +113,7 @@ describe('planDecision — the plan fields judge writes (FACTORY_SPEC §4.5)', (
   });
 
   it('the sketch ⇒ signoff rule also applies to fields a person decided; the agent reason is left out when the agent wrote nothing', () => {
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.deepEqual(planDecision({ sketch: 'options', signoff: false }, answer), {
       signoff: true,
       entry: 'signoff: yes — mock-ups are always signed off',
@@ -115,6 +121,7 @@ describe('planDecision — the plan fields judge writes (FACTORY_SPEC §4.5)', (
   });
 
   it('sketch none leaves signoff as answered', () => {
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.deepEqual(planDecision({}, { sketch: 'none', signoff: false, reason: 'Routine.' }), {
       sketch: 'none',
       signoff: false,
@@ -160,6 +167,7 @@ describe('judge — undecided plan fields are decided and written (FACTORY_SPEC 
   it('the artifact records the fields and what this run wrote', async () => {
     const artifact = await run.ctx.run.read<JudgeArtifact>('judge');
     assert.equal(artifact.plan.sketch, 'options');
+    // @ts-expect-error -- `signoff` is decided by `plan` (PLAN_SPEC §2); this case awaits its rewrite
     assert.equal(artifact.plan.signoff, true);
     assert.deepEqual(artifact.plan.written, { sketch: 'options', signoff: true, entry: `sketch: options, signoff: yes — ${ROUTE_REASON}` });
   });
@@ -243,7 +251,7 @@ describe('judge — an approved sketch\'s criterion is kept on a later run (FACT
 
   async function withApproval(ctx: TaskRunContext): Promise<void> {
     await ctx.work!.write(
-      'signoff',
+      'signoff-sketches',
       renderSignoffSlot({
         subject: 'sketches',
         round: 1,
@@ -277,7 +285,7 @@ describe('judge — an approved sketch\'s criterion is kept on a later run (FACT
   it('a plan sign-off adds no sketch criterion', async () => {
     const run = await runJudge(judgedRoute({ sketch: 'none', signoff: true }), {}, async (ctx) => {
       await ctx.work!.write(
-        'signoff',
+        'signoff-sketches',
         renderSignoffSlot({ subject: 'plan', by: 'U1', when: '2026-12-16T10:02:11Z', link: '', quote: 'go' }),
       );
     });

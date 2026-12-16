@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { sketchRoundsOf } from '../config.js';
+import { revisionRoundsOf } from '../config.js';
 import { callAgent, criteriaBlock, dataBlock, projectVars, taskBlock } from '../agents/prompt.js';
 import { RenderError, renderToPng } from '../render/render.js';
 import type { Viewport } from '../render/render.js';
@@ -12,6 +12,7 @@ import { readSketchesSlot, renderSketchesSlot, roundDir, slotFile, slotPath } fr
 import type { SketchOption, SketchesSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { cloneAtBase } from './judge.js';
+import { noSignoffReason } from './sign-off.js';
 
 export const sketchSchema = z.object({
   options: z.array(
@@ -27,7 +28,7 @@ export const sketchSchema = z.object({
 });
 export type SketchOutput = z.infer<typeof sketchSchema>;
 
-/** The formats a sketch option may have (ROUTE_SPEC §4): `html` and `svg` are rendered, `md` is posted as text. */
+/** The formats a sketch option may have (FACTORY_SPEC §4.5): `html` and `svg` are rendered, `md` is posted as text. */
 export const SKETCH_EXTENSIONS = ['.html', '.svg', '.md'] as const;
 
 /** The `sketch` artifact: the round written and what it cost. */
@@ -73,7 +74,7 @@ export interface CheckedOption {
 }
 
 /**
- * The harness checks of a `sketch` answer (ROUTE_SPEC §4): the option count matches the plan
+ * The harness checks of a `sketch` answer (FACTORY_SPEC §4.5): the option count matches the plan
  * field, the options are numbered 1, 2, … in order, and every file exists inside the round
  * directory with an extension of `SKETCH_EXTENSIONS`. Returns the problems (one line each), or
  * the options sorted by number with absolute file paths.
@@ -121,7 +122,7 @@ export async function checkSketchOutput(
 }
 
 /**
- * The in-process `preview` tool (ROUTE_SPEC §4): renders an `html` or `svg` file of the round
+ * The in-process `preview` tool (FACTORY_SPEC §4.5): renders an `html` or `svg` file of the round
  * directory to PNG and returns the picture, so the agent can look at its mock-up. A file outside
  * the round directory, of another format, or a failed render is an error result.
  */
@@ -155,11 +156,6 @@ export function createPreviewTool(dir: string): SdkTool {
       }
     },
   );
-}
-
-/** The abort reason when a task needs more sketch rounds than `limits.sketch-rounds` (ROUTE_SPEC §5). */
-export function noSignoffReason(rounds: number): string {
-  return `no sign-off after ${rounds} sketch rounds`;
 }
 
 /** True when a task's plan asks for sketches. */
@@ -198,9 +194,9 @@ async function previousText(work: WorkDir, previous: SketchesSlot | undefined, f
 }
 
 /**
- * The `sketch` step (ROUTE_SPEC §4). Runs when the task's `sketch` is `single` or `options` and
- * either the `sketches` slot is empty or the run carries findings from `sign-off` (a revision
- * round); otherwise `continue` at once. An agent with `files` access writes the round's options
+ * The `sketch` step (FACTORY_SPEC §4.5). Runs when the task's `sketch` is `single` or `options` and
+ * either the `sketches` slot is empty or the run carries findings from `sketch-sign-off` (a
+ * revision round); otherwise `continue` at once. An agent with `files` access writes the round's options
  * into `<work>/sketches/round-<k>/` (cwd), reading the project clone (fetched and checked out at
  * `origin/<base>`) and, on a revision, the previous round. The harness checks the answer
  * (`checkSketchOutput`); a failed check calls the agent once more with the problems, a second
@@ -218,19 +214,20 @@ export function createSketchStep(options: SketchOptions = {}): Step {
       if (!ctx.work) throw new Error('sketch: no work directory in the run context');
       const work = ctx.work;
 
-      const feedback = ctx.findings?.from === 'sign-off' ? ctx.findings.text : undefined;
+      const feedback = ctx.findings?.from === 'sketch-sign-off' ? ctx.findings.text : undefined;
       const previous = await readSketchesSlot(work);
       if (previous !== undefined && feedback === undefined) return { kind: 'continue' };
 
       const round = previous === undefined ? 1 : previous.round + 1;
-      const limit = sketchRoundsOf(ctx.project);
-      if (round > limit) return { kind: 'abort', reason: noSignoffReason(limit) };
+      const limit = revisionRoundsOf(ctx.project);
+      if (round > limit) return { kind: 'abort', reason: noSignoffReason(limit, 'sketch') };
       const dir = roundDir(work, round);
       await rm(dir, { recursive: true, force: true });
       await mkdir(dir, { recursive: true });
 
       const clone = await cloneAtBase(ctx, options.remote);
       const context = await work.read('context');
+      const spec = await work.read('spec');
       const readRoots = [clone];
       if (previous !== undefined) readRoots.push(roundDir(work, previous.round));
 
@@ -240,6 +237,7 @@ export function createSketchStep(options: SketchOptions = {}): Step {
         plan: dataBlock('plan', planText(task)),
         criteria: criteriaBlock(task),
         context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
+        spec: spec === undefined ? 'None.' : dataBlock('spec', spec.trim()),
         previous: await previousText(work, previous, feedback),
         optionsRule: optionsRule(task.sketch),
         roundDir: dir,

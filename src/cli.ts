@@ -42,7 +42,8 @@ const USAGE = `Usage:
            task's source thread: Slack (needs SLACK_BOT_TOKEN), or stdout for a
            task filed by "run".
   attach   Attach a document to a slot of a task's work directory; <path> is
-           resolved against the current directory. Attachable slots: context.
+           resolved against the current directory. Attachable slots: context, spec
+           (an attached spec takes the place of the plan step's).
 
 Options:
   --thread <file>    the thread file
@@ -132,7 +133,7 @@ async function retryCommand(args: string[]): Promise<number> {
 /**
  * `factory attach <task-id> <slot> <path>`: attaches the document at `path` (resolved against the
  * current directory, stored absolute) to an attachable slot of the task's work directory
- * (ROUTE_SPEC §3). Prints `<ID>: <slot> ← <absolute path>`.
+ * (FACTORY_SPEC §6). Prints `<ID>: <slot> ← <absolute path>`.
  */
 async function attachCommand(args: string[]): Promise<number> {
   let values: { config?: string };

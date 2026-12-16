@@ -31,7 +31,10 @@ Size limits: at most {{limitFiles}} files changed and {{limitLines}} lines added
 {{criteria}}
 
 ## References
-What was settled for this task before the build: a context document, a person's sign-off and, when mock-ups were signed off, the approved option's files. You may read the files named here. When an approved sketch is given, it is the design to build: match its structure, styles and copy, adapted to the project's real code. `None.` means there are none.
+What was settled for this task before the build: a context document, the spec (the solution design), the sign-offs a person gave and, when mock-ups were signed off, the approved option's files. You may read the files named here. `None.` means there are none.
+
+- **Spec**: implement according to it — its design, its list of changes, its testing plan. Depart from it only where the code proves it wrong (a function it names does not exist, a shape it assumes is different), keep the departure as small as the code allows, and say in your `summary` what you departed from and why.
+- **Approved sketch**: it is the design to build: match its structure, styles and copy, adapted to the project's real code.
 
 {{references}}
 
@@ -48,7 +51,7 @@ What was settled for this task before the build: a context document, a person's 
 When the Findings section holds findings, an earlier attempt at this task is already in the working directory and was rejected. Fix exactly the findings given, keep what was right, and stay within the rules above.
 
 ## What to return
-`summary`: a few sentences on what you changed and which test covers which criterion.
+`summary`: a few sentences on what you changed and which test covers which criterion, and every departure from the spec with its reason.
 
 ## When to call `abort`
 Call `abort`, with the reason, when you cannot meet the criteria within the rules: the change needs a protected path or something outside the repository, it cannot fit the size limits, a criterion is impossible or contradicts another, or the findings cannot be fixed. Do not deliver a partial change or a change that bends a rule instead.

@@ -52,7 +52,7 @@ async function runWith(slots: { context?: string; signoff?: SignoffRecord }): Pr
   ctx.work = createWorkDir(fx.home, ctx.task.id);
   ctx.factory = factoryConfig(fx);
   if (slots.context !== undefined) await ctx.work.write('context', slots.context);
-  if (slots.signoff !== undefined) await ctx.work.write('signoff', renderSignoffSlot(slots.signoff));
+  if (slots.signoff !== undefined) await ctx.work.write('signoff-sketches', renderSignoffSlot(slots.signoff));
   return ctx;
 }
 

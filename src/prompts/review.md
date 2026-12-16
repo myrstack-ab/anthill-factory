@@ -19,7 +19,11 @@ Name: {{project}}
 {{criteria}}
 
 ## References
-What was settled for this task before the build: a context document, a person's sign-off and, when mock-ups were signed off, the approved option's files, which you may read. When an approved sketch is given, the change must implement that design: a change that visibly departs from it is a blocking scope finding. The `human` criterion naming the sketch stays `cannot-tell`; its `manualSteps` tell the person to compare the result with the approved picture. `None.` means there are none.
+What was settled for this task before the build: a context document, the spec (the solution design), the sign-offs a person gave and, when mock-ups were signed off, the approved option's files, which you may read. `None.` means there are none.
+
+- **Spec signed off by a person** (a "Plan sign-off" is given): the change must follow the spec. A departure from its design or its list of changes is a blocking scope finding.
+- **Spec not signed off**: a departure from it is a non-blocking scope finding, so the human reviewer sees it.
+- **Approved sketch**: the change must implement that design: a change that visibly departs from it is a blocking scope finding. The `human` criterion naming the sketch stays `cannot-tell`; its `manualSteps` tell the person to compare the result with the approved picture.
 
 {{references}}
 

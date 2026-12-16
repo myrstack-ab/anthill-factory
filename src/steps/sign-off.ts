@@ -1,15 +1,24 @@
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, taskBlock } from '../agents/prompt.js';
 import type { ThreadMessage } from '../channel/channel.js';
-import { sketchRoundsOf } from '../config.js';
+import { revisionRoundsOf } from '../config.js';
 import { slackMessageLink } from '../report.js';
-import type { RunContext, Step, StepResult, Task } from '../types.js';
-import { approvedSketchCriterion, readSketchesSlot, renderSignoffSlot, slotFile } from '../work/slots.js';
-import type { SignoffRecord, SketchesSlot } from '../work/slots.js';
+import type { CriterionMethod, RunContext, Step, StepResult, Task } from '../types.js';
+import {
+  approvedSketchCriterion,
+  readSketchesSlot,
+  readSpecSlot,
+  renderSignoffSlot,
+  SIGNOFF_SLOTS,
+  slotFile,
+  specDir,
+} from '../work/slots.js';
+import type { SignoffSlotName, SignoffSubject, SketchesSlot, SpecSlot } from '../work/slots.js';
 import { readSuspended } from '../work/workdir.js';
+import type { WorkDir } from '../work/workdir.js';
 import { parseTaskSource } from './file.js';
-import { noSignoffReason, wantsSketches } from './sketch.js';
 
 export const SIGN_OFF_DECISIONS = ['approve', 'revise', 'reject', 'none'] as const;
 export type SignOffDecision = (typeof SIGN_OFF_DECISIONS)[number];
@@ -24,16 +33,72 @@ export const signOffSchema = z.object({
 });
 export type SignOffOutput = z.infer<typeof signOffSchema>;
 
-/** What `sign-off` waits on: the newest sketch round, or the plan (ROUTE_SPEC §5). */
-export type SignOffSubject = { kind: 'sketches'; sketches: SketchesSlot } | { kind: 'plan' };
+// ---- the gate definition ----
 
-/** The `sign-off` artifact: what this run of the step did. */
+/** What a gate's functions get: the run, the task as read at the start of the step, its work directory. */
+export interface GateInput {
+  ctx: RunContext;
+  task: Task;
+  work: WorkDir;
+}
+
+/** The subject message's body and attachments, without the requester's ping and the how-to-answer line. */
+export interface GatePost {
+  text: string;
+  files: { path: string; title: string }[];
+}
+
+/** An approving answer: the option picked (when the gate has options) and the deciding message. */
+export interface GateApproval {
+  option?: number;
+  /** Slack user id of the person who approved. */
+  by: string;
+  /** ISO 8601, from the deciding message's ts. */
+  when: string;
+  /** Link to the deciding message; empty when unknown. */
+  link: string;
+  quote: string;
+}
+
+/** What a gate writes on approval: the slot's text, criteria to add to the task, the log line. */
+export interface GateApproved {
+  slotBody: string;
+  criteria?: { method: CriterionMethod; text: string }[];
+  log: string;
+}
+
+/**
+ * A sign-off gate (FACTORY_SPEC §4.5): one definition per subject. `createSignOffGate` turns it
+ * into a step; the gate behaviour (post, suspend, classify, act) is the same for every definition.
+ */
+export interface SignOffGate {
+  /** The step name, e.g. `plan-sign-off`. */
+  name: string;
+  /** The decision slot the gate fills. */
+  slot: SignoffSlotName;
+  /** Written to the slot's `Subject` line. */
+  subject: SignoffSubject;
+  /** True when the task's route includes this gate. */
+  applies(task: Task): boolean;
+  /** The step a revision rewinds to. */
+  revise: string;
+  /** The subject's current round. */
+  roundOf(input: GateInput): Promise<number>;
+  /** The subject message. */
+  post(input: GateInput): Promise<GatePost>;
+  /** The option numbers an answer may pick; `[]` for a go/no-go answer. */
+  options(input: GateInput): Promise<number[]>;
+  /** What to write on approval. */
+  approved(input: GateInput, decision: GateApproval): Promise<GateApproved>;
+}
+
+/** The `<gate>` artifact: what this run of the gate did. */
 export type SignOffArtifact =
-  | { phase: 'posted'; subject: 'sketches' | 'plan'; round?: number; postedAt: string; requester?: string }
+  | { phase: 'posted'; subject: SignoffSubject; round: number; postedAt: string; requester?: string }
   | {
       phase: 'resumed';
-      subject: 'sketches' | 'plan';
-      round?: number;
+      subject: SignoffSubject;
+      round: number;
       postedAt: string;
       /** Thread messages after the subject message the agent classified. */
       messages: number;
@@ -45,8 +110,13 @@ export type SignOffArtifact =
       costUsd: number;
     };
 
-/** Longest `md` option shown inline in the subject message; a longer one is cut. */
+// ---- helpers ----
+
+/** Longest `md` option shown inline in the sketch subject message; a longer one is cut. */
 export const MAX_INLINE_MD_CHARS = 3000;
+
+/** Longest spec section shown in the plan subject message; a longer one is cut (the full spec is attached). */
+export const MAX_SPEC_SECTION_CHARS = 1500;
 
 /** True when Slack ts `a` is later than ts `b` (`<seconds>.<micros>`, compared exactly). */
 export function tsAfter(a: string, b: string): boolean {
@@ -80,72 +150,41 @@ export function numbersText(numbers: readonly number[]): string {
   return `${numbers.slice(0, -1).join(', ')} or ${numbers[numbers.length - 1]}`;
 }
 
-/** How to answer a subject (ROUTE_SPEC §5): the closing line of every subject message and of the reminder. */
-export function howToAnswer(subject: SignOffSubject): string {
-  if (subject.kind === 'sketches' && subject.sketches.plan === 'options') {
-    return 'Mention me with the option number, *no-go*, or what to change.';
-  }
-  return 'Mention me with *go*, *no-go*, or what to change.';
+/** How to answer: the closing line of every subject message. */
+export function howToAnswer(options: readonly number[]): string {
+  return options.length > 0
+    ? 'Mention me with the option number, *no-go*, or what to change.'
+    : 'Mention me with *go*, *no-go*, or what to change.';
 }
 
-function codeBlock(text: string): string {
-  const body = text.replaceAll('```', "'''").replace(/\s+$/, '');
-  return ['```', body, '```'].join('\n');
-}
-
-/**
- * The subject message (ROUTE_SPEC §5). Sketches: a heading line, then per option `<n>. *<title>* —
- * <summary>`, an `md` option's text below it as a code block; the pictures go with the message as
- * files. Plan: the description, the plan reason and the numbered criteria. Either way the message
- * starts with the requester's mention (when known) and ends with how to answer.
- */
-export function subjectMessage(
-  task: Pick<Task, 'id' | 'title' | 'description' | 'plan' | 'acceptance'>,
-  subject: SignOffSubject,
-  requester: string | undefined,
-  inline: ReadonlyMap<number, string> = new Map(),
-): string {
+/** The subject message as posted: the requester's ping (when known), the gate's text, how to answer. */
+export function gateMessage(text: string, requester: string | undefined, options: readonly number[]): string {
   const ping = requester === undefined ? '' : `<@${requester}> `;
-  const out: string[] = [];
-  if (subject.kind === 'sketches') {
-    const { round, options, plan } = subject.sketches;
-    const count = options.length === 1 ? '1 option' : `${options.length} options`;
-    const kind = plan === 'single' ? 'a sketch' : 'sketches';
-    out.push(`${ping}${task.id}: ${kind} for "${oneLine(task.title, 200)}" — round ${round}, ${count}. I build it once you sign off.`, '');
-    for (const option of options) {
-      out.push(`${option.n}. *${oneLine(option.title, 200)}* — ${oneLine(option.summary, 600)}`);
-      const md = inline.get(option.n);
-      if (md !== undefined) {
-        const cut = md.length > MAX_INLINE_MD_CHARS ? `${md.slice(0, MAX_INLINE_MD_CHARS)}\n… (cut)` : md;
-        out.push(codeBlock(cut));
-      }
-    }
-  } else {
-    out.push(`${ping}${task.id}: sign-off needed before I build "${oneLine(task.title, 200)}".`, '');
-    out.push(task.description.trim(), '');
-    const entry = task.plan?.[task.plan.length - 1];
-    if (entry !== undefined) out.push(`Plan: ${entry.replace(/^\d{4}-\d{2}-\d{2}\s+/, '')}`, '');
-    out.push('Acceptance criteria:');
-    if (task.acceptance.length === 0) out.push('(none)');
-    for (const c of task.acceptance) out.push(`${c.n}. [${c.method}] ${c.text}`);
-  }
-  out.push('', howToAnswer(subject));
-  return out.join('\n');
+  return `${ping}${text.replace(/\s+$/, '')}\n\n${howToAnswer(options)}`;
 }
 
-/** The one-line reminder posted when the answers so far decide nothing (ROUTE_SPEC §5). */
-export function reminderMessage(taskId: string, subject: SignOffSubject, invalidOption?: number): string {
-  if (subject.kind === 'sketches' && subject.sketches.plan === 'options') {
-    const numbers = numbersText(subject.sketches.options.map((o) => o.n));
+/** The one-line reminder posted when the answers so far decide nothing. */
+export function reminderMessage(taskId: string, options: readonly number[], invalidOption?: number): string {
+  if (options.length > 0) {
     const lead = invalidOption === undefined ? `${taskId}: still waiting for sign-off` : `${taskId}: there is no option ${invalidOption}`;
-    return `${lead} — mention me with the option number (${numbers}), *no-go*, or what to change.`;
+    return `${lead} — mention me with the option number (${numbersText(options)}), *no-go*, or what to change.`;
   }
   return `${taskId}: still waiting for sign-off — mention me with *go*, *no-go*, or what to change.`;
 }
 
-/** The `waitingFor` of the suspend. */
-function waitingFor(subject: SignOffSubject): string {
-  return subject.kind === 'sketches' ? `sign-off of sketch round ${subject.sketches.round}` : 'sign-off of the plan';
+/** The subject's name in round counts and reasons: `plan` or `sketch`. */
+export function roundNoun(subject: SignoffSubject): 'plan' | 'sketch' {
+  return subject === 'plan' ? 'plan' : 'sketch';
+}
+
+/** The abort reason when a subject needs more rounds than `limits.revision-rounds`. */
+export function noSignoffReason(rounds: number, noun: 'plan' | 'sketch'): string {
+  return `no sign-off after ${rounds} ${noun} rounds`;
+}
+
+/** The `waitingFor` of the gate's suspend: `sign-off of plan round <k>` / `sign-off of sketch round <k>`. */
+export function waitingForText(subject: SignoffSubject, round: number): string {
+  return `sign-off of ${roundNoun(subject)} round ${round}`;
 }
 
 /** The thread message the decision came from: `by`'s message quoting `quote`, else `by`'s last, else the last. */
@@ -157,194 +196,346 @@ export function decidingMessage(messages: readonly ThreadMessage[], by: string |
 }
 
 /**
- * The decision the step acts on: the agent's, except that an `approve` of `options` without a
- * number, or with a number no option has, is `none` (with the number, to name it in the
- * reminder). An `approve` of `single` chooses option 1.
+ * The decision the gate acts on: the agent's, except that with options an `approve` without a
+ * number, or with a number no option has, is `none` (with the number, to name it in the reminder),
+ * and a `revise` without feedback or quote is `none`. Without options an `approve` carries no option.
  */
 export function effectiveDecision(
   output: SignOffOutput,
-  subject: SignOffSubject,
+  options: readonly number[],
 ): { decision: SignOffDecision; option?: number; invalidOption?: number } {
   if (output.decision !== 'approve') {
     if (output.decision === 'revise' && (output.feedback ?? output.quote ?? '').trim() === '') return { decision: 'none' };
     return { decision: output.decision };
   }
-  if (subject.kind === 'plan') return { decision: 'approve' };
-  const numbers = subject.sketches.options.map((o) => o.n);
-  if (subject.sketches.plan === 'single') return { decision: 'approve', option: numbers[0] ?? 1 };
+  if (options.length === 0) return { decision: 'approve' };
   if (output.option === undefined) return { decision: 'none' };
-  if (!numbers.includes(output.option)) return { decision: 'none', invalidOption: output.option };
+  if (!options.includes(output.option)) return { decision: 'none', invalidOption: output.option };
   return { decision: 'approve', option: output.option };
 }
 
-/** True when the task's route has a sign-off: `signoff: yes`, or a `sketch` other than `none`. */
-export function wantsSignOff(task: Pick<Task, 'signoff' | 'sketch'>): boolean {
-  return task.signoff === true || wantsSketches(task);
+/** The `subjectKind` placeholder of the sign-off prompt. */
+export function subjectKindText(subject: SignoffSubject, round: number, options: readonly number[]): string {
+  const what =
+    subject === 'plan'
+      ? `The plan (solution design) for the task, round ${round}.`
+      : `Sketch round ${round}: ${options.length > 0 ? `options ${numbersText(options)}` : 'ONE mock-up (option 1)'}.`;
+  return options.length > 0
+    ? `${what} The answer picks one by number, or says no-go, or what to change.`
+    : `${what} There are no options to pick: the answer is go or no-go, or what to change.`;
 }
 
-function subjectKindText(subject: SignOffSubject): string {
-  if (subject.kind === 'plan') {
-    return 'The plan for the task: its description, the reason it needs a sign-off and its acceptance criteria. There are no options.';
-  }
-  const { round, plan, options } = subject.sketches;
-  return plan === 'single'
-    ? `Sketch round ${round}: ONE mock-up (option 1). The answer is go or no-go, or what to change.`
-    : `Sketch round ${round}: options ${numbersText(options.map((o) => o.n))}. The answer picks one by number, or says no-go, or what to change.`;
-}
+// ---- the gate step ----
 
 /**
- * The `sign-off` step (ROUTE_SPEC §5): a person approves the newest sketch round, or the plan, in
- * the thread before the build starts. Runs when the task has `signoff: yes` (or sketches) and the
- * `signoff` slot is empty; otherwise `continue` at once.
+ * Builds a sign-off gate step from its definition (FACTORY_SPEC §4.5). It runs when
+ * `gate.applies(task)` and the gate's slot is empty; otherwise `continue` at once.
  *
  * - First entry (no `suspended.json` naming this step with a `postedAt`): posts the subject,
  *   pinging the requester, and returns `suspend` with the message's ts and the round.
- * - Resume: an agent without tools classifies the thread messages after the subject message
- *   (the channel never returns the bot's own) and the step acts on the decision: `approve` writes
- *   the `signoff` slot (sketches: adds the `[human]` criterion) and continues; `revise` rewinds to
- *   `sketch` with the feedback (plan: stops with `auto: no`; past `limits.sketch-rounds`: aborts);
- *   `reject` stops and discards the task; `none` posts a reminder and suspends again.
+ * - Resume: an agent without tools (`sign-off`) classifies the thread messages after the subject
+ *   message (the channel never returns the bot's own) and the step acts on the decision: `approve`
+ *   fills the slot, adds the gate's criteria and continues; `revise` rewinds to `gate.revise` with
+ *   the feedback (`budget: false`), or aborts at `limits.revision-rounds`; `reject` stops and
+ *   discards the task; `none` posts a reminder and suspends again.
  */
-export const signOffStep: Step = {
-  name: 'sign-off',
-  async run(ctx: RunContext): Promise<StepResult> {
-    if (!ctx.task) throw new Error('sign-off: no task in the run context');
-    const task = await ctx.tasks.read(ctx.task.id);
-    ctx.task = task;
-    if (!wantsSignOff(task)) return { kind: 'continue' };
-    if (!ctx.work) throw new Error('sign-off: no work directory in the run context');
-    const work = ctx.work;
-    if (await work.filled('signoff')) return { kind: 'continue' };
+export function createSignOffGate(gate: SignOffGate): Step {
+  return {
+    name: gate.name,
+    async run(ctx: RunContext): Promise<StepResult> {
+      if (!ctx.task) throw new Error(`${gate.name}: no task in the run context`);
+      const task = await ctx.tasks.read(ctx.task.id);
+      ctx.task = task;
+      if (!gate.applies(task)) return { kind: 'continue' };
+      if (!ctx.work) throw new Error(`${gate.name}: no work directory in the run context`);
+      const work = ctx.work;
+      if (await work.filled(gate.slot)) return { kind: 'continue' };
 
-    const sketches = wantsSketches(task) ? await readSketchesSlot(work) : undefined;
-    const subject: SignOffSubject = sketches !== undefined ? { kind: 'sketches', sketches } : { kind: 'plan' };
-    const round = subject.kind === 'sketches' ? subject.sketches.round : undefined;
-    const roundField = round !== undefined ? { round } : {};
+      const input: GateInput = { ctx, task, work };
+      const round = await gate.roundOf(input);
+      const options = await gate.options(input);
+      const waitingFor = waitingForText(gate.subject, round);
 
-    const messages = await ctx.channel.readThread(ctx.thread);
-    const suspended = await readSuspended(work);
+      const messages = await ctx.channel.readThread(ctx.thread);
+      const suspended = await readSuspended(work);
 
-    // ---- first entry: post the subject ----
-    if (suspended?.step !== 'sign-off' || suspended.postedAt === undefined) {
-      const requester = requesterOf(messages, task.source);
-      const inline = new Map<number, string>();
-      const files: { path: string; title: string }[] = [];
-      if (subject.kind === 'sketches') {
-        for (const option of subject.sketches.options) {
-          if (option.picture !== undefined) {
-            files.push({ path: slotFile(work, option.picture), title: `${option.n}. ${oneLine(option.title, 200)}` });
-          } else {
-            inline.set(option.n, await readFile(slotFile(work, option.source), 'utf8'));
-          }
-        }
-      }
-      const text = subjectMessage(task, subject, requester, inline);
-      const postOptions = requester !== undefined ? { mentions: [requester] } : {};
-      const { ts } =
-        files.length > 0
-          ? await ctx.channel.postFiles(ctx.thread, text, files, postOptions)
-          : await ctx.channel.post(ctx.thread, text, postOptions);
-      const artifact: SignOffArtifact = {
-        phase: 'posted',
-        subject: subject.kind,
-        ...roundField,
-        postedAt: ts,
-        ...(requester !== undefined ? { requester } : {}),
-      };
-      await ctx.run.write('sign-off', artifact);
-      return { kind: 'suspend', waitingFor: waitingFor(subject), postedAt: ts, ...roundField };
-    }
-
-    // ---- resume: classify the answers ----
-    const postedAt = suspended.postedAt;
-    const answers = messages.filter((m) => tsAfter(m.ts, postedAt)).map(({ ts, user, text }) => ({ ts, user, text }));
-    let agent: SignOffOutput | undefined;
-    let costUsd = 0;
-    if (answers.length > 0) {
-      const called = await callAgent(ctx, {
-        step: 'sign-off',
-        access: 'none',
-        schema: signOffSchema,
-        vars: {
-          id: task.id,
-          task: taskBlock(task),
-          criteria: criteriaBlock(task),
-          subjectKind: subjectKindText(subject),
-          subject: dataBlock('subject', subjectMessage(task, subject, undefined)),
-          messages: dataBlock('messages', JSON.stringify(answers, null, 2)),
-        },
-      });
-      if (!called.ok) return called.result;
-      agent = called.output;
-      costUsd = called.costUsd;
-    }
-    const acted = agent === undefined ? { decision: 'none' as const } : effectiveDecision(agent, subject);
-    const artifact: SignOffArtifact = {
-      phase: 'resumed',
-      subject: subject.kind,
-      ...roundField,
-      postedAt,
-      messages: answers.length,
-      ...(agent !== undefined ? { agent } : {}),
-      decision: acted.decision,
-      ...(acted.option !== undefined ? { option: acted.option } : {}),
-      costUsd,
-    };
-    await ctx.run.write('sign-off', artifact);
-
-    const message = decidingMessage(answers, agent?.by, agent?.quote);
-    const quote = (agent?.quote ?? '').trim() || message?.text.trim() || '';
-    const by = message?.user ?? agent?.by ?? 'unknown';
-
-    switch (acted.decision) {
-      case 'approve': {
-        const option = subject.kind === 'sketches' ? subject.sketches.options.find((o) => o.n === acted.option) : undefined;
-        const record: SignoffRecord = {
-          subject: subject.kind,
-          ...roundField,
-          ...(option !== undefined
-            ? { option: option.n, title: option.title, source: option.source, ...(option.picture !== undefined ? { picture: option.picture } : {}) }
-            : {}),
-          by,
-          when: message !== undefined ? tsToIso(message.ts) : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          link: message !== undefined ? slackMessageLink(ctx.thread.channel, message.ts, ctx.thread.threadTs) : '',
-          quote: quote || '(no message)',
+      // ---- first entry: post the subject ----
+      if (suspended?.step !== gate.name || suspended.postedAt === undefined) {
+        const requester = requesterOf(messages, task.source);
+        const post = await gate.post(input);
+        const text = gateMessage(post.text, requester, options);
+        const postOptions = requester !== undefined ? { mentions: [requester] } : {};
+        const { ts } =
+          post.files.length > 0
+            ? await ctx.channel.postFiles(ctx.thread, text, post.files, postOptions)
+            : await ctx.channel.post(ctx.thread, text, postOptions);
+        const artifact: SignOffArtifact = {
+          phase: 'posted',
+          subject: gate.subject,
+          round,
+          postedAt: ts,
+          ...(requester !== undefined ? { requester } : {}),
         };
-        await work.write('signoff', renderSignoffSlot(record));
-        if (option !== undefined && round !== undefined) {
-          const text = approvedSketchCriterion(option.n, round);
-          if (!task.acceptance.some((c) => c.text === text)) {
+        await ctx.run.write(gate.name, artifact);
+        return { kind: 'suspend', waitingFor, postedAt: ts, round };
+      }
+
+      // ---- resume: classify the answers ----
+      const postedAt = suspended.postedAt;
+      const answers = messages.filter((m) => tsAfter(m.ts, postedAt)).map(({ ts, user, text }) => ({ ts, user, text }));
+      let agent: SignOffOutput | undefined;
+      let costUsd = 0;
+      if (answers.length > 0) {
+        const post = await gate.post(input);
+        const called = await callAgent(ctx, {
+          step: 'sign-off',
+          as: gate.name,
+          access: 'none',
+          schema: signOffSchema,
+          vars: {
+            id: task.id,
+            task: taskBlock(task),
+            criteria: criteriaBlock(task),
+            subjectKind: subjectKindText(gate.subject, round, options),
+            subject: dataBlock('subject', gateMessage(post.text, undefined, options)),
+            messages: dataBlock('messages', JSON.stringify(answers, null, 2)),
+          },
+        });
+        if (!called.ok) return called.result;
+        agent = called.output;
+        costUsd = called.costUsd;
+      }
+      const acted = agent === undefined ? { decision: 'none' as const } : effectiveDecision(agent, options);
+      const artifact: SignOffArtifact = {
+        phase: 'resumed',
+        subject: gate.subject,
+        round,
+        postedAt,
+        messages: answers.length,
+        ...(agent !== undefined ? { agent } : {}),
+        decision: acted.decision,
+        ...(acted.option !== undefined ? { option: acted.option } : {}),
+        costUsd,
+      };
+      await ctx.run.write(gate.name, artifact);
+
+      const message = decidingMessage(answers, agent?.by, agent?.quote);
+      const quote = (agent?.quote ?? '').trim() || message?.text.trim() || '';
+      const by = message?.user ?? agent?.by ?? 'unknown';
+
+      switch (acted.decision) {
+        case 'approve': {
+          const approval: GateApproval = {
+            ...(acted.option !== undefined ? { option: acted.option } : {}),
+            by,
+            when: message !== undefined ? tsToIso(message.ts) : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            link: message !== undefined ? slackMessageLink(ctx.thread.channel, message.ts, ctx.thread.threadTs) : '',
+            quote: quote || '(no message)',
+          };
+          const approved = await gate.approved(input, approval);
+          await work.write(gate.slot, approved.slotBody);
+          const added = (approved.criteria ?? []).filter((c) => !task.acceptance.some((a) => a.text === c.text));
+          if (added.length > 0) {
             await ctx.tasks.setAcceptance(task.id, [
-              ...task.acceptance.map(({ method, text: t }) => ({ method, text: t })),
-              { method: 'human', text },
+              ...task.acceptance.map(({ method, text }) => ({ method, text })),
+              ...added,
             ]);
           }
+          ctx.task = await ctx.tasks.appendLog(task.id, approved.log);
+          return { kind: 'continue' };
         }
-        ctx.task = await ctx.tasks.appendLog(
-          task.id,
-          option !== undefined
-            ? `sign-off: option ${option.n} (round ${round}) approved by ${by}`
-            : `sign-off: plan approved by ${by}`,
-        );
-        return { kind: 'continue' };
-      }
-      case 'revise': {
-        const feedback = (agent?.feedback ?? '').trim() || quote;
-        if (subject.kind === 'plan') {
-          ctx.task = await ctx.tasks.update(task.id, { auto: false });
-          return { kind: 'stop', reason: oneLine(feedback, 2000) };
+        case 'revise': {
+          const feedback = (agent?.feedback ?? '').trim() || quote;
+          const limit = revisionRoundsOf(ctx.project);
+          if (round >= limit) return { kind: 'abort', reason: noSignoffReason(limit, roundNoun(gate.subject)), detail: feedback };
+          ctx.task = await ctx.tasks.appendLog(task.id, `${gate.name}: round ${round} to revise — ${oneLine(feedback, 400)}`);
+          return { kind: 'rewind', to: gate.revise, findings: feedback, budget: false };
         }
-        const limit = sketchRoundsOf(ctx.project);
-        if (subject.sketches.round >= limit) return { kind: 'abort', reason: noSignoffReason(limit), detail: feedback };
-        ctx.task = await ctx.tasks.appendLog(task.id, `sign-off: round ${subject.sketches.round} to revise — ${oneLine(feedback, 400)}`);
-        return { kind: 'rewind', to: 'sketch', findings: feedback, budget: false };
+        case 'reject':
+          return { kind: 'stop', reason: oneLine(quote || 'no-go', 2000), status: 'discarded' };
+        case 'none': {
+          await ctx.channel.post(ctx.thread, reminderMessage(task.id, options, acted.invalidOption));
+          return { kind: 'suspend', waitingFor, postedAt, round };
+        }
       }
-      case 'reject':
-        return { kind: 'stop', reason: oneLine(quote || 'no-go', 2000), status: 'discarded' };
-      case 'none': {
-        await ctx.channel.post(ctx.thread, reminderMessage(task.id, subject, acted.invalidOption));
-        return { kind: 'suspend', waitingFor: waitingFor(subject), postedAt, ...roundField };
-      }
-    }
+    },
+  };
+}
+
+// ---- plan-sign-off ----
+
+function cut(text: string, max: number, tail: string): string {
+  return text.length > max ? `${text.slice(0, max).replace(/\s+$/, '')}\n… (cut; ${tail})` : text;
+}
+
+/** The sections of the spec the plan subject message shows, in order. */
+export const PLAN_MESSAGE_SECTIONS = ['Summary', 'Implications', 'Risks', 'Changes'] as const;
+
+/** The file name of a posted spec round: `<ID>-spec-round-<k>.md`. */
+export function specFileName(taskId: string, round: number): string {
+  return `${taskId}-spec-round-${round}.md`;
+}
+
+/**
+ * The plan subject message's text (FACTORY_SPEC §4.5): `<ID>: plan for "<title>" — round <k>. I
+ * start once you sign off.`, then the spec's Summary, Implications, Risks and Changes, each under a
+ * bold heading and cut at `MAX_SPEC_SECTION_CHARS`. A spec without these sections (an attached
+ * document) says the spec is attached.
+ */
+export function planSubjectText(task: Pick<Task, 'id' | 'title'>, spec: SpecSlot, round: number): string {
+  const out = [`${task.id}: plan for "${oneLine(task.title, 200)}" — round ${round}. I start once you sign off.`];
+  let shown = 0;
+  for (const heading of PLAN_MESSAGE_SECTIONS) {
+    const body = spec.sections.get(heading)?.trim();
+    if (body === undefined || body === '') continue;
+    out.push('', `*${heading}*`, cut(body, MAX_SPEC_SECTION_CHARS, 'the full spec is attached'));
+    shown += 1;
+  }
+  if (shown === 0) out.push('', 'The spec is attached.');
+  return out.join('\n');
+}
+
+async function requireSpec(work: WorkDir): Promise<SpecSlot> {
+  const spec = await readSpecSlot(work);
+  if (spec === undefined) throw new Error('plan-sign-off: the spec slot is empty');
+  return spec;
+}
+
+/** The plan gate: posts the `spec` slot for a go/no-go before the build; a revision rewinds to `plan`. */
+export const planSignOffGate: SignOffGate = {
+  name: 'plan-sign-off',
+  slot: SIGNOFF_SLOTS.plan,
+  subject: 'plan',
+  revise: 'plan',
+  applies: (task) => task.signoff === true,
+  async roundOf({ work }) {
+    return (await requireSpec(work)).round ?? 1;
+  },
+  async options() {
+    return [];
+  },
+  async post({ task, work }) {
+    const spec = await requireSpec(work);
+    const round = spec.round ?? 1;
+    const dir = specDir(work);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, specFileName(task.id, round));
+    const source = await work.location('spec');
+    if (source !== undefined) await copyFile(source, file);
+    else await writeFile(file, spec.text, 'utf8');
+    return {
+      text: planSubjectText(task, spec, round),
+      files: [{ path: file, title: `${task.id} spec, round ${round}` }],
+    };
+  },
+  async approved({ work }, decision) {
+    const round = (await requireSpec(work)).round ?? 1;
+    return {
+      slotBody: renderSignoffSlot({ subject: 'plan', round, by: decision.by, when: decision.when, link: decision.link, quote: decision.quote }),
+      log: `plan-sign-off: plan round ${round} approved by ${decision.by}`,
+    };
   },
 };
+
+// ---- sketch-sign-off ----
+
+function codeBlock(text: string): string {
+  const body = text.replaceAll('```', "'''").replace(/\s+$/, '');
+  return ['```', body, '```'].join('\n');
+}
+
+/**
+ * The sketch subject message's text (FACTORY_SPEC §4.5): a heading line, then per option `<n>.
+ * *<title>* — <summary>`, an `md` option's text (from `inline`) below it as a code block, cut at
+ * `MAX_INLINE_MD_CHARS`. The pictures go with the message as files.
+ */
+export function sketchSubjectText(
+  task: Pick<Task, 'id' | 'title'>,
+  sketches: SketchesSlot,
+  inline: ReadonlyMap<number, string> = new Map(),
+): string {
+  const { round, options, plan } = sketches;
+  const count = options.length === 1 ? '1 option' : `${options.length} options`;
+  const kind = plan === 'single' ? 'a sketch' : 'sketches';
+  const out = [`${task.id}: ${kind} for "${oneLine(task.title, 200)}" — round ${round}, ${count}. I build it once you sign off.`, ''];
+  for (const option of options) {
+    out.push(`${option.n}. *${oneLine(option.title, 200)}* — ${oneLine(option.summary, 600)}`);
+    const md = inline.get(option.n);
+    if (md !== undefined) {
+      const text = md.length > MAX_INLINE_MD_CHARS ? `${md.slice(0, MAX_INLINE_MD_CHARS)}\n… (cut)` : md;
+      out.push(codeBlock(text));
+    }
+  }
+  return out.join('\n');
+}
+
+/** True when a task's plan asks for sketches. */
+function hasSketches(task: Pick<Task, 'sketch'>): boolean {
+  return task.sketch === 'single' || task.sketch === 'options';
+}
+
+async function requireSketches(work: WorkDir): Promise<SketchesSlot> {
+  const sketches = await readSketchesSlot(work);
+  if (sketches === undefined) throw new Error('sketch-sign-off: the sketches slot is empty or unreadable');
+  return sketches;
+}
+
+/**
+ * The sketch gate: posts the newest sketch round (pictures, numbered options for `options`); an
+ * approval adds the `[human]` criterion of the approved option; a revision rewinds to `sketch`.
+ */
+export const sketchSignOffGate: SignOffGate = {
+  name: 'sketch-sign-off',
+  slot: SIGNOFF_SLOTS.sketches,
+  subject: 'sketches',
+  revise: 'sketch',
+  applies: (task) => hasSketches(task),
+  async roundOf({ work }) {
+    return (await requireSketches(work)).round;
+  },
+  async options({ work }) {
+    const sketches = await requireSketches(work);
+    return sketches.plan === 'options' ? sketches.options.map((o) => o.n) : [];
+  },
+  async post({ task, work }) {
+    const sketches = await requireSketches(work);
+    const inline = new Map<number, string>();
+    const files: GatePost['files'] = [];
+    for (const option of sketches.options) {
+      if (option.picture !== undefined) {
+        files.push({ path: slotFile(work, option.picture), title: `${option.n}. ${oneLine(option.title, 200)}` });
+      } else {
+        inline.set(option.n, await readFile(slotFile(work, option.source), 'utf8'));
+      }
+    }
+    return { text: sketchSubjectText(task, sketches, inline), files };
+  },
+  async approved({ work }, decision) {
+    const sketches = await requireSketches(work);
+    const option = sketches.options.find((o) => o.n === (decision.option ?? sketches.options[0]?.n));
+    if (option === undefined) throw new Error('sketch-sign-off: the approved option is not in the sketches slot');
+    const round = sketches.round;
+    return {
+      slotBody: renderSignoffSlot({
+        subject: 'sketches',
+        round,
+        option: option.n,
+        title: option.title,
+        source: option.source,
+        ...(option.picture !== undefined ? { picture: option.picture } : {}),
+        by: decision.by,
+        when: decision.when,
+        link: decision.link,
+        quote: decision.quote,
+      }),
+      criteria: [{ method: 'human', text: approvedSketchCriterion(option.n, round) }],
+      log: `sketch-sign-off: option ${option.n} (round ${round}) approved by ${decision.by}`,
+    };
+  },
+};
+
+/** The `plan-sign-off` step. */
+export const planSignOffStep: Step = createSignOffGate(planSignOffGate);
+
+/** The `sketch-sign-off` step. */
+export const sketchSignOffStep: Step = createSignOffGate(sketchSignOffGate);

@@ -30,20 +30,22 @@ export interface ReportInput {
   threadLink: string;
   /** The run's `baseline` artifact; its flaky commands are named under the gate results. */
   baseline?: BaselineArtifact;
-  /** The task's sign-off (ROUTE_SPEC §6), when a person approved it before the build. */
-  signoff?: SignoffRecord;
+  /** The `## Summary` of the task's spec (FACTORY_SPEC §4.5), when there is one. */
+  specSummary?: string;
+  /** The task's sign-offs (FACTORY_SPEC §4.5) in gate order (plan, then sketches); absent or empty when none. */
+  signoffs?: SignoffRecord[];
 }
 
 /**
- * The report's sign-off line (ROUTE_SPEC §6): who approved what, when, and a link to their message.
- * `Approved by Slack user <id> on <when>: option <n> "<title>" of sketch round <k> — <link>`; for a
- * plan `Approved by Slack user <id> on <when>: the plan — <link>`.
+ * A sign-off line of the report (FACTORY_SPEC §7.5): who approved what, when, and a link to their
+ * message. `Approved by Slack user <id> on <when>: option <n> "<title>" of sketch round <k> — <link>`;
+ * for a plan `Approved by Slack user <id> on <when>: the plan (round <k>) — <link>`.
  */
 export function signoffLine(record: SignoffRecord): string {
   const what =
     record.subject === 'sketches'
       ? `option ${record.option ?? '?'}${record.title ? ` "${oneLine(record.title)}"` : ''} of sketch round ${record.round ?? '?'}`
-      : 'the plan';
+      : `the plan${record.round !== undefined ? ` (round ${record.round})` : ''}`;
   const link = record.link === '' ? '' : ` — ${record.link}`;
   return `Approved by Slack user ${record.by} on ${record.when}: ${what}${link}`;
 }
@@ -116,11 +118,18 @@ export function renderReport(input: ReportInput): string {
   out.push(`- Slack thread: ${threadLink}`);
   out.push('');
 
-  if (input.signoff !== undefined) {
-    out.push('## Sign-off', '', signoffLine(input.signoff));
-    const quote = oneLine(input.signoff.quote);
-    if (quote !== '') out.push('', `> ${quote}`);
-    out.push('');
+  const specSummary = input.specSummary?.trim() ?? '';
+  if (specSummary !== '') out.push('## Spec', '', specSummary, '');
+
+  const signoffs = input.signoffs ?? [];
+  if (signoffs.length > 0) {
+    out.push('## Sign-off', '');
+    for (const signoff of signoffs) {
+      out.push(signoffLine(signoff));
+      const quote = oneLine(signoff.quote);
+      if (quote !== '') out.push('', `> ${quote}`);
+      out.push('');
+    }
   }
 
   out.push('## Acceptance criteria', '');

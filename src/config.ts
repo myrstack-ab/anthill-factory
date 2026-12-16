@@ -18,11 +18,14 @@ export const factoryConfigSchema = z
     models: z.strictObject({
       extract: z.string().min(1),
       judge: z.string().min(1),
-      implement: z.string().min(1),
       review: z.string().min(1),
-      /** The `sketch` step's model (ROUTE_SPEC §10). */
+      /** The `implement` step's model; default `DEFAULT_MODELS.implement`. */
+      implement: z.string().min(1).optional(),
+      /** The `plan` step's model; default `DEFAULT_MODELS.plan`. */
+      plan: z.string().min(1).optional(),
+      /** The `sketch` step's model; default `DEFAULT_MODELS.sketch`. */
       sketch: z.string().min(1).optional(),
-      /** The `sign-off` step's model (ROUTE_SPEC §10). */
+      /** The model that classifies sign-off answers (both gates); default `DEFAULT_MODELS['sign-off']`. */
       'sign-off': z.string().min(1).optional(),
     }),
     'dry-run': z.boolean().default(false),
@@ -72,17 +75,14 @@ export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
 /** `home` is an absolute path once loaded with `loadFactoryConfig`. */
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
 
-/**
- * The models of the route steps when `factory.yml` names none (ROUTE_SPEC §10): an existing
- * factory.yml with the four original models still loads and runs.
- */
-export const DEFAULT_ROUTE_MODELS = { sketch: 'sonnet', 'sign-off': 'haiku' } as const;
+/** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
+export const DEFAULT_MODELS = { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', 'sign-off': 'haiku' } as const;
 
-/** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_ROUTE_MODELS`). */
+/** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */
 export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['models']): string {
   const configured = config.models[step];
   if (configured !== undefined) return configured;
-  if (step === 'sketch' || step === 'sign-off') return DEFAULT_ROUTE_MODELS[step];
+  if (step in DEFAULT_MODELS) return DEFAULT_MODELS[step as keyof typeof DEFAULT_MODELS];
   throw new Error(`factory.yml: no model for step ${step}`);
 }
 
@@ -93,8 +93,8 @@ export function watchSettings(config: FactoryConfig): WatchConfig {
 
 // ---- projects/<name>.yml ----
 
-/** The default of a project's `limits.sketch-rounds`. */
-export const DEFAULT_SKETCH_ROUNDS = 3;
+/** The default of a project's `limits.revision-rounds`. */
+export const DEFAULT_REVISION_ROUNDS = 3;
 
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
@@ -115,8 +115,8 @@ export const projectConfigSchema = z
       lines: positiveInt,
       rewinds: z.number().int().min(0),
       'step-timeout-minutes': z.number().positive(),
-      /** How many sketch rounds a task may have before sign-off gives up (ROUTE_SPEC §5). */
-      'sketch-rounds': positiveInt.default(DEFAULT_SKETCH_ROUNDS),
+      /** How many rounds a sign-off gate's subject may have before the gate gives up (FACTORY_SPEC §4.5). */
+      'revision-rounds': positiveInt.default(DEFAULT_REVISION_ROUNDS),
     }),
   })
   .transform((c) => ({
@@ -132,28 +132,28 @@ export const projectConfigSchema = z
       lines: c.limits.lines,
       rewinds: c.limits.rewinds,
       stepTimeoutMinutes: c.limits['step-timeout-minutes'],
-      sketchRounds: c.limits['sketch-rounds'],
+      revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
   }));
 
 export type ProjectConfig = z.output<typeof projectConfigSchema>;
 
 /**
- * A project's limits. `sketchRounds` is always set on a loaded config (default
- * `DEFAULT_SKETCH_ROUNDS`); the type admits its absence for configs built in code — read it through
- * `sketchRoundsOf`.
+ * A project's limits. `revisionRounds` is always set on a loaded config (default
+ * `DEFAULT_REVISION_ROUNDS`); the type admits its absence for configs built in code — read it through
+ * `revisionRoundsOf`.
  */
 export interface ProjectLimits {
   files: number;
   lines: number;
   rewinds: number;
   stepTimeoutMinutes: number;
-  sketchRounds?: number;
+  revisionRounds?: number;
 }
 
-/** A project's sketch-round limit: `limits.sketch-rounds`, default `DEFAULT_SKETCH_ROUNDS`. */
-export function sketchRoundsOf(project: ProjectConfig): number {
-  return project.limits.sketchRounds ?? DEFAULT_SKETCH_ROUNDS;
+/** A project's round limit of every sign-off gate: `limits.revision-rounds`, default `DEFAULT_REVISION_ROUNDS`. */
+export function revisionRoundsOf(project: ProjectConfig): number {
+  return project.limits.revisionRounds ?? DEFAULT_REVISION_ROUNDS;
 }
 
 // ---- loading ----

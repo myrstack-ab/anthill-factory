@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'sketch', 'sign-off', 'implement', 'review'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** A prompt file split into its two parts, placeholders not yet filled. */
@@ -89,6 +89,11 @@ export function criteriaBlock(task: Task): string {
 
 export interface AgentCall<T> {
   step: AgentStepName;
+  /**
+   * The pipeline step the call belongs to, when it is not `step` (the `sign-off` agent runs inside
+   * the gates `plan-sign-off` and `sketch-sign-off`): names the transcript and the metrics entry.
+   */
+  as?: string;
   access: AgentAccess;
   cwd?: string;
   /** Extra directories the read tools may reach (`AgentRequest.readRoots`). */
@@ -121,8 +126,8 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     schema: call.schema,
     model: stepModel(ctx.factory, call.step),
-    transcriptPath: ctx.run.transcriptPath(call.step),
-    onAttempt: (usage) => ctx.metrics?.recordAgent(call.step, usage),
+    transcriptPath: ctx.run.transcriptPath(call.as ?? call.step),
+    onAttempt: (usage) => ctx.metrics?.recordAgent(call.as ?? call.step, usage),
   });
   switch (result.kind) {
     case 'ok':

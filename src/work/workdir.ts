@@ -2,15 +2,15 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
 /**
- * A task's work directory `<home>/work/<ID>/` (ROUTE_SPEC §3): it persists across runs and carries
+ * A task's work directory `<home>/work/<ID>/` (FACTORY_SPEC §6): it persists across runs and carries
  * what one run produced to later steps and later runs. Results live in named **slots**.
  */
 
-export const SLOT_NAMES = ['context', 'sketches', 'signoff'] as const;
+export const SLOT_NAMES = ['context', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 /** The slots a person may fill by attaching a document (`factory attach`). */
-export const ATTACHABLE_SLOTS: readonly SlotName[] = ['context'];
+export const ATTACHABLE_SLOTS: readonly SlotName[] = ['context', 'spec'];
 
 export function isSlotName(name: string): name is SlotName {
   return (SLOT_NAMES as readonly string[]).includes(name);
@@ -35,7 +35,7 @@ export interface WorkDir {
   attach(slot: SlotName, target: string): Promise<void>;
 }
 
-/** Where a suspended run of a task waits (ROUTE_SPEC §7): `<work>/suspended.json`. */
+/** Where a suspended run of a task waits (FACTORY_SPEC §4.1): `<work>/suspended.json`. */
 export interface Suspended {
   /** The step that returned `suspend`; a resumed run starts there. */
   step: string;
