@@ -1,4 +1,4 @@
-# Anthill Factory — Watch (self-updating run) Specification
+﻿# Anthill Factory â€” Watch (self-updating run) Specification
 
 `factory watch` runs the Slack listener as a child process and keeps it on the newest verified
 version of the factory's own checkout. When the checkout's upstream branch gains commits, the
@@ -14,8 +14,8 @@ This document is the contract for the watch. The rest of the factory is in
 
 ```
 npm run watch [-- --config <factory.yml>]
-  └─ watch process  (src/watch/*.ts)     polls the remote, verifies, updates, restarts
-       └─ listener  (factory slack)      a child with an IPC channel to the watch
+  â””â”€ watch process  (src/watch/*.ts)     polls the remote, verifies, updates, restarts
+       â””â”€ listener  (factory slack)      a child with an IPC channel to the watch
 ```
 
 - The watch starts the listener with `child_process.spawn(process.execPath, ['--import', 'tsx',
@@ -32,7 +32,7 @@ one message from its parent:
 
 | Message | Listener does |
 |---|---|
-| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
+| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
 
 While draining, the Slack connection stays open, so a mention posted during a long run is
 recorded instead of lost.
@@ -60,24 +60,24 @@ The watch checks for an update once at start and then `watch.interval-minutes` (
 after each check ends; checks never overlap:
 
 1. `git fetch` the upstream of the checkout's current branch (`@{u}`). No upstream, a detached
-   HEAD, or a fetch failure → log one line, skip this cycle.
+   HEAD, or a fetch failure â†’ log one line, skip this cycle.
 2. Compare `HEAD` with `@{u}`. Equal, or `@{u}` is not a descendant of `HEAD` (diverged or
-   behind) → nothing to do; a diverged checkout is logged once per new `@{u}` sha.
-3. A working tree with uncommitted changes to tracked files → log once per `@{u}` sha, skip.
+   behind) â†’ nothing to do; a diverged checkout is logged once per new `@{u}` sha.
+3. A working tree with uncommitted changes to tracked files â†’ log once per `@{u}` sha, skip.
 4. A `@{u}` sha already refused (step 5; refused in this process, or a
-   `<home>/watch/refused/<sha>.log` exists) → skip.
+   `<home>/watch/refused/<sha>.log` exists) â†’ skip.
 5. **Verify** the new sha before touching the running factory: a temporary detached worktree
    of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
-   `npm run typecheck` and `npm test`. Any failure → the sha is refused: log the command and the
-   tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (§6), remove the
-   worktree. Success → remove the worktree, continue.
+   `npm run typecheck` and `npm test`. Any failure â†’ the sha is refused: log the command and the
+   tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (Â§6), remove the
+   worktree. Success â†’ remove the worktree, continue.
 6. **Drain**: send `{ type: 'drain' }`; wait for the listener to exit. There is no timeout:
    a run ends within its own step time limits.
 7. **Update**: `git merge --ff-only <verified sha>` (the sha step 5 verified, even when `@{u}`
    has moved since). If `package-lock.json` changed between the old and
-   new `HEAD`, run `npm ci`. Failure → log, notify, and start the listener on whatever the
+   new `HEAD`, run `npm ci`. Failure â†’ log, notify, and start the listener on whatever the
    checkout now holds (the next cycle retries).
-8. **Restart** the listener (§5) and notify `updated <old short sha> → <new short sha>`.
+8. **Restart** the listener (Â§5) and notify `updated <old short sha> â†’ <new short sha>`.
 
 If the update changed any file under `src/watch/`, the watch logs that the watch itself was
 updated and restarts on the new code only when it is started again; the listener always runs
@@ -85,10 +85,10 @@ the new code.
 
 ## 5. Listener lifecycle
 
-- An exit that the watch did not request (crash, non-zero code, or zero without a drain) →
+- An exit that the watch did not request (crash, non-zero code, or zero without a drain) â†’
   restart after a backoff of 5 s, doubling per consecutive crash, at most 5 min; a listener
   that stayed up 10 min resets the backoff. The same exit code 2 (configuration error) five
-  times in a row → the watch logs it and exits 2.
+  times in a row â†’ the watch logs it and exits 2.
 - **Stopping the watch.** First Ctrl+C (SIGINT) or SIGTERM: the watch stops checking for
   updates and waits for the listener to exit (the listener got the same Ctrl+C from the
   terminal; on SIGTERM to the watch alone, the watch sends `drain`) and for an update check in
@@ -146,7 +146,7 @@ queued and newly arriving mentions to the file; replay of the file on start; the
 ## 10. Self-hosting
 
 The factory is one of its own projects: `projects/anthill-factory.yml` (repo
-`Dwight-D/anthill-factory`, commands `install: npm ci`, `build: npm run typecheck`,
+`myrstack-ab/anthill-factory`, commands `install: npm ci`, `build: npm run typecheck`,
 `test: npm test`), served on Slack channel `C0CSXFQ7BPG`. A pull request the factory opens on
 itself reaches the running factory only after a human merges it: the watch picks up the merge
 on the upstream branch, verifies it, and restarts on it. The factory works on its own clone in

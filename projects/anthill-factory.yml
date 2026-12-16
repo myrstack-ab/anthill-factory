@@ -1,5 +1,5 @@
-name: anthill-factory
-repo: Dwight-D/anthill-factory   # GitHub owner/name
+﻿name: anthill-factory
+repo: myrstack-ab/anthill-factory   # GitHub owner/name
 base: main
 stack: >                          # free text handed to every agent step
   Node.js 22 + TypeScript (ES modules, run with tsx) harness that turns Slack
