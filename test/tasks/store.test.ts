@@ -425,3 +425,201 @@ describe('task file — exactly four sections in order (spec §5)', () => {
     assert.throws(() => parseTask(SPEC_SAMPLE.replace('status: triaged', 'status: wontfix')));
   });
 });
+
+describe('task status waiting (ROUTE_SPEC §7)', () => {
+  it('waiting is a status of the closed set and round-trips', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    await store.update(created.id, { status: 'waiting' });
+    assert.match(await taskFile(created.id), /^status: waiting$/m);
+    assert.equal((await store.read(created.id)).status, 'waiting');
+  });
+});
+
+describe('task plan fields sketch and signoff (ROUTE_SPEC §2)', () => {
+  it('are absent on a new task and in its file: undecided until judge has run', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    assert.equal(created.sketch, undefined);
+    assert.equal(created.signoff, undefined);
+    assert.equal(created.plan, undefined);
+    const text = await taskFile(created.id);
+    assert.doesNotMatch(text, /^sketch:/m);
+    assert.doesNotMatch(text, /^signoff:/m);
+  });
+
+  it('update writes `sketch: <plan>` and `signoff: yes|no` after auto and before project; read returns them', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    const updated = await store.update(created.id, { auto: true, sketch: 'options', signoff: true });
+    assert.equal(updated.sketch, 'options');
+    assert.equal(updated.signoff, true);
+    const keys = linesOf(await taskFile(created.id))
+      .map((line) => /^([a-z-]+):/.exec(line)?.[1])
+      .filter((key): key is string => key !== undefined);
+    assert.deepEqual(keys, ['id', 'title', 'type', 'status', 'auto', 'sketch', 'signoff', 'project', 'source']);
+    const text = await taskFile(created.id);
+    assert.match(text, /^sketch: options$/m);
+    assert.match(text, /^signoff: yes$/m);
+    assert.deepEqual(await store.read(created.id), updated);
+  });
+
+  it('signoff false is written as `signoff: no` and read back as false', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    await store.update(created.id, { signoff: false });
+    assert.match(await taskFile(created.id), /^signoff: no$/m);
+    assert.equal((await store.read(created.id)).signoff, false);
+  });
+
+  it('every sketch value round-trips', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    for (const sketch of ['none', 'single', 'options'] as const) {
+      await store.update(created.id, { sketch });
+      assert.match(await taskFile(created.id), new RegExp(`^sketch: ${sketch}$`, 'm'));
+      assert.equal((await store.read(created.id)).sketch, sketch);
+    }
+  });
+
+  it('an update that leaves the plan fields out keeps them', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    await store.update(created.id, { sketch: 'single', signoff: true });
+    await store.update(created.id, { status: 'waiting' });
+    const read = await store.read(created.id);
+    assert.equal(read.sketch, 'single');
+    assert.equal(read.signoff, true);
+  });
+
+  it('rejects a file with a sketch or signoff value outside the closed sets', () => {
+    const withPlan = SPEC_SAMPLE.replace('auto: yes\n', 'auto: yes\nsketch: options\nsignoff: yes\n');
+    assert.equal(parseTask(withPlan).sketch, 'options');
+    assert.throws(() => parseTask(withPlan.replace('sketch: options', 'sketch: many')));
+    assert.throws(() => parseTask(withPlan.replace('signoff: yes', 'signoff: maybe')));
+  });
+});
+
+describe('task file — the optional ## Plan section (ROUTE_SPEC §2)', () => {
+  /** A task file with plan fields and a Plan section, in the form the store writes it. */
+  const PLAN_SAMPLE = `---
+id: FAC-12
+title: Empty state on the projects page has no call to action
+type: tweak
+status: waiting
+auto: yes
+sketch: options
+signoff: yes
+project: spark
+source: slack:C0123ABCD/1734251000.001200/1734251033.004500
+---
+
+## Description
+What was asked, in the requester's terms, with the relevant quotes.
+
+## Plan
+- 2026-12-16 sketch: options, signoff: yes — visible UI change; the request does not say how the empty state should look.
+- 2026-12-17 sketch: single — a person settled the design in the thread.
+
+## Acceptance
+1. [test] Visiting /projects with no projects shows a "Create project" button.
+2. [human] The button matches the primary button style used elsewhere.
+
+## Evidence
+
+## Log
+- 2026-12-16T10:02:11Z filed by extract
+`;
+
+  it('parses the plan fields and the Plan entries without their leading "- "', () => {
+    const task = parseTask(PLAN_SAMPLE);
+    assert.equal(task.status, 'waiting');
+    assert.equal(task.sketch, 'options');
+    assert.equal(task.signoff, true);
+    assert.deepEqual(task.plan, [
+      '2026-12-16 sketch: options, signoff: yes — visible UI change; the request does not say how the empty state should look.',
+      '2026-12-17 sketch: single — a person settled the design in the thread.',
+    ]);
+    assert.equal(task.description, 'What was asked, in the requester\'s terms, with the relevant quotes.');
+    assert.equal(task.acceptance.length, 2, 'the Plan section does not run into Acceptance');
+    assert.equal(task.log.length, 1);
+  });
+
+  it('round-trips: rendering the parsed file gives the file back, Plan between Description and Acceptance', () => {
+    const rendered = renderTask(parseTask(PLAN_SAMPLE));
+    assert.equal(rendered, PLAN_SAMPLE);
+    assert.deepEqual(sectionHeadings(rendered), ['## Description', '## Plan', '## Acceptance', '## Evidence', '## Log']);
+  });
+
+  it('a file without a Plan section parses with no plan, and renders without the section', () => {
+    const task = parseTask(SPEC_SAMPLE);
+    assert.equal(task.plan, undefined);
+    assert.equal(task.sketch, undefined);
+    assert.equal(task.signoff, undefined);
+    assert.deepEqual(sectionHeadings(renderTask(task)), SECTIONS);
+  });
+
+  it('an empty Plan section parses as no plan and is not rendered', () => {
+    const empty = SPEC_SAMPLE.replace('## Acceptance', '## Plan\n\n## Acceptance');
+    const task = parseTask(empty);
+    assert.equal(task.plan, undefined);
+    assert.deepEqual(sectionHeadings(renderTask(task)), SECTIONS);
+  });
+});
+
+describe('task store — appendPlan (ROUTE_SPEC §2)', () => {
+  it('appends `- <UTC date> <text>` to the Plan section, creating it between Description and Acceptance', async () => {
+    const store = createTaskStore(home, 'FAC', () => new Date('2026-12-16T23:30:00Z'));
+    const created = await store.create(newTask());
+    const updated = await store.appendPlan(created.id, 'sketch: options, signoff: yes — visible UI change.');
+
+    const text = await taskFile(created.id);
+    assert.deepEqual(sectionHeadings(text), ['## Description', '## Plan', '## Acceptance', '## Evidence', '## Log']);
+    assert.equal(sectionBody(text, '## Plan'), '- 2026-12-16 sketch: options, signoff: yes — visible UI change.');
+    assert.deepEqual(updated.plan, ['2026-12-16 sketch: options, signoff: yes — visible UI change.']);
+    assert.deepEqual(await store.read(created.id), updated);
+  });
+
+  it('the date is the UTC date of the clock', async () => {
+    // 00:30 in UTC+2 on the 17th is still the 16th in UTC.
+    const store = createTaskStore(home, 'FAC', () => new Date('2026-12-17T00:30:00+02:00'));
+    const created = await store.create(newTask());
+    assert.deepEqual((await store.appendPlan(created.id, 'sketch: none')).plan, ['2026-12-16 sketch: none']);
+  });
+
+  it('entries keep their order; a multi-line text becomes one line', async () => {
+    let clock = new Date('2026-12-16T10:00:00Z');
+    const store = createTaskStore(home, 'FAC', () => clock);
+    const created = await store.create(newTask());
+    await store.appendPlan(created.id, 'sketch: options, signoff: yes —\nthe request leaves\n  the design open.');
+    clock = new Date('2026-12-18T10:00:00Z');
+    await store.appendPlan(created.id, 'sketch: none, signoff: no — routine.');
+
+    const plan = (await store.read(created.id)).plan ?? [];
+    assert.equal(plan.length, 2);
+    assert.equal(plan[1], '2026-12-18 sketch: none, signoff: no — routine.');
+    assert.ok(plan[0]!.startsWith('2026-12-16 sketch: options, signoff: yes —'), plan[0]);
+    assert.ok(!plan[0]!.includes('\n'), plan[0]);
+    assert.match(plan[0]!, /the request leaves\s+the design open\.$/);
+    assert.equal(sectionBody(await taskFile(created.id), '## Plan').split('\n').length, 2);
+  });
+
+  it('the Plan survives later changes to the rest of the task', async () => {
+    const store = createTaskStore(home, 'FAC', () => new Date('2026-12-16T10:00:00Z'));
+    const created = await store.create(newTask());
+    await store.appendPlan(created.id, 'sketch: single, signoff: yes — design settled.');
+    await store.update(created.id, { status: 'waiting', sketch: 'single', signoff: true });
+    await store.setAcceptance(created.id, [{ method: 'test', text: 'a' }]);
+    await store.setEvidence(created.id, 'none');
+    await store.appendLog(created.id, 'judge: auto yes');
+    const read = await store.read(created.id);
+    assert.deepEqual(read.plan, ['2026-12-16 sketch: single, signoff: yes — design settled.']);
+    assert.equal(read.acceptance.length, 1);
+    assert.equal(renderTask(parseTask(await taskFile(created.id))), await taskFile(created.id), 'the store-written file round-trips');
+  });
+
+  it('appendPlan of an id that has no file rejects', async () => {
+    const store = createTaskStore(home, 'FAC');
+    await assert.rejects(store.appendPlan('FAC-99', 'sketch: none'));
+  });
+});

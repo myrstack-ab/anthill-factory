@@ -1,11 +1,13 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { runPipeline } from '../../src/pipeline/runner.js';
+import { runPipeline, SUSPEND_AFTER_PREPARE, SUSPEND_LIMIT_STEP } from '../../src/pipeline/runner.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { RunContext, Step, StepResult } from '../../src/types.js';
+import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
 
 interface TimelineRow {
@@ -400,5 +402,218 @@ describe('runPipeline — run.json timeline (spec §4.1, §6)', () => {
     const aborted = await makeCtx();
     await runPipeline([step('fail', [], { kind: 'abort', reason: 'r', detail: 'd' })], aborted);
     assert.deepEqual((await readTimeline(aborted))[0]!.result, { kind: 'abort', reason: 'r', detail: 'd' });
+  });
+});
+
+/** A context as `makeCtx` builds it, with a work directory `<root>/work/<ID>` of its own (ROUTE_SPEC §3). */
+async function makeWorkCtx(): Promise<RunContext & { work: NonNullable<RunContext['work']> }> {
+  const ctx = await makeCtx();
+  const work = createWorkDir(root, `FAC-${counter}`);
+  return Object.assign(ctx, { work });
+}
+
+const suspendedPath = (ctx: { work: NonNullable<RunContext['work']> }): string => join(ctx.work.path, 'suspended.json');
+
+describe('runPipeline — startAt (ROUTE_SPEC §7)', () => {
+  it('starts at the named step: the steps before it do not run and are not in the timeline', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline([step('a', calls), step('b', calls), step('c', calls)], ctx, { startAt: 'b' });
+    assert.equal(ending.kind, 'completed');
+    assert.deepEqual(calls, ['b', 'c']);
+    assert.deepEqual(
+      (await readTimeline(ctx)).map((row) => row.step),
+      ['b', 'c'],
+    );
+  });
+
+  it('startAt the first step, or no options, runs every step', async () => {
+    for (const options of [{ startAt: 'a' }, {}, undefined]) {
+      const ctx = await makeCtx();
+      const calls: string[] = [];
+      await runPipeline([step('a', calls), step('b', calls)], ctx, options);
+      assert.deepEqual(calls, ['a', 'b'], JSON.stringify(options));
+    }
+  });
+
+  it('startAt the last step runs only that step', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline([step('a', calls), step('b', calls), step('c', calls)], ctx, { startAt: 'c' });
+    assert.equal(ending.kind, 'completed');
+    assert.deepEqual(calls, ['c']);
+  });
+
+  it('an unknown start step aborts the run at that name, no step run', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline([step('a', calls), step('b', calls)], ctx, { startAt: 'sign-off' });
+    assert.deepEqual(ending, { kind: 'aborted', step: 'sign-off', reason: 'unknown start step: sign-off' });
+    assert.deepEqual(calls, []);
+  });
+
+  it('a rewind after a late start can still go back to a step before the start', async () => {
+    const ctx = await makeCtx(1);
+    const calls: string[] = [];
+    let reviews = 0;
+    const steps: Step[] = [
+      step('implement', calls),
+      {
+        name: 'review',
+        async run() {
+          calls.push('review');
+          reviews += 1;
+          return reviews === 1 ? { kind: 'rewind', to: 'implement', findings: 'f' } : { kind: 'continue' };
+        },
+      },
+    ];
+    const ending = await runPipeline(steps, ctx, { startAt: 'review' });
+    assert.equal(ending.kind, 'completed');
+    assert.deepEqual(calls, ['review', 'implement', 'review']);
+  });
+});
+
+describe('runPipeline — suspend only before prepare (ROUTE_SPEC §7)', () => {
+  it('the limit step is prepare; the abort reason is "suspend after prepare"', () => {
+    assert.equal(SUSPEND_LIMIT_STEP, 'prepare');
+    assert.equal(SUSPEND_AFTER_PREPARE, 'suspend after prepare');
+  });
+
+  it('a suspend before prepare ends the run as suspended', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline(
+      [step('judge', calls), step('sign-off', calls, { kind: 'suspend', waitingFor: 'approval' }), step('prepare', calls)],
+      ctx,
+    );
+    assert.equal(ending.kind, 'suspended');
+    assert.equal(ending.step, 'sign-off');
+    assert.deepEqual(calls, ['judge', 'sign-off']);
+  });
+
+  it('a suspend from prepare itself is an abort "suspend after prepare" carrying what it waited for', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline(
+      [step('judge', calls), step('prepare', calls, { kind: 'suspend', waitingFor: 'WAIT-MARKER' }), step('implement', calls)],
+      ctx,
+    );
+    assert.deepEqual(ending, { kind: 'aborted', step: 'prepare', reason: 'suspend after prepare', detail: 'waiting for: WAIT-MARKER' });
+    assert.deepEqual(calls, ['judge', 'prepare']);
+  });
+
+  it('a suspend from a step after prepare is an abort; the timeline records the abort, not the suspend', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    const ending = await runPipeline(
+      [step('prepare', calls), step('implement', calls, { kind: 'suspend', waitingFor: 'WAIT-MARKER' }), step('report', calls)],
+      ctx,
+    );
+    assert.equal(ending.kind, 'aborted');
+    assert.equal(ending.step, 'implement');
+    assert.equal(ending.reason, 'suspend after prepare');
+    assert.equal(ending.detail, 'waiting for: WAIT-MARKER');
+    assert.deepEqual(calls, ['prepare', 'implement']);
+    const timeline = await readTimeline(ctx);
+    assert.deepEqual(timeline[1]!.result, { kind: 'abort', reason: 'suspend after prepare', detail: 'waiting for: WAIT-MARKER' });
+  });
+
+  it('a suspend after prepare writes no suspended.json', async () => {
+    const ctx = await makeWorkCtx();
+    await runPipeline([step('prepare', []), step('implement', [], { kind: 'suspend', waitingFor: 'x' })], ctx);
+    assert.equal(existsSync(suspendedPath(ctx)), false);
+  });
+
+  it('a pipeline without a step named prepare may suspend at any step', async () => {
+    const ctx = await makeCtx();
+    const ending = await runPipeline([step('a', []), step('b', []), step('c', [], { kind: 'suspend', waitingFor: 'x' })], ctx);
+    assert.equal(ending.kind, 'suspended');
+    assert.equal(ending.step, 'c');
+  });
+});
+
+describe('runPipeline — suspended.json (ROUTE_SPEC §7)', () => {
+  it('a suspend writes <work>/suspended.json with the step, what it waits for, postedAt and round', async () => {
+    const ctx = await makeWorkCtx();
+    await runPipeline(
+      [step('judge', []), step('sign-off', [], { kind: 'suspend', waitingFor: 'a pick', postedAt: '1734251100.000100', round: 2 }), step('prepare', [])],
+      ctx,
+    );
+    assert.deepEqual(JSON.parse(await readFile(suspendedPath(ctx), 'utf8')), {
+      step: 'sign-off',
+      waitingFor: 'a pick',
+      postedAt: '1734251100.000100',
+      round: 2,
+    });
+  });
+
+  it('without postedAt and round the file has only the step and what it waits for', async () => {
+    const ctx = await makeWorkCtx();
+    await runPipeline([step('sign-off', [], { kind: 'suspend', waitingFor: 'approval' })], ctx);
+    assert.deepEqual(await readSuspended(ctx.work), { step: 'sign-off', waitingFor: 'approval' });
+  });
+
+  it('a run without a work directory suspends without writing one', async () => {
+    const ctx = await makeCtx();
+    const ending = await runPipeline([step('sign-off', [], { kind: 'suspend', waitingFor: 'approval' })], ctx);
+    assert.equal(ending.kind, 'suspended');
+    assert.equal(existsSync(join(root, 'work', `FAC-${counter}`)), false);
+  });
+
+  const others: StepResult[] = [
+    { kind: 'continue' },
+    { kind: 'stop', reason: 'rejected' },
+    { kind: 'abort', reason: 'gave up' },
+  ];
+  for (const result of others) {
+    it(`a later ${result.kind} of the suspended step deletes suspended.json`, async () => {
+      const ctx = await makeWorkCtx();
+      await writeSuspended(ctx.work, { step: 'sign-off', waitingFor: 'approval', postedAt: '1.0' });
+      const calls: string[] = [];
+      await runPipeline([step('judge', calls), step('sign-off', calls, result), step('prepare', calls)], ctx, { startAt: 'sign-off' });
+      assert.equal(calls[0], 'sign-off');
+      assert.equal(existsSync(suspendedPath(ctx)), false);
+    });
+  }
+
+  it('a later suspend of the same step replaces suspended.json', async () => {
+    const ctx = await makeWorkCtx();
+    await writeSuspended(ctx.work, { step: 'sign-off', waitingFor: 'round 1', round: 1 });
+    await runPipeline([step('sign-off', [], { kind: 'suspend', waitingFor: 'round 2', round: 2 })], ctx, { startAt: 'sign-off' });
+    assert.deepEqual(await readSuspended(ctx.work), { step: 'sign-off', waitingFor: 'round 2', round: 2 });
+  });
+
+  it('a result of another step leaves suspended.json alone', async () => {
+    const ctx = await makeWorkCtx();
+    await writeSuspended(ctx.work, { step: 'sign-off', waitingFor: 'approval' });
+    await runPipeline([step('judge', [], { kind: 'stop', reason: 'no' }), step('sign-off', [])], ctx);
+    assert.deepEqual(await readSuspended(ctx.work), { step: 'sign-off', waitingFor: 'approval' });
+  });
+
+  it('a suspended.json that cannot be written is a harness error in the suspending step', async () => {
+    const ctx = await makeWorkCtx();
+    // The work directory's path is taken by a file: neither the directory nor suspended.json can be created.
+    await mkdir(join(ctx.work.path, '..'), { recursive: true });
+    await writeFile(ctx.work.path, 'not a directory', 'utf8');
+    const ending = await runPipeline([step('sign-off', [], { kind: 'suspend', waitingFor: 'approval' })], ctx);
+    assert.equal(ending.kind, 'aborted');
+    assert.equal(ending.step, 'sign-off');
+    assert.equal(ending.reason, 'harness error in sign-off');
+    assert.equal((await readTimeline(ctx))[0]!.result.kind, 'abort');
+  });
+});
+
+describe('runPipeline — stop with a status (ROUTE_SPEC §7)', () => {
+  it('a stop carrying status discarded ends stopped with that status', async () => {
+    const ctx = await makeCtx();
+    const ending = await runPipeline([step('sign-off', [], { kind: 'stop', reason: 'the requester rejected it', status: 'discarded' })], ctx);
+    assert.deepEqual(ending, { kind: 'stopped', step: 'sign-off', reason: 'the requester rejected it', status: 'discarded' });
+  });
+
+  it('a stop without status ends stopped with no status', async () => {
+    const ctx = await makeCtx();
+    const ending = await runPipeline([step('judge', [], { kind: 'stop', reason: 'too vague' })], ctx);
+    assert.deepEqual(ending, { kind: 'stopped', step: 'judge', reason: 'too vague' });
+    assert.equal('status' in ending, false);
   });
 });

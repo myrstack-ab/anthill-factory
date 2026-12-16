@@ -19,6 +19,7 @@ import { parseTaskSource } from '../src/steps/file.js';
 import { createTaskStore } from '../src/tasks/store.js';
 import type { TaskStore } from '../src/tasks/store.js';
 import type { RunEnding, Task, TaskStatus } from '../src/types.js';
+import { createWorkDir, readSuspended, writeSuspended } from '../src/work/workdir.js';
 import {
   dataBlocks,
   DEFAULT_DESCRIPTION,
@@ -283,6 +284,63 @@ describe('factory retry — the judge reads the source thread (spec §3)', () =>
   });
 });
 
+describe('factory retry — a waiting task (ROUTE_SPEC §7)', () => {
+  /** The retry rig with `FAC-1` judged (auto: yes, the default criteria) and set `waiting`. */
+  async function waitingRig(label: string): Promise<RetryRig> {
+    const rig = await retryRig(label);
+    await rig.fx.tasks.update(rig.taskId, { status: 'waiting', auto: true });
+    await rig.fx.tasks.setAcceptance(rig.taskId, [{ method: 'test', text: 'greet() returns the new greeting.' }]);
+    return rig;
+  }
+
+  async function timelineSteps(runDir: string | undefined): Promise<string[]> {
+    return (await (await openRunDir(runDir ?? '')).timeline()).map((entry) => entry.step);
+  }
+
+  it('resumes at the step named in suspended.json: the steps before it do not run, and suspended.json is deleted', async () => {
+    const rig = await waitingRig('retry-waiting');
+    const { fx, agents, taskId } = rig;
+    // The default task steps have no step that may suspend after judge; the file names prepare so
+    // the resumed run visibly skips judge.
+    const work = createWorkDir(fx.home, taskId);
+    await writeSuspended(work, { step: 'prepare', waitingFor: 'approval' });
+    agents.queue('implement', { kind: 'abort', reason: 'cannot find the greeting RESUMED-MARKER' });
+
+    const run = await retry(rig);
+
+    assert.equal(agents.callsTo('judge').length, 0, 'judge did not run');
+    assert.deepEqual(agents.order(), ['implement']);
+    assert.deepEqual(await timelineSteps(run.runDir), ['prepare', 'implement']);
+    assert.equal(run.ending.kind, 'aborted');
+    assert.equal(run.ending.step, 'implement');
+    assert.equal(normPath(run.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '1')));
+    assert.equal(await readSuspended(work), undefined);
+    assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
+  });
+
+  it('without suspended.json the run starts at the first step', async () => {
+    const rig = await waitingRig('retry-waiting-no-file');
+    const { fx, agents, taskId } = rig;
+    agents.queue('judge', judged(false, [], 'Still unclear WAITING-JUDGE-MARKER.'));
+
+    const run = await retry(rig);
+
+    assert.equal(agents.callsTo('judge').length, 1);
+    assert.deepEqual(await timelineSteps(run.runDir), ['judge']);
+    assert.equal(run.ending.kind, 'stopped');
+    assert.equal((await fx.tasks.read(taskId)).status, 'triaged');
+  });
+
+  it('runRetry accepts the waiting task: exit code 0, no refusal', async () => {
+    const rig = await waitingRig('retry-waiting-exit');
+    rig.agents.queue('judge', judged(false, [], 'Not yet.'));
+    const result = await runRetry(rig.taskId, rig.deps);
+    assert.equal(result.error, undefined);
+    assert.equal(result.exitCode, 0);
+    assert.ok(result.run !== undefined);
+  });
+});
+
 describe('runRetry — exit code and output lines, with injected dependencies (spec §4.3)', () => {
   /** A console-source task with the given status in a fresh fixture, and dependencies that fail the test when asked for anything. */
   async function refusedRig(label: string, status: TaskStatus, source = CONSOLE_SOURCE): Promise<{ fx: Fixture; task: Task; deps: RetryDeps; asked: string[] }> {
@@ -437,7 +495,7 @@ describe('runRetry — exit code and output lines, with injected dependencies (s
       const result = await runRetry(rig.task.id, rig.deps);
       assert.equal(result.exitCode, 2);
       assert.deepEqual(result.lines, []);
-      assert.equal(result.error, `retry: ${rig.task.id} has status ${status}; only a blocked or triaged task can be retried`);
+      assert.equal(result.error, `retry: ${rig.task.id} has status ${status}; only a blocked, triaged or waiting task can be retried`);
       assert.equal(result.run, undefined);
       await assertNothingRan(rig, fileBefore);
       assert.equal((await rig.fx.tasks.read(rig.task.id)).status, status);
@@ -591,7 +649,7 @@ describe('factory retry — usage errors, exit code 2 (spec §4.3)', () => {
       const task = await cliTask(cli, status);
       const fileBefore = await readFile(join(cli.tasks.dir, `${task.id}.md`), 'utf8');
       const result = factory(cli.root, ['retry', task.id, '--config', cli.config]);
-      assertUsageError(result, `retry: ${task.id} has status ${status}; only a blocked or triaged task can be retried`);
+      assertUsageError(result, `retry: ${task.id} has status ${status}; only a blocked, triaged or waiting task can be retried`);
       await assertNoRun(cli, task.id, fileBefore);
       assert.equal((await cli.tasks.read(task.id)).status, status);
     });

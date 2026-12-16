@@ -24,6 +24,7 @@ import type { BaselineArtifact } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
 import type { RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
+import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   countingCommand,
   dataBlocks,
@@ -971,8 +972,8 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
   });
 });
 
-describe('ending: suspended (spec §4.1, §10)', () => {
-  it('leaves the task in-progress and posts what the run waits for', async () => {
+describe('ending: suspended (spec §4.1, §10; ROUTE_SPEC §7)', () => {
+  it('sets the task waiting and posts nothing: the step already posted what the run waits for', async () => {
     const fx = await fixture('task-suspend');
     const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
     await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
@@ -982,17 +983,15 @@ describe('ending: suspended (spec §4.1, §10)', () => {
         return { kind: 'suspend', waitingFor: 'approval of the plan WAITING-MARKER' };
       },
     };
-    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [createPrepareStep({ remote: fx.origin }), signOff]).run(task.id, THREAD);
+    // A run suspends only before prepare (ROUTE_SPEC §7).
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [signOff, createPrepareStep({ remote: fx.origin })]).run(task.id, THREAD);
 
     assert.equal(result.ending.kind, 'suspended');
     assert.equal(result.ending.step, 'sign-off');
-    assert.equal(result.status, 'in-progress');
+    assert.equal(result.status, 'waiting');
     assert.equal(result.harnessError, false, result.exitErrors.join('\n'));
-    assert.equal((await fx.tasks.read(task.id)).status, 'in-progress');
-    assert.equal(fx.channel.posts.length, 1);
-    const note = at(postTexts(fx), 0);
-    assert.ok(note.includes(task.id), note);
-    assert.ok(note.includes('approval of the plan WAITING-MARKER'), note);
+    assert.equal((await fx.tasks.read(task.id)).status, 'waiting');
+    assert.equal(fx.channel.posts.length, 0, postTexts(fx).join('\n---\n'));
   });
 
   it('logs "run 1: suspended at <step> — <what it waits for>", once', async () => {
@@ -1568,5 +1567,176 @@ describe('run metrics (spec §4.4)', () => {
     const { result, post, file } = await runSteps('metrics-blocked', [block, reportStep]);
     assert.deepEqual([result.ending.kind, result.harnessError, file], ['completed', false, null]);
     assert.match(post, /dry run[^\n]*\nRun metrics: \d+s, 0 tokens [^\n]*\nSteps: open-pr \d+s$/);
+  });
+});
+
+describe('waiting, resume and discard in the task pipeline (ROUTE_SPEC §3, §7)', () => {
+  const SOURCE = `slack:C0123ABCD/${TS1}/${TS1}`;
+
+  /** A step that records its name in `calls` and returns the next of `results` (the last one repeats). */
+  function scripted(name: string, calls: string[], ...results: StepResult[]): Step {
+    let n = 0;
+    return {
+      name,
+      async run() {
+        calls.push(name);
+        const result = results[Math.min(n, results.length - 1)] ?? { kind: 'continue' };
+        n += 1;
+        return result;
+      },
+    };
+  }
+
+  async function newTask(fx: Fixture, status: Task['status'] = 'new'): Promise<Task> {
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: SOURCE, description: DEFAULT_DESCRIPTION, status });
+    return fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+  }
+
+  async function timelineSteps(runDir: string | undefined): Promise<string[]> {
+    return (await (await openRunDir(runDir ?? '')).timeline()).map((entry) => entry.step);
+  }
+
+  it('the run context carries the task\'s work directory <home>/work/<ID>', async () => {
+    const fx = await fixture('task-work-ctx');
+    const task = await newTask(fx);
+    const seen: (string | undefined)[] = [];
+    const look: Step = {
+      name: 'look',
+      async run(ctx) {
+        seen.push(ctx.work?.path);
+        return { kind: 'continue' };
+      },
+    };
+    await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [look]).run(task.id, THREAD);
+    assert.deepEqual(seen.map((path) => normPath(path ?? '')), [normPath(join(fx.home, 'work', task.id))]);
+  });
+
+  it('a suspend writes <home>/work/<ID>/suspended.json; the task is waiting and logs the suspend', async () => {
+    const fx = await fixture('task-suspend-file');
+    const task = await newTask(fx);
+    const calls: string[] = [];
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [
+      scripted('judge', calls),
+      scripted('sign-off', calls, { kind: 'suspend', waitingFor: 'approval SUSPEND-MARKER', postedAt: '1734251100.000100', round: 1 }),
+      scripted('prepare', calls),
+    ]).run(task.id, THREAD);
+
+    assert.equal(result.status, 'waiting');
+    assert.deepEqual(calls, ['judge', 'sign-off']);
+    assert.deepEqual(JSON.parse(await readFile(join(fx.home, 'work', task.id, 'suspended.json'), 'utf8')), {
+      step: 'sign-off',
+      waitingFor: 'approval SUSPEND-MARKER',
+      postedAt: '1734251100.000100',
+      round: 1,
+    });
+    assert.deepEqual(logTexts(await fx.tasks.read(task.id)), ['run 1: suspended at sign-off — approval SUSPEND-MARKER']);
+    assert.deepEqual(fx.channel.posts, []);
+  });
+
+  it('a suspend after prepare aborts the run "suspend after prepare": the task is blocked, nothing is suspended', async () => {
+    const fx = await fixture('task-suspend-after-prepare');
+    const task = await newTask(fx);
+    const signOff = scripted('sign-off', [], { kind: 'suspend', waitingFor: 'approval LATE-MARKER' });
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [createPrepareStep({ remote: fx.origin }), signOff]).run(task.id, THREAD);
+
+    assert.equal(result.ending.kind, 'aborted');
+    assert.equal(result.ending.step, 'sign-off');
+    assert.equal(result.ending.reason, 'suspend after prepare');
+    assert.equal(result.status, 'blocked');
+    assert.equal((await fx.tasks.read(task.id)).status, 'blocked');
+    assert.equal(existsSync(join(fx.home, 'work', task.id, 'suspended.json')), false);
+    assert.equal(existsSync(worktreePath(fx.home, task.id, 1)), false, 'the exit routine removed the worktree');
+    assert.ok(lastPost(fx).startsWith(`${task.id}: aborted at sign-off — suspend after prepare`), lastPost(fx));
+  });
+
+  it('a waiting task runs again starting at the suspended step; the steps before it do not run', async () => {
+    const fx = await fixture('task-resume');
+    const task = await newTask(fx);
+    const calls: string[] = [];
+    const pipeline = createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [
+      scripted('judge', calls),
+      scripted('sign-off', calls, { kind: 'suspend', waitingFor: 'approval' }, { kind: 'continue' }),
+      scripted('prepare', calls),
+      scripted('report', calls),
+    ]);
+
+    const first = await pipeline.run(task.id, THREAD);
+    assert.equal(first.status, 'waiting');
+    const second = await pipeline.run(task.id, THREAD);
+
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(calls, ['judge', 'sign-off', 'sign-off', 'prepare', 'report']);
+    assert.deepEqual(await timelineSteps(second.runDir), ['sign-off', 'prepare', 'report']);
+    assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', task.id, '2')));
+    assert.equal(existsSync(join(fx.home, 'work', task.id, 'suspended.json')), false, 'the resumed step did not suspend again');
+    assert.notEqual((await fx.tasks.read(task.id)).status, 'waiting');
+  });
+
+  it('a waiting task resumes at the step named in its suspended.json', async () => {
+    const fx = await fixture('task-resume-file');
+    const task = await newTask(fx, 'waiting');
+    await writeSuspended(createWorkDir(fx.home, task.id), { step: 'sketch', waitingFor: 'a pick' });
+    const calls: string[] = [];
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [
+      scripted('judge', calls),
+      scripted('sketch', calls),
+      scripted('sign-off', calls),
+    ]).run(task.id, THREAD);
+    assert.equal(result.ending.kind, 'completed');
+    assert.deepEqual(calls, ['sketch', 'sign-off']);
+    assert.equal(await readSuspended(createWorkDir(fx.home, task.id)), undefined);
+  });
+
+  it('a waiting task without suspended.json runs from the first step', async () => {
+    const fx = await fixture('task-waiting-no-file');
+    const task = await newTask(fx, 'waiting');
+    const calls: string[] = [];
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [
+      scripted('judge', calls),
+      scripted('sign-off', calls),
+      scripted('prepare', calls),
+    ]).run(task.id, THREAD);
+    assert.equal(result.ending.kind, 'completed');
+    assert.deepEqual(calls, ['judge', 'sign-off', 'prepare']);
+  });
+
+  it('a task that is not waiting runs from the first step, whatever its work directory holds', async () => {
+    const fx = await fixture('task-blocked-stale-file');
+    const task = await newTask(fx, 'blocked');
+    await writeSuspended(createWorkDir(fx.home, task.id), { step: 'sign-off', waitingFor: 'approval' });
+    const calls: string[] = [];
+    await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [scripted('judge', calls), scripted('sign-off', calls)]).run(task.id, THREAD);
+    assert.deepEqual(calls, ['judge', 'sign-off']);
+  });
+
+  it('a stop with status discarded sets the task discarded and posts "<ID>: discarded — <reason>"', async () => {
+    const fx = await fixture('task-discarded');
+    const task = await newTask(fx);
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [
+      scripted('sign-off', [], { kind: 'stop', reason: 'the requester\nrejected every option DISCARD-MARKER', status: 'discarded' }),
+    ]).run(task.id, THREAD);
+
+    assert.deepEqual(result.ending, { kind: 'stopped', step: 'sign-off', reason: 'the requester\nrejected every option DISCARD-MARKER', status: 'discarded' });
+    assert.equal(result.status, 'discarded');
+    assert.equal(result.harnessError, false, result.exitErrors.join('\n'));
+    assert.equal((await fx.tasks.read(task.id)).status, 'discarded');
+    assert.equal(lastPost(fx), `${task.id}: discarded — the requester rejected every option DISCARD-MARKER`);
+    assert.deepEqual(logTexts(await fx.tasks.read(task.id)), ['run 1: stopped at sign-off — the requester rejected every option DISCARD-MARKER']);
+  });
+
+  it('a stop without a status still sets the task triaged', async () => {
+    const fx = await fixture('task-stop-triaged');
+    const task = await newTask(fx);
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [scripted('sign-off', [], { kind: 'stop', reason: 'not now' })]).run(task.id, THREAD);
+    assert.equal(result.status, 'triaged');
+    assert.equal(lastPost(fx), `${task.id}: filed, not implemented automatically — not now`);
+  });
+
+  it('taskEndingMessage: a suspended run has no message; a discarding stop reads "<ID>: discarded — <reason>"', () => {
+    assert.equal(taskEndingMessage('FAC-7', { kind: 'suspended', step: 'sign-off', reason: 'approval' }), undefined);
+    assert.equal(
+      taskEndingMessage('FAC-7', { kind: 'stopped', step: 'sign-off', reason: 'rejected', status: 'discarded' }),
+      'FAC-7: discarded — rejected',
+    );
   });
 });

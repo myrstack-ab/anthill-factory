@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from '../src/config.js';
+import { ConfigError, DEFAULT_SKETCH_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, sketchRoundsOf } from '../src/config.js';
+import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -204,5 +205,55 @@ describe('projects/<name>.yml (spec §8)', () => {
   it('the repo sample projects/spark.yml is valid and found through projectConfigPath', async () => {
     const config = await loadProjectConfig(projectConfigPath(join(repoRoot, 'factory.yml'), 'spark'));
     assert.equal(config.name, 'spark');
+  });
+});
+
+describe('route configuration: models sketch and sign-off, limits.sketch-rounds (ROUTE_SPEC §10)', () => {
+  const STEP_TIMEOUT = '  step-timeout-minutes: 20\n';
+  const REVIEW = '  review: sonnet\n';
+
+  it('factory.yml accepts the models sketch and sign-off', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  sketch: opus\n  sign-off: haiku\n`));
+    const config = await loadFactoryConfig(file);
+    assert.equal(config.models.sketch, 'opus');
+    assert.equal(config.models['sign-off'], 'haiku');
+    assert.equal(config.models.review, 'sonnet');
+  });
+
+  it('the models sketch and sign-off may be left out', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+    assert.equal(config.models.sketch, undefined);
+    assert.equal(config.models['sign-off'], undefined);
+  });
+
+  it('fails naming sign-off when it is empty', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  sign-off: ""\n`));
+    await assertInvalid(loadFactoryConfig(file), 'sign-off');
+  });
+
+  it('limits.sketch-rounds defaults to 3', async () => {
+    const config = await loadProjectConfig(await writeConfig('projects/spark.yml', PROJECT_YML));
+    assert.equal(DEFAULT_SKETCH_ROUNDS, 3);
+    assert.equal(config.limits.sketchRounds, 3);
+    assert.equal(sketchRoundsOf(config), 3);
+  });
+
+  it('reads an explicit limits.sketch-rounds', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: 5\n`));
+    const config = await loadProjectConfig(file);
+    assert.equal(config.limits.sketchRounds, 5);
+    assert.equal(sketchRoundsOf(config), 5);
+  });
+
+  for (const bad of ['0', '-1', '1.5', 'many']) {
+    it(`fails naming sketch-rounds when it is ${bad}`, async () => {
+      const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: ${bad}\n`));
+      await assertInvalid(loadProjectConfig(file), 'sketch-rounds');
+    });
+  }
+
+  it('sketchRoundsOf a config built in code without sketchRounds is the default', () => {
+    assert.equal(sketchRoundsOf(fakeProject()), DEFAULT_SKETCH_ROUNDS);
+    assert.equal(sketchRoundsOf(fakeProject({ limits: { files: 1, lines: 1, rewinds: 0, stepTimeoutMinutes: 1, sketchRounds: 7 } })), 7);
   });
 });

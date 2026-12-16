@@ -15,6 +15,7 @@ import type { FiledArtifact } from '../../src/steps/file.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { RunEnding, Step, TaskStatus } from '../../src/types.js';
+import { createWorkDir, readSuspended } from '../../src/work/workdir.js';
 import {
   dataBlocks,
   DEFAULT_DESCRIPTION,
@@ -769,6 +770,29 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     ]);
   });
 
+  it('a waiting task runs again on a later mention, like a blocked one, in id order (ROUTE_SPEC §7)', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-waiting', { 'FAC-1': 'blocked', 'FAC-2': 'waiting' });
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1', 'FAC-2']);
+    const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
+    assert.deepEqual(filed.retry, ['FAC-1', 'FAC-2']);
+    assert.deepEqual(laterPosts(fx), [
+      `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`,
+    ]);
+  });
+
+  it('extract finds no request but the thread has a waiting task: the task runs again (ROUTE_SPEC §7)', async () => {
+    const { agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-waiting-no-request', { 'FAC-2': 'waiting' });
+    agents.queue('extract', extracted());
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, ['FAC-2']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
+  });
+
   for (const status of ['new', 'triaged', 'in-progress', 'validation', 'done', 'discarded'] as const) {
     it(`a task with status ${status} and no auto: no verdict does not run again: with no new request the run stops with "no new requests"`, async () => {
       const { fx, agents, pipeline, taskPipeline } = await afterFirstMention(`thread-no-retry-${status}`, { 'FAC-1': status, 'FAC-2': status });
@@ -1015,6 +1039,23 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     ];
     assert.deepEqual(rerunTasksOf(tasks, THREAD), ['FAC-1', 'FAC-3', 'FAC-4', 'FAC-12']);
     assert.deepEqual(rerunTasksOf([], THREAD), []);
+  });
+});
+
+describe('rerunTasksOf — waiting tasks (ROUTE_SPEC §7)', () => {
+  it('includes the thread\'s waiting tasks, whatever their auto, beside the blocked and the triaged auto: no ones, in the given order', () => {
+    const inThread = taskSource(THREAD, TS1);
+    const tasks = [
+      { id: 'FAC-1', status: 'waiting', auto: true, source: inThread },
+      { id: 'FAC-2', status: 'waiting', source: taskSource(THREAD, TS2) },
+      { id: 'FAC-3', status: 'blocked', source: inThread },
+      { id: 'FAC-4', status: 'triaged', auto: false, source: inThread },
+      { id: 'FAC-5', status: 'waiting', auto: false, source: inThread },
+      { id: 'FAC-6', status: 'waiting', source: taskSource({ channel: THREAD.channel, threadTs: TS_UNKNOWN }, TS1) },
+      { id: 'FAC-7', status: 'waiting', source: taskSource({ channel: 'C0OTHER99', threadTs: THREAD.threadTs }, TS1) },
+      { id: 'FAC-8', status: 'discarded', source: inThread },
+    ];
+    assert.deepEqual(rerunTasksOf(tasks, THREAD), ['FAC-1', 'FAC-2', 'FAC-3', 'FAC-4', 'FAC-5']);
   });
 });
 
@@ -1441,5 +1482,75 @@ describe('both pipelines end to end — a later mention re-runs a triaged auto: 
     assert.equal(agents.callsTo('implement').length, 2, 'FAC-1 was not implemented again');
     assert.equal((await fx.tasks.read('FAC-1')).status, 'triaged');
     assert.equal((await fx.tasks.read('FAC-1')).auto, true);
+  });
+});
+
+describe('both pipelines end to end — a later mention resumes a waiting task at its suspended step (ROUTE_SPEC §7)', () => {
+  /**
+   * The thread pipeline with the real task pipeline whose steps are replaced by
+   * `before` (continues), `sign-off` (suspends on its first run, continues after)
+   * and `after` (continues). Each records its name in `calls`.
+   */
+  async function suspendingRig(label: string): Promise<{ fx: Fixture; agents: ScriptedAgents; pipeline: ThreadPipeline; calls: string[] }> {
+    const fx = await fixture(label);
+    await writeThread(fx, defaultThread());
+    const agents = scriptedAgents();
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
+    const calls: string[] = [];
+    let signOffRuns = 0;
+    const record = (name: string): Step => ({
+      name,
+      async run() {
+        calls.push(name);
+        return { kind: 'continue' };
+      },
+    });
+    const signOff: Step = {
+      name: 'sign-off',
+      async run() {
+        calls.push('sign-off');
+        signOffRuns += 1;
+        return signOffRuns === 1 ? { kind: 'suspend', waitingFor: 'approval of the plan', postedAt: TS2 } : { kind: 'continue' };
+      },
+    };
+    pipeline.taskPipeline.steps.splice(0, pipeline.taskPipeline.steps.length, record('before'), signOff, record('after'));
+    return { fx, agents, pipeline, calls };
+  }
+
+  it('the first mention leaves the task waiting with suspended.json and posts only the filed note', async () => {
+    const { fx, agents, pipeline, calls } = await suspendingRig('thread-suspend');
+    agents.queue('extract', extracted(request(TS1)));
+    const first = await pipeline.run(THREAD);
+
+    assert.deepEqual(first.filed, ['FAC-1']);
+    assert.equal(at(first.tasks, 0).ending.kind, 'suspended');
+    assert.equal(at(first.tasks, 0).status, 'waiting');
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'waiting');
+    assert.deepEqual(calls, ['before', 'sign-off']);
+    assert.deepEqual(await readSuspended(createWorkDir(fx.home, 'FAC-1')), { step: 'sign-off', waitingFor: 'approval of the plan', postedAt: TS2 });
+    assert.deepEqual(postTexts(fx), [`Filed 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`]);
+  });
+
+  it('a later mention re-runs the waiting task as run 2, starting at sign-off; suspended.json is gone afterwards', async () => {
+    const { fx, agents, pipeline, calls } = await suspendingRig('thread-resume');
+    agents.queue('extract', extracted(request(TS1)));
+    await pipeline.run(THREAD);
+
+    agents.queue('extract', extracted(request(TS1)));
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+
+    assert.deepEqual(second.filed, []);
+    assert.deepEqual(second.retried, ['FAC-1']);
+    const run = at(second.tasks, 0);
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    assert.equal(normPath(run.runDir ?? ''), normPath(join(fx.home, 'runs', 'FAC-1', '2')));
+    assert.deepEqual(calls, ['before', 'sign-off', 'sign-off', 'after'], 'the step before the suspended one ran only in run 1');
+    assert.deepEqual(
+      (await (await openRunDir(run.runDir ?? '')).timeline()).map((entry) => entry.step),
+      ['sign-off', 'after'],
+    );
+    assert.equal(await readSuspended(createWorkDir(fx.home, 'FAC-1')), undefined);
+    assert.notEqual((await fx.tasks.read('FAC-1')).status, 'waiting');
+    assert.equal(at(postTexts(fx), 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
   });
 });
