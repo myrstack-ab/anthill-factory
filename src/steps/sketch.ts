@@ -212,11 +212,11 @@ export function createSketchStep(options: SketchOptions = {}): Step {
     name: 'sketch',
     async run(ctx: RunContext): Promise<StepResult> {
       if (!ctx.task) throw new Error('sketch: no task in the run context');
-      if (!ctx.work) throw new Error('sketch: no work directory in the run context');
       const task = await ctx.tasks.read(ctx.task.id);
       ctx.task = task;
-      const work = ctx.work;
       if (!wantsSketches(task)) return { kind: 'continue' };
+      if (!ctx.work) throw new Error('sketch: no work directory in the run context');
+      const work = ctx.work;
 
       const feedback = ctx.findings?.from === 'sign-off' ? ctx.findings.text : undefined;
       const previous = await readSketchesSlot(work);

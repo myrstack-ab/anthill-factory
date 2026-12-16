@@ -209,11 +209,11 @@ export const signOffStep: Step = {
   name: 'sign-off',
   async run(ctx: RunContext): Promise<StepResult> {
     if (!ctx.task) throw new Error('sign-off: no task in the run context');
-    if (!ctx.work) throw new Error('sign-off: no work directory in the run context');
-    const work = ctx.work;
     const task = await ctx.tasks.read(ctx.task.id);
     ctx.task = task;
     if (!wantsSignOff(task)) return { kind: 'continue' };
+    if (!ctx.work) throw new Error('sign-off: no work directory in the run context');
+    const work = ctx.work;
     if (await work.filled('signoff')) return { kind: 'continue' };
 
     const sketches = wantsSketches(task) ? await readSketchesSlot(work) : undefined;
