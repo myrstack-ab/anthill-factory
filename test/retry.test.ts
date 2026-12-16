@@ -35,6 +35,7 @@ import {
   makeFixture,
   normPath,
   pipelineDeps,
+  planned,
   reviewed,
   scriptedAgents,
   TS1,
@@ -129,12 +130,13 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     const rig = await retryRig('retry-blocked');
     const { fx, agents, taskId } = rig;
     // Run 1 leaves the task blocked: the implementer gives up.
-    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting RUN-1-GIVE-UP' });
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason: 'cannot find the greeting RUN-1-GIVE-UP' });
     const first = await firstRun(rig);
     assert.equal(first.ending.kind, 'aborted', JSON.stringify(first.ending));
     assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
     const postsBefore = rig.channel.posts.length;
 
+    // The spec slot run 1 wrote stands: plan does not call its agent again.
     agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
     const second = await retry(rig);
 
@@ -144,7 +146,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
     assert.deepEqual(
       (await (await openRunDir(second.runDir ?? '')).timeline()).map((entry) => entry.step),
-      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(second.runDir ?? '', 'report.md')));
     assert.equal((await (await openRunDir(join(fx.home, 'runs', taskId, '1'))).read<RunEnding>('ending')).kind, 'aborted', 'run 1 keeps its ending');
@@ -161,6 +163,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(second.status, 'triaged');
     assert.deepEqual(logTexts(task), [
       'judge: auto yes',
+      'plan: round 1',
       'run 1: aborted at implement — implement gave up: cannot find the greeting RUN-1-GIVE-UP',
       'judge: auto yes',
       'run 2: dry run completed, no pull request',
@@ -206,7 +209,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(before.status, 'triaged');
     assert.equal(before.auto, false);
 
-    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
     const second = await retry(rig);
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
@@ -220,6 +223,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
       'judge: auto no — The request does not say which greeting is meant.',
       'run 1: stopped at judge',
       'judge: auto yes',
+      'plan: round 1',
       'run 2: dry run completed, no pull request',
     ]);
     const note = at(rig.channel.posts, rig.channel.posts.length - 1);
@@ -269,7 +273,7 @@ describe('factory retry — the judge reads the source thread (spec §3)', () =>
     await rm(join(fx.root, 'thread.json'));
     await assert.rejects(fx.channel.readThread(CONSOLE_THREAD), 'the thread cannot be read');
 
-    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
     const result = await runRetry(taskId, rig.deps);
 
     assert.equal(result.exitCode, 0, JSON.stringify(result.run?.ending));
@@ -378,7 +382,7 @@ describe('runRetry — exit code and output lines, with injected dependencies (s
   it('a blocked task runs again: exit code 0 and one line with the id, the ending, the status and the run directory', async () => {
     const rig = await retryRig('run-retry-blocked');
     const { fx, agents, taskId } = rig;
-    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
     await firstRun(rig);
     assert.equal((await fx.tasks.read(taskId)).status, 'blocked');
 
@@ -396,7 +400,7 @@ describe('runRetry — exit code and output lines, with injected dependencies (s
   it('a blocked task that aborts again: still exit code 0, the line names the step and the reason', async () => {
     const rig = await retryRig('run-retry-blocked-again');
     const { fx, agents, taskId } = rig;
-    agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
     await firstRun(rig);
 
     agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'still cannot find it RUN-RETRY-GIVE-UP' });
@@ -435,7 +439,7 @@ describe('runRetry — exit code and output lines, with injected dependencies (s
     const rig = await retryRig('run-retry-triaged-yes');
     const { fx, agents, taskId } = rig;
     await fx.tasks.update(taskId, { status: 'triaged', auto: true });
-    agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
     const result = await runRetry(taskId, rig.deps);
     assert.equal(result.exitCode, 0, JSON.stringify(result));
     assert.equal(result.run?.ending.kind, 'completed', JSON.stringify(result.run?.ending));

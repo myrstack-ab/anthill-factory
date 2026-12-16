@@ -47,6 +47,7 @@ import {
   okResult,
   PASSING_REVIEW,
   pipelineDeps,
+  planned,
   postTexts,
   request,
   reviewed,
@@ -167,10 +168,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array judge, sketch, sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
   });
 });
@@ -182,7 +183,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   before(async () => {
     flow = await drive('task-completed', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue('implement', observed(implementing(GOOD_CHANGE), seen))
         .queue('review', reviewed());
     });
@@ -199,13 +200,13 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('runs every step once, in order', () => {
     assert.deepEqual(
       flow.timeline.map((entry) => entry.step),
-      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
   });
 
-  it('asks the agents in order: extract, judge, implement, review', () => {
-    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'implement', 'review']);
+  it('asks the agents in order: extract, judge, plan, implement, review', () => {
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'plan', 'implement', 'review']);
   });
 
   it('writes the verification report into the run directory', async () => {
@@ -251,11 +252,12 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     const index = (needle: RegExp): number => log.findIndex((line) => needle.test(line));
     assert.ok(index(/filed by extract/) >= 0, log.join('\n'));
     assert.ok(index(/judge: auto yes/) > index(/filed by extract/), log.join('\n'));
-    assert.ok(index(/run 1.*dry run/i) > index(/judge: auto yes/), log.join('\n'));
+    assert.ok(index(/plan: round 1/) > index(/judge: auto yes/), log.join('\n'));
+    assert.ok(index(/run 1.*dry run/i) > index(/plan: round 1/), log.join('\n'));
   });
 
-  it('logs each of them once: three entries, the last one the exit routine\'s (spec §4.3)', () => {
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'run 1: dry run completed, no pull request']);
+  it('logs each of them once: four entries, the last one the exit routine\'s (spec §4.3)', () => {
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', 'run 1: dry run completed, no pull request']);
   });
 
   it('writes the criteria from the judge into the task file', () => {
@@ -280,7 +282,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
 
   it('the run directory holds the step artifacts, the ending and the timeline (spec §6)', async () => {
     const dir = flow.run.runDir ?? '';
-    for (const name of ['judge', 'baseline', 'implement', 'gates', 'prove', 'review', 'pr', 'ending', 'run']) {
+    for (const name of ['judge', 'plan', 'baseline', 'implement', 'gates', 'prove', 'review', 'pr', 'ending', 'run']) {
       assert.ok(existsSync(join(dir, `${name}.json`)), `${name}.json`);
     }
     const run = await openRunDir(dir);
@@ -297,6 +299,8 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     const dir = flow.run.runDir ?? '';
     const expected = [
       { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
+      // `models.plan` is not configured: the default (FACTORY_SPEC §8).
+      { step: 'plan', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
       { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
       { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
     ];
@@ -310,7 +314,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   });
 
   it('every prompt is fully rendered, with the task text inside a delimited data block only (spec §2.6, §9)', () => {
-    for (const step of ['judge', 'implement', 'review']) {
+    for (const step of ['judge', 'plan', 'implement', 'review']) {
       const req = at(flow.agents.callsTo(step), 0);
       assert.equal(hasPlaceholder(req.system), false, step);
       assert.equal(hasPlaceholder(req.prompt), false, step);
@@ -454,9 +458,9 @@ describe('ending: aborted — an agent gives up or fails (spec §2.4, §4.3, §9
           if (step === 'judge') {
             agents.queue('judge', failure);
           } else if (step === 'implement') {
-            agents.queue('judge', judged(true)).queue('implement', observed(failure, seen));
+            agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', observed(failure, seen));
           } else {
-            agents.queue('judge', judged(true)).queue('implement', observed(implementing(GOOD_CHANGE), seen)).queue('review', failure);
+            agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', observed(implementing(GOOD_CHANGE), seen)).queue('review', failure);
           }
         });
 
@@ -509,12 +513,12 @@ describe('ending: aborted — an agent gives up or fails (spec §2.4, §4.3, §9
 
   it('a red baseline aborts at prepare before any implementer is asked (spec §7.2)', async () => {
     const project = fakeProject({ commands: { build: 'node noisy.js 3 1', test: 'node run-tests.js' } });
-    const flow = await drive('task-baseline', (agents) => agents.queue('judge', judged(true)), { project });
+    const flow = await drive('task-baseline', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()), { project });
     assert.equal(flow.run.ending.kind, 'aborted');
     assert.equal(flow.run.ending.step, 'prepare');
     assert.ok(flow.run.ending.reason.startsWith('baseline failed: '), flow.run.ending.reason);
     assert.equal(flow.task.status, 'blocked');
-    assert.deepEqual(flow.agents.order(), ['extract', 'judge']);
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'plan']);
     const note = lastPost(flow.fx);
     assert.ok(note.includes('FAC-1') && note.includes('prepare') && note.includes('baseline failed'), note);
     assert.equal(existsSync(worktreeOf(flow.fx)), false);
@@ -527,7 +531,7 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
   before(async () => {
     flow = await drive('task-rewind-gates', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue(
           'implement',
           // First attempt: the right change plus a file that makes the build command fail.
@@ -545,8 +549,10 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'plan:continue',
+        'plan-sign-off:continue',
         'sketch:continue',
-        'sign-off:continue',
+        'sketch-sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:rewind',
@@ -616,7 +622,7 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
   before(async () => {
     flow = await drive('task-rewind-review', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue(
           'implement',
           implementing(GOOD_CHANGE, 'First attempt.'),
@@ -636,8 +642,10 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'plan:continue',
+        'plan-sign-off:continue',
         'sketch:continue',
-        'sign-off:continue',
+        'sketch-sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:continue',
@@ -700,7 +708,7 @@ describe('rewinds past limits.rewinds abort (spec §4.1)', () => {
       'task-rewind-limit',
       (agents) => {
         agents
-          .queue('judge', judged(true))
+          .queue('judge', judged(true)).queue('plan', planned())
           .queue('implement', implementing(GOOD_CHANGE), implementing({}))
           .queue('review', failing, failing);
       },
@@ -729,7 +737,7 @@ describe('rewinds past limits.rewinds abort (spec §4.1)', () => {
     const flow = await drive(
       'task-rewind-zero',
       (agents) => {
-        agents.queue('judge', judged(true)).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
+        agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
       },
       { project },
     );
@@ -750,7 +758,7 @@ describe('red/green in the pipeline (spec §7.3)', () => {
   before(async () => {
     flow = await drive('task-red-green', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue(
           'implement',
           // The change, with a new test that passes without it.
@@ -767,8 +775,10 @@ describe('red/green in the pipeline (spec §7.3)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'plan:continue',
+        'plan-sign-off:continue',
         'sketch:continue',
-        'sign-off:continue',
+        'sketch-sign-off:continue',
         'prepare:continue',
         'implement:continue',
         'gates:continue',
@@ -813,7 +823,7 @@ describe('the review rule in the pipeline (spec §7.4)', () => {
   it('a human criterion that is not met and a non-blocking scope finding do not block', async () => {
     const flow = await drive('task-review-human', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue('implement', implementing(GOOD_CHANGE))
         .queue(
           'review',
@@ -832,7 +842,7 @@ describe('the review rule in the pipeline (spec §7.4)', () => {
   it('a blocking scope finding blocks: rewind to implement with the finding, though every criterion is met', async () => {
     const flow = await drive('task-review-scope', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         .queue('implement', implementing(GOOD_CHANGE), implementing({}))
         .queue('review', reviewed({ scopeFindings: [{ text: 'README.md:1 rewritten without need. BLOCKING-MARKER', blocking: true }] }), reviewed());
     });
@@ -857,7 +867,7 @@ describe('the review rule in the pipeline (spec §7.4)', () => {
       'task-review-inspect',
       (agents) => {
         agents
-          .queue('judge', judged(true, criteria))
+          .queue('judge', judged(true, criteria)).queue('plan', planned())
           .queue('implement', implementing({ write: { 'src/greet.js': WORLD_SOURCE } }))
           .queue(
             'review',
@@ -892,7 +902,7 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
         throw new Error('kaboom THROW-MARKER');
       },
     };
-    const flow = await drive('task-throw', (agents) => agents.queue('judge', judged(true)), {
+    const flow = await drive('task-throw', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()), {
       steps: (steps) => {
         // Right after prepare: the worktree exists.
         steps.splice(steps.findIndex((step) => step.name === 'prepare') + 1, 0, boom);
@@ -923,12 +933,12 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
     assert.equal(at(seen, 0).existed, true, 'prepare had created the worktree');
     assert.equal(normPath(at(seen, 0).path), normPath(worktreeOf(flow.fx)));
     assert.equal(existsSync(worktreeOf(flow.fx)), false);
-    assert.deepEqual(flow.agents.order(), ['extract', 'judge'], 'no step after the throwing one ran');
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'plan'], 'no step after the throwing one ran');
   });
 
   it('an agent runner that throws inside implement is a harness error in implement, with the same exit', async () => {
     const flow = await drive('task-throw-agent', (agents) => {
-      agents.queue('judge', judged(true)).queue('implement', () => {
+      agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', () => {
         throw new Error('runner exploded');
       });
     });
@@ -1134,7 +1144,7 @@ describe('reasons are never shortened (spec §4.3)', () => {
       const reason = longReason('GIVE-UP');
       const flow = await drive(`task-long-give-up-${step}`, (agents) => {
         if (step === 'judge') agents.queue('judge', { kind: 'abort', reason });
-        else agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason });
+        else agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason });
       });
       assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
       assert.equal(flow.run.ending.step, step);
@@ -1154,7 +1164,7 @@ describe('reasons are never shortened (spec §4.3)', () => {
     const text = longReason('BASELINE');
     const command = `node noisy.js 3 1 ${text}`;
     const project = fakeProject({ commands: { build: command, test: 'node run-tests.js' } });
-    const flow = await drive('task-long-baseline', (agents) => agents.queue('judge', judged(true)), { project });
+    const flow = await drive('task-long-baseline', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()), { project });
     assert.equal(flow.run.ending.kind, 'aborted', JSON.stringify(flow.run.ending));
     assert.equal(flow.run.ending.step, 'prepare');
     assert.equal(flow.run.ending.reason, `baseline failed: ${command}`);
@@ -1162,7 +1172,7 @@ describe('reasons are never shortened (spec §4.3)', () => {
 
     const entry = wholeAndLoggedOnce(flow, flow.run.ending.reason, 'BASELINE', 'detail');
     assert.equal(entry, `run 1: aborted at prepare — baseline failed: ${command}`);
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', entry]);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', entry]);
     assert.ok(lastPost(flow.fx).includes('prepare'), lastPost(flow.fx));
   });
 
@@ -1204,7 +1214,7 @@ describe('an abort with a detail: its last 20 lines in the thread message (spec 
 
     before(async () => {
       const project = fakeProject({ commands: { build: COMMAND, test: 'node run-tests.js' } });
-      flow = await drive('task-abort-detail', (agents) => agents.queue('judge', judged(true)), { project });
+      flow = await drive('task-abort-detail', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()), { project });
     });
 
     it('the run aborts at prepare with `baseline failed: <command>`', () => {
@@ -1250,7 +1260,7 @@ describe('an abort with a detail: its last 20 lines in the thread message (spec 
     const flow = await drive(
       'task-abort-findings',
       (agents) => {
-        agents.queue('judge', judged(true)).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
+        agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, FAIL_BUILD: 'x\n' } }));
       },
       { project },
     );
@@ -1266,7 +1276,7 @@ describe('an abort with a detail: its last 20 lines in the thread message (spec 
 
   it('an abort without a detail posts the one line', async () => {
     const flow = await drive('task-abort-no-detail', (agents) => {
-      agents.queue('judge', judged(true)).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
+      agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
     });
     assert.equal(flow.run.ending.detail, undefined);
     assert.equal(lastPost(flow.fx), `FAC-1: aborted at implement — ${flow.run.ending.reason}`);
@@ -1336,7 +1346,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     flow = await drive(
       'task-baseline-retry',
       (agents) => {
-        agents.queue('judge', judged(true)).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+        agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
       },
       {
         project: (fx) => {
@@ -1353,7 +1363,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'sketch:continue', 'sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
   });
@@ -1382,7 +1392,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
   it('the task ends like any completed dry run, with the report as evidence', () => {
     assert.equal(flow.task.status, 'triaged');
     assert.ok(flow.task.evidence.includes('runs/FAC-1/1/report.md'), flow.task.evidence);
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'run 1: dry run completed, no pull request']);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', 'run 1: dry run completed, no pull request']);
   });
 });
 
@@ -1392,7 +1402,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
   before(async () => {
     flow = await drive('task-test-only', (agents) => {
       agents
-        .queue('judge', judged(true))
+        .queue('judge', judged(true)).queue('plan', planned())
         // A new test that passes at the base commit: with a production change beside it, `prove` would rewind.
         .queue('implement', implementing({ write: { 'tests/coverage.test.js': VACUOUS_TEST } }))
         .queue('review', reviewed({ criteria: [{ n: 1, verdict: 'met', evidence: 'tests/coverage.test.js' }, at(PASSING_REVIEW.criteria, 1)] }));
@@ -1403,7 +1413,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'sketch:continue', 'sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.agents.callsTo('implement').length, 1);
   });
@@ -1539,7 +1549,7 @@ describe('run metrics (spec §4.4)', () => {
 
   it('stopped: start and end tokens come from the SDK stream, an invalid output counts as a retry', async () => {
     // The judge schema requires the route (`plan`, FACTORY_SPEC §4.5).
-    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [], plan: { sketch: 'none', signoff: false, reason: 'Routine.' } });
+    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [], plan: { sketch: 'none', reason: 'Routine.' } });
     const query = fakeQuery([says('a', 90, 1), says('b', 190, 5), ends({ nonsense: 1 })], [says('c', 140, 2), says('d', 290, 7), valid]);
     const { result, post, file } = await runSteps('metrics-sdk', undefined, createSdkAgentRunner({ stepTimeoutMs: 60_000, query }));
     assert.equal(result.ending.kind, 'stopped', JSON.stringify(result.ending));

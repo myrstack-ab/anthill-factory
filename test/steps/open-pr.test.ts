@@ -11,7 +11,7 @@ import type { GateResult } from '../../src/steps/gates.js';
 import { openPrStep } from '../../src/steps/open-pr.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import type { StepResult } from '../../src/types.js';
-import { renderSignoffSlot } from '../../src/work/slots.js';
+import { renderSignoffSlot, renderSpecSlot } from '../../src/work/slots.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import { addWorkspace, applyChange, COMMANDS, GOOD_CHANGE, gitOut, makeFixture, newRun } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
@@ -167,11 +167,70 @@ describe('open-pr — the sign-off in the report (FACTORY_SPEC §4.5, §7.5)', (
     assert.ok(report.includes('> OPEN-PR-QUOTE-MARKER option 2'), report);
   });
 
-  it('an empty work directory: no Sign-off section', async () => {
+  it('an empty work directory: no Spec and no Sign-off section', async () => {
     const { ctx } = await readyRun();
     ctx.work = createWorkDir(fx.home, ctx.task.id);
     await openPrStep.run(ctx);
-    assert.doesNotMatch(await readFile(ctx.run.reportPath, 'utf8'), /## Sign-off/);
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.doesNotMatch(report, /## Sign-off/);
+    assert.doesNotMatch(report, /## Spec/);
+  });
+
+  it('the spec summary and both sign-offs: the plan line (with its round) before the sketch line', async () => {
+    const { ctx } = await readyRun();
+    ctx.work = createWorkDir(fx.home, ctx.task.id);
+    await ctx.work.write(
+      'spec',
+      renderSpecSlot({
+        id: ctx.task.id,
+        round: 2,
+        summary: 'OPEN-PR-SPEC-SUMMARY-MARKER',
+        design: 'OPEN-PR-SPEC-DESIGN-MARKER',
+        changes: [],
+        implications: 'none',
+        risks: 'none',
+        alternatives: 'none',
+        testing: 'none',
+      }),
+    );
+    await ctx.work.write(
+      'signoff-plan',
+      renderSignoffSlot({ subject: 'plan', round: 2, by: 'U0PLANNER', when: '2026-12-16T09:00:00Z', link: 'https://slack.com/archives/C0123ABCD/p1', quote: 'PLAN-QUOTE-MARKER go' }),
+    );
+    await ctx.work.write(
+      'signoff-sketches',
+      renderSignoffSlot({
+        subject: 'sketches',
+        round: 1,
+        option: 2,
+        title: 'Button beside',
+        source: 'sketches/round-1/2.md',
+        by: 'U0APPROVER',
+        when: '2026-12-16T10:02:11Z',
+        link: 'https://slack.com/archives/C0123ABCD/p2',
+        quote: 'SKETCH-QUOTE-MARKER option 2',
+      }),
+    );
+    assert.deepEqual(await openPrStep.run(ctx), { kind: 'continue' });
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.match(report, /## Spec\r?\n\r?\nOPEN-PR-SPEC-SUMMARY-MARKER/);
+    assert.ok(!report.includes('OPEN-PR-SPEC-DESIGN-MARKER'), 'only the summary goes into the report');
+    const planLine = 'Approved by Slack user U0PLANNER on 2026-12-16T09:00:00Z: the plan (round 2) — https://slack.com/archives/C0123ABCD/p1';
+    const sketchLine = 'Approved by Slack user U0APPROVER on 2026-12-16T10:02:11Z: option 2 "Button beside" of sketch round 1 — https://slack.com/archives/C0123ABCD/p2';
+    assert.ok(report.includes(planLine), report);
+    assert.ok(report.includes(sketchLine), report);
+    assert.ok(report.indexOf(planLine) < report.indexOf(sketchLine));
+    assert.ok(report.indexOf('## Spec') < report.indexOf('## Sign-off'));
+    assert.ok(report.includes('> PLAN-QUOTE-MARKER go'));
+    assert.ok(report.includes('> SKETCH-QUOTE-MARKER option 2'));
+  });
+
+  it('an attached spec without a Summary section: no Spec section', async () => {
+    const { ctx } = await readyRun();
+    ctx.work = createWorkDir(fx.home, ctx.task.id);
+    await ctx.work.write('spec', '# Our design\n\nJust prose.\n');
+    await openPrStep.run(ctx);
+    assert.doesNotMatch(await readFile(ctx.run.reportPath, 'utf8'), /## Spec/);
   });
 });
 

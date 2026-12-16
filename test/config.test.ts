@@ -209,49 +209,60 @@ describe('projects/<name>.yml (spec §8)', () => {
   });
 });
 
-describe('route configuration: models sketch and sign-off, limits.sketch-rounds (ROUTE_SPEC §10)', () => {
+describe('route configuration: models plan, sketch and sign-off, limits.revision-rounds (FACTORY_SPEC §8)', () => {
   const STEP_TIMEOUT = '  step-timeout-minutes: 20\n';
   const REVIEW = '  review: sonnet\n';
 
-  it('factory.yml accepts the models sketch and sign-off', async () => {
-    const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  sketch: opus\n  sign-off: haiku\n`));
+  it('factory.yml accepts the models plan, sketch and sign-off', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  plan: sonnet\n  sketch: opus\n  sign-off: haiku\n`));
     const config = await loadFactoryConfig(file);
+    assert.equal(config.models.plan, 'sonnet');
     assert.equal(config.models.sketch, 'opus');
     assert.equal(config.models['sign-off'], 'haiku');
     assert.equal(config.models.review, 'sonnet');
   });
 
-  it('the models sketch and sign-off may be left out', async () => {
-    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+  it('the models implement, plan, sketch and sign-off may be left out', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('  implement: opus\n', ''));
+    const config = await loadFactoryConfig(file);
+    assert.equal(config.models.implement, undefined);
+    assert.equal(config.models.plan, undefined);
     assert.equal(config.models.sketch, undefined);
     assert.equal(config.models['sign-off'], undefined);
   });
 
-  it('fails naming sign-off when it is empty', async () => {
-    const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  sign-off: ""\n`));
-    await assertInvalid(loadFactoryConfig(file), 'sign-off');
-  });
+  for (const key of ['plan', 'sign-off']) {
+    it(`fails naming ${key} when it is empty`, async () => {
+      const file = await writeConfig('factory.yml', FACTORY_YML.replace(REVIEW, `${REVIEW}  ${key}: ""\n`));
+      await assertInvalid(loadFactoryConfig(file), key);
+    });
+  }
 
-  it('limits.sketch-rounds defaults to 3', async () => {
+  it('limits.revision-rounds defaults to 3', async () => {
     const config = await loadProjectConfig(await writeConfig('projects/spark.yml', PROJECT_YML));
     assert.equal(DEFAULT_REVISION_ROUNDS, 3);
     assert.equal(config.limits.revisionRounds, 3);
     assert.equal(revisionRoundsOf(config), 3);
   });
 
-  it('reads an explicit limits.sketch-rounds', async () => {
-    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: 5\n`));
+  it('reads an explicit limits.revision-rounds', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  revision-rounds: 5\n`));
     const config = await loadProjectConfig(file);
     assert.equal(config.limits.revisionRounds, 5);
     assert.equal(revisionRoundsOf(config), 5);
   });
 
   for (const bad of ['0', '-1', '1.5', 'many']) {
-    it(`fails naming sketch-rounds when it is ${bad}`, async () => {
-      const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: ${bad}\n`));
-      await assertInvalid(loadProjectConfig(file), 'sketch-rounds');
+    it(`fails naming revision-rounds when it is ${bad}`, async () => {
+      const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  revision-rounds: ${bad}\n`));
+      await assertInvalid(loadProjectConfig(file), 'revision-rounds');
     });
   }
+
+  it('limits.sketch-rounds is an unknown key', async () => {
+    const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace(STEP_TIMEOUT, `${STEP_TIMEOUT}  sketch-rounds: 2\n`));
+    await assertInvalid(loadProjectConfig(file), 'sketch-rounds');
+  });
 
   it('revisionRoundsOf a config built in code without revisionRounds is the default', () => {
     assert.equal(revisionRoundsOf(fakeProject()), DEFAULT_REVISION_ROUNDS);
@@ -264,18 +275,23 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     home: 'h',
     taskPrefix: 'FAC',
     slack: { channels: {} },
-    models: { extract: 'm-extract', judge: 'm-judge', implement: 'm-implement', review: 'm-review' },
+    models: { extract: 'm-extract', judge: 'm-judge', review: 'm-review' },
     dryRun: true,
   };
 
   it('the configured model of a step', () => {
     assert.equal(stepModel(base, 'judge'), 'm-judge');
-    assert.equal(stepModel({ ...base, models: { ...base.models, sketch: 'opus', 'sign-off': 'sonnet' } }, 'sketch'), 'opus');
-    assert.equal(stepModel({ ...base, models: { ...base.models, sketch: 'opus', 'sign-off': 'sonnet' } }, 'sign-off'), 'sonnet');
+    const configured = { ...base, models: { ...base.models, implement: 'opus', plan: 'sonnet', sketch: 'opus', 'sign-off': 'sonnet' } };
+    assert.equal(stepModel(configured, 'implement'), 'opus');
+    assert.equal(stepModel(configured, 'plan'), 'sonnet');
+    assert.equal(stepModel(configured, 'sketch'), 'opus');
+    assert.equal(stepModel(configured, 'sign-off'), 'sonnet');
   });
 
-  it('sketch and sign-off fall back to their defaults: sonnet and haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { sketch: 'sonnet', 'sign-off': 'haiku' });
+  it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', 'sign-off': 'haiku' });
+    assert.equal(stepModel(base, 'implement'), 'sonnet');
+    assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');
     assert.equal(stepModel(base, 'sign-off'), 'haiku');
   });

@@ -403,11 +403,39 @@ describe('renderReport — the sign-off (FACTORY_SPEC §4.5, §7.5)', () => {
     link: LINK,
     quote: 'Option 1, ship it.',
   };
-  const PLAN: SignoffRecord = { subject: 'plan', by: 'U0123ABCD', when: '2026-12-16T10:02:11Z', link: LINK, quote: 'go' };
+  const PLAN: SignoffRecord = { subject: 'plan', round: 2, by: 'U0PLAN', when: '2026-12-16T09:00:00Z', link: LINK, quote: 'go' };
 
   it('signoffLine: who, when, which option of which round, and the link', () => {
     assert.equal(signoffLine(SKETCH), `Approved by Slack user U0123ABCD on 2026-12-16T10:02:11Z: option 1 "Card with a button" of sketch round 2 — ${LINK}`);
-    assert.equal(signoffLine(PLAN), `Approved by Slack user U0123ABCD on 2026-12-16T10:02:11Z: the plan — ${LINK}`);
+  });
+
+  it('signoffLine of the plan names its round; without a round, "the plan"', () => {
+    assert.equal(signoffLine(PLAN), `Approved by Slack user U0PLAN on 2026-12-16T09:00:00Z: the plan (round 2) — ${LINK}`);
+    const { round: _round, ...noRound } = PLAN;
+    assert.equal(signoffLine(noRound), `Approved by Slack user U0PLAN on 2026-12-16T09:00:00Z: the plan — ${LINK}`);
+  });
+
+  it('both sign-offs: one section, the plan first, each line followed by its quote', () => {
+    const lines = reportLines(renderReport(input({ signoffs: [PLAN, SKETCH] })));
+    const at = lines.indexOf('## Sign-off');
+    assert.equal(lines.filter((l) => l === '## Sign-off').length, 1);
+    assert.equal(lines[at + 2], signoffLine(PLAN));
+    assert.equal(lines[at + 4], '> go');
+    assert.equal(lines[at + 6], signoffLine(SKETCH));
+    assert.equal(lines[at + 8], '> Option 1, ship it.');
+  });
+
+  it('the spec summary: a "## Spec" section after the header list, before the sign-off', () => {
+    const lines = reportLines(renderReport(input({ specSummary: 'Return the new greeting. SPEC-SUMMARY-IN-REPORT', signoffs: [PLAN] })));
+    const at = lines.indexOf('## Spec');
+    assert.ok(at > lines.findIndex((l) => l.startsWith('- Slack thread:')), lines.join('\n'));
+    assert.ok(at < lines.indexOf('## Sign-off'), lines.join('\n'));
+    assert.equal(lines[at + 2], 'Return the new greeting. SPEC-SUMMARY-IN-REPORT');
+  });
+
+  it('no spec summary, or a blank one: no spec section', () => {
+    assert.doesNotMatch(renderReport(input()), /## Spec/);
+    assert.doesNotMatch(renderReport(input({ specSummary: '  ' })), /## Spec/);
   });
 
   it('a "## Sign-off" section with the line and the quote, after the header list and before the criteria', () => {

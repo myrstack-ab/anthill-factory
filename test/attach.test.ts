@@ -112,6 +112,17 @@ describe('factory attach — success (ROUTE_SPEC §3)', () => {
     assert.equal(await work.location('context'), r.doc);
   });
 
+  it('attaches a document to the spec slot: the slot reads it (FACTORY_SPEC §4.5: plan does not run for it)', async () => {
+    const r = await rig('attach-spec');
+    const result = factory(r.root, ['attach', 'FAC-1', 'spec', 'brief.md', '--config', r.config]);
+    assert.equal(result.code, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
+    assert.equal(result.stdout.trim(), `FAC-1: spec ← ${r.doc}`);
+    assert.equal(await readFile(attachFile(r, 'spec'), 'utf8'), `${r.doc}\n`);
+    const work = createWorkDir(r.home, 'FAC-1');
+    assert.equal(await work.read('spec'), 'The brief. BRIEF-MARKER\n');
+    assert.equal(await work.location('spec'), r.doc);
+  });
+
   it('a relative path is resolved against the working directory, not the config directory, and stored absolute', async () => {
     const r = await rig('attach-cwd');
     const sub = join(r.root, 'docs');
@@ -172,15 +183,15 @@ describe('factory attach — usage errors, exit code 2 (ROUTE_SPEC §3)', () => 
   it('an unknown slot: names the slots', async () => {
     const r = await rig('attach-unknown-slot');
     const result = factory(r.root, ['attach', 'FAC-1', 'brief', r.doc, '--config', r.config]);
-    assertUsageError(result, 'attach: unknown slot: brief (slots: context, sketches, signoff)');
+    assertUsageError(result, 'attach: unknown slot: brief (slots: context, spec, sketches, signoff-plan, signoff-sketches)');
     assert.equal(existsSync(join(r.home, 'work')), false);
   });
 
-  for (const slot of ['sketches', 'signoff']) {
+  for (const slot of ['sketches', 'signoff-plan', 'signoff-sketches']) {
     it(`the slot ${slot} is not attachable`, async () => {
       const r = await rig(`attach-${slot}`);
       const result = factory(r.root, ['attach', 'FAC-1', slot, r.doc, '--config', r.config]);
-      assertUsageError(result, `attach: slot ${slot} is not attachable (attachable: context)`);
+      assertUsageError(result, `attach: slot ${slot} is not attachable (attachable: context, spec)`);
       assert.equal(existsSync(attachFile(r, slot)), false);
     });
   }

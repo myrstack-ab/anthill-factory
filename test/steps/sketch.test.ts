@@ -137,17 +137,19 @@ describe('sketch — when it runs (FACTORY_SPEC §4.5)', () => {
     assert.equal(run.agents.calls.length, 0);
   });
 
-  it('a filled sketches slot and findings from another step than sign-off: continues at once', async () => {
-    const run = await runSketch([], {
-      sketch: 'options',
-      findings: { from: 'review', text: 'not this one' },
-      prepare: async (ctx) => {
-        await ctx.work!.write('sketches', renderSketchesSlot({ round: 1, plan: 'options', options: [{ n: 1, title: 't', summary: 's', source: 'sketches/round-1/1.md' }] }));
-      },
+  for (const from of ['review', 'plan-sign-off']) {
+    it(`a filled sketches slot and findings from ${from} (not sketch-sign-off): continues at once`, async () => {
+      const run = await runSketch([], {
+        sketch: 'options',
+        findings: { from, text: 'not this one' },
+        prepare: async (ctx) => {
+          await ctx.work!.write('sketches', renderSketchesSlot({ round: 1, plan: 'options', options: [{ n: 1, title: 't', summary: 's', source: 'sketches/round-1/1.md' }] }));
+        },
+      });
+      assert.deepEqual(run.result, { kind: 'continue' });
+      assert.equal(run.agents.calls.length, 0);
     });
-    assert.deepEqual(run.result, { kind: 'continue' });
-    assert.equal(run.agents.calls.length, 0);
-  });
+  }
 });
 
 describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
@@ -161,6 +163,7 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
         await mkdir(roundDir(ctx.work!, 1), { recursive: true });
         await writeFile(join(roundDir(ctx.work!, 1), 'stale.txt'), 'old', 'utf8');
         await ctx.work!.write('context', 'CONTEXT-SLOT-MARKER-77aa');
+        await ctx.work!.write('spec', '# Spec\n\n## Summary\nSPEC-SLOT-MARKER-5f20\n');
       },
     });
   });
@@ -192,6 +195,14 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
     assert.ok(req.prompt.includes(roundDir(run.ctx.work!, 1)));
     assert.match(req.prompt, /2 to 4 options/);
     assert.match(req.prompt, /This is the first round/);
+  });
+
+  it('the prompt carries the spec slot as a data block under "## Spec" (FACTORY_SPEC §4.5: the mock-ups follow the plan)', () => {
+    const req = run.agents.calls[0]!;
+    const blocks = dataBlocks(req.prompt, 'spec');
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0], '# Spec\n\n## Summary\nSPEC-SLOT-MARKER-5f20');
+    assert.ok(req.prompt.indexOf('## Spec') < req.prompt.indexOf('SPEC-SLOT-MARKER-5f20'));
   });
 
   it('writes the sketches slot: round 1, plan options, each option with its source and Picture: none', async () => {
@@ -330,7 +341,7 @@ describe('sketch — a revision round (FACTORY_SPEC §4.5)', () => {
   before(async () => {
     const first = await runSketch([TWO_MD], { sketch: 'options' });
     round1 = roundDir(first.ctx.work!, 1);
-    run = await runSketch([TWO_MD], { taskId: first.ctx.task.id, findings: { from: 'sign-off', text: 'Make the button bigger. FEEDBACK-MARKER-3c' } });
+    run = await runSketch([TWO_MD], { taskId: first.ctx.task.id, findings: { from: 'sketch-sign-off', text: 'Make the button bigger. FEEDBACK-MARKER-3c' } });
   });
 
   it('writes round 2 into its own directory, keeping round 1', async () => {
@@ -350,15 +361,17 @@ describe('sketch — a revision round (FACTORY_SPEC §4.5)', () => {
 
   it('the prompt carries the previous round\'s slot and the feedback as data blocks', () => {
     const req = run.agents.calls[0]!;
+    assert.equal(dataBlocks(req.prompt, 'spec').length, 0, 'no spec slot: no spec block');
+    assert.equal(hasPlaceholder(req.prompt), false);
     assert.deepEqual(dataBlocks(req.prompt, 'feedback'), ['Make the button bigger. FEEDBACK-MARKER-3c']);
     const previous = dataBlocks(req.prompt, 'sketches')[0] ?? '';
     assert.equal(parseSketchesSlot(previous)?.round, 1);
     assert.match(req.prompt, /This is a revision/);
   });
 
-  it('a round beyond limits.sketch-rounds aborts "no sign-off after <n> sketch rounds" without an agent call', async () => {
+  it('a round beyond limits.revision-rounds aborts "no sign-off after <n> sketch rounds" without an agent call', async () => {
     const project = fakeProject({ limits: { ...fakeProject().limits, revisionRounds: 2 } });
-    const beyond = await runSketch([], { taskId: run.ctx.task.id, project, findings: { from: 'sign-off', text: 'Again.' } });
+    const beyond = await runSketch([], { taskId: run.ctx.task.id, project, findings: { from: 'sketch-sign-off', text: 'Again.' } });
     assert.deepEqual(beyond.result, { kind: 'abort', reason: 'no sign-off after 2 sketch rounds' });
     assert.equal(beyond.agents.calls.length, 0);
   });

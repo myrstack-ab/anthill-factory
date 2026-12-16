@@ -73,8 +73,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, sketch, sign-off, implement and review (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'sketch', 'sign-off', 'implement', 'review']);
+  it('the agent steps are extract, judge, plan, sketch, sign-off, implement and review (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -100,11 +100,22 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      plan: {
+        clone: '/repos/fake',
+        workDir: '/work/FAC-7',
+        task: taskBlock(TASK),
+        planEntries: dataBlock('plan', 'sketch: none\nsignoff: undecided'),
+        criteria: criteriaBlock(TASK),
+        context: 'None.',
+        previous: 'None. This is the first round.',
+        signoffRule: 'The plan field `signoff` is undecided.',
+      },
       sketch: {
         task: taskBlock(TASK),
         plan: dataBlock('plan', 'sketch: options'),
         criteria: criteriaBlock(TASK),
         context: 'None.',
+        spec: 'None.',
         previous: 'None. This is the first round.',
         optionsRule: 'Make 2 to 4 options.',
         roundDir: '/work/FAC-7/sketches/round-1',

@@ -33,6 +33,7 @@ import {
   normPath,
   originHead,
   pipelineDeps,
+  planned,
   postTexts,
   request,
   reviewed,
@@ -563,6 +564,7 @@ describe('both pipelines end to end — two tasks from one thread (spec §4.2, �
     const agents = scriptedAgents()
       .queue('extract', extracted(request(TS1), README_REQUEST))
       .queue('judge', judged(true), judged(false, [{ method: 'inspect', text: 'The README mentions the greeting.' }], 'It is unclear what the README should say.'))
+      .queue('plan', planned())
       .queue('implement', implementing(GOOD_CHANGE))
       .queue('review', reviewed());
     const result = await createThreadPipeline(pipelineDeps(fx, agents)).run(THREAD);
@@ -572,7 +574,7 @@ describe('both pipelines end to end — two tasks from one thread (spec §4.2, �
     assert.equal(result.harnessError, false, JSON.stringify(result.tasks, null, 2));
 
     // Sequential: every agent call of FAC-1 comes before the first of FAC-2.
-    assert.deepEqual(agents.order(), ['extract', 'judge', 'implement', 'review', 'judge']);
+    assert.deepEqual(agents.order(), ['extract', 'judge', 'plan', 'implement', 'review', 'judge']);
     assert.ok(at(agents.callsTo('judge'), 0).prompt.includes('FAC-1'));
     assert.ok(at(agents.callsTo('judge'), 1).prompt.includes('FAC-2'));
     assert.ok(at(agents.callsTo('judge'), 1).prompt.includes('Mention the greeting in the README'));
@@ -1141,7 +1143,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     await writeThread(fx, defaultThread());
     const agents = scriptedAgents()
       .queue('extract', extracted(request(TS1)))
-      .queue('judge', judged(true))
+      .queue('judge', judged(true)).queue('plan', planned())
       .queue('implement', { kind: 'abort', reason: FIRST_GIVE_UP });
     const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
     const first = await pipeline.run(THREAD);
@@ -1196,7 +1198,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     const timeline = await (await openRunDir(rerun.runDir ?? '')).timeline();
     assert.deepEqual(
       timeline.map((entry) => entry.step),
-      ['judge', 'sketch', 'sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(rerun.runDir ?? '', 'report.md')));
 
@@ -1207,7 +1209,8 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     assert.equal(existsSync(join(fx.home, 'runs', 'FAC-1', '1', 'report.md')), false);
 
     // The judge is asked again, with a transcript in the run 2 directory.
-    assert.deepEqual(agents.order(), ['extract', 'judge', 'implement', 'extract', 'judge', 'implement', 'review']);
+    // The spec slot run 1 wrote stands: plan asks its agent in run 1 only.
+    assert.deepEqual(agents.order(), ['extract', 'judge', 'plan', 'implement', 'extract', 'judge', 'implement', 'review']);
     assert.equal(normPath(at(agents.callsTo('judge'), 1).transcriptPath), normPath(join(fx.home, 'runs', 'FAC-1', '2', 'agent-judge.jsonl')));
 
     // The worktree of run 2, removed at exit.
@@ -1238,6 +1241,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     assert.deepEqual(logTexts(task), [
       'filed by extract',
       'judge: auto yes',
+      'plan: round 1',
       `run 1: aborted at implement — implement gave up: ${FIRST_GIVE_UP}`,
       'judge: auto yes',
       'run 2: dry run completed, no pull request',
@@ -1341,6 +1345,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     assert.deepEqual(logTexts(task), [
       'filed by extract',
       'judge: auto yes',
+      'plan: round 1',
       `run 1: aborted at implement — implement gave up: ${FIRST_GIVE_UP}`,
       'judge: auto yes',
       'run 2: aborted at implement — implement gave up: still cannot find it SECOND-RUN-GIVE-UP',
@@ -1369,6 +1374,7 @@ describe('both pipelines end to end — a later mention re-runs a triaged auto: 
     const agents = scriptedAgents()
       .queue('extract', extracted(request(TS1), README_REQUEST))
       .queue('judge', judged(true), judged(false, [{ method: 'inspect', text: 'The README mentions the greeting. FIRST-CRITERION' }], FIRST_NO))
+      .queue('plan', planned())
       .queue('implement', { kind: 'abort', reason: 'cannot find the greeting' });
     const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
 

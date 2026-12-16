@@ -46,9 +46,9 @@ describe('work directory — path and slot names (ROUTE_SPEC §3)', () => {
     assert.equal(createWorkDir(home, 'FAC-1').path, workPath());
   });
 
-  it('the slots are context, sketches and signoff; only context is attachable', () => {
-    assert.deepEqual([...SLOT_NAMES], ['context', 'sketches', 'signoff']);
-    assert.deepEqual([...ATTACHABLE_SLOTS], ['context']);
+  it('the slots are context, spec, sketches, signoff-plan and signoff-sketches; context and spec are attachable', () => {
+    assert.deepEqual([...SLOT_NAMES], ['context', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches']);
+    assert.deepEqual([...ATTACHABLE_SLOTS], ['context', 'spec']);
     for (const name of SLOT_NAMES) assert.equal(isSlotName(name), true, name);
     for (const name of ['', 'Context', 'sketch', 'suspended', 'context.md']) assert.equal(isSlotName(name), false, name);
   });
@@ -165,11 +165,21 @@ describe('work directory — a slot filled by an attachment (ROUTE_SPEC §3)', (
     }
   });
 
-  for (const slot of ['sketches', 'signoff-sketches'] as const) {
+  it('the spec slot is attachable: it reads the attached document', async () => {
+    const doc = await document('docs/design.md', '# Our design\n\n## Summary\nATTACHED-SPEC-MARKER');
+    const work = createWorkDir(home, 'FAC-1');
+    await work.attach('spec', doc);
+    assert.equal(await readFile(join(workPath(), 'spec.attach'), 'utf8'), `${doc}\n`);
+    assert.equal(await work.filled('spec'), true);
+    assert.equal(await work.read('spec'), '# Our design\n\n## Summary\nATTACHED-SPEC-MARKER');
+    assert.equal(await work.location('spec'), doc);
+  });
+
+  for (const slot of ['sketches', 'signoff-plan', 'signoff-sketches'] as const) {
     it(`attach refuses the slot ${slot}: it is not attachable`, async () => {
       const doc = await document('docs/brief.md', 'Attached.');
       const work = createWorkDir(home, 'FAC-1');
-      await assert.rejects(work.attach(slot, doc), { message: `slot ${slot} is not attachable (attachable: context)` });
+      await assert.rejects(work.attach(slot, doc), { message: `slot ${slot} is not attachable (attachable: context, spec)` });
       assert.equal(existsSync(join(workPath(), `${slot}.attach`)), false);
       assert.equal(await work.filled(slot), false);
     });

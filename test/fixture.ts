@@ -455,9 +455,9 @@ export function judged(
 /** The plan reason `judgedRoute` answers with unless told otherwise. */
 export const ROUTE_REASON = 'The change alters what a user sees. ROUTE-REASON-MARKER-41c2';
 
-/** The `judge` agent's answer with the route decided: `plan` is `{ sketch, signoff, reason }` (FACTORY_SPEC §4.5). */
+/** The `judge` agent's answer with the route decided: `plan` is `{ sketch, reason }` (FACTORY_SPEC §4.5). */
 export function judgedRoute(
-  plan: { sketch: SketchPlan; signoff: boolean; reason?: string },
+  plan: { sketch: SketchPlan; reason?: string },
   auto = true,
   criteria: { method: CriterionMethod; text: string }[] = DEFAULT_CRITERIA,
 ): AnyAgentResult {
@@ -465,7 +465,42 @@ export function judgedRoute(
     auto,
     reason: auto ? 'A one-line change with a test.' : 'The request does not say which greeting is meant.',
     criteria,
-    plan: { sketch: plan.sketch, signoff: plan.signoff, reason: plan.reason ?? ROUTE_REASON },
+    plan: { sketch: plan.sketch, reason: plan.reason ?? ROUTE_REASON },
+  });
+}
+
+/** The sign-off reason `planned` answers with unless told otherwise. */
+export const SIGNOFF_REASON = 'The change is routine. SIGNOFF-REASON-MARKER-9b17';
+
+/** A marker only the spec's summary carries. */
+export const SPEC_SUMMARY = 'Return the whole-world greeting from greet(). SPEC-SUMMARY-MARKER-3e8d';
+
+/** The `plan` agent's answer (FACTORY_SPEC §4.5): a spec for the default change; whole fields replaced by `overrides`. */
+export function planned(
+  signoff: { needed: boolean; reason?: string } = { needed: false },
+  overrides: Partial<{
+    summary: string;
+    design: string;
+    changes: { path: string; intent: string }[];
+    implications: string;
+    risks: string;
+    alternatives: string;
+    testing: string;
+  }> = {},
+): AnyAgentResult {
+  return okResult({
+    summary: SPEC_SUMMARY,
+    design: 'Change the string literal in src/greet.js.',
+    changes: [
+      { path: 'src/greet.js', intent: 'return the new greeting' },
+      { path: 'tests/world.test.js', intent: 'assert the new greeting' },
+    ],
+    implications: 'Every caller of greet() sees the new text.',
+    risks: 'A caller comparing the old text breaks; none found.',
+    alternatives: 'none',
+    testing: 'tests/world.test.js asserts the exact greeting.',
+    ...overrides,
+    signoff: { needed: signoff.needed, reason: signoff.reason ?? SIGNOFF_REASON },
   });
 }
 
