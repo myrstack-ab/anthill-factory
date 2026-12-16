@@ -9,13 +9,51 @@ import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import type { ListenerMessage, WatchMessage } from '../channel/slack.js';
 import { ConfigError, loadFactoryConfig, webSettings } from '../config.js';
+import type { FactoryConfig } from '../config.js';
+import type { ApiError } from './api.js';
+import { buildUi } from './bundle.js';
+import type { UiFiles } from './bundle.js';
+import { readOverview } from './overview.js';
 
-/** Builds the app without listening. */
-export function createWebServer(): FastifyInstance {
+const PAGE_POLICY =
+  "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/** Builds the app without listening. Without `ui` only the API is served. */
+export function createWebServer(options: {
+  factory: Pick<FactoryConfig, 'home' | 'taskPrefix'>;
+  ui?: UiFiles;
+}): FastifyInstance {
+  const { factory, ui } = options;
   const app = Fastify({ logger: false, forceCloseConnections: true });
   app.get('/hello', async () => ({ message: 'hello world' }));
+
+  app.get('/api/v1/overview', async (_request, reply) => {
+    reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff');
+    try {
+      return await readOverview(factory);
+    } catch (err) {
+      console.error(line(`cannot read the overview — ${err instanceof Error ? err.message : String(err)}`));
+      const body: ApiError = { error: 'cannot read the overview' };
+      return reply.code(500).send(body);
+    }
+  });
+
+  if (ui !== undefined) {
+    const serve = (path: string, type: string, body: string): void => {
+      app.get(path, async (_request, reply) => {
+        reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').type(type);
+        if (path === '/') reply.header('content-security-policy', PAGE_POLICY);
+        return body;
+      });
+    };
+    serve('/', 'text/html; charset=utf-8', ui.html);
+    serve('/app.js', 'text/javascript; charset=utf-8', ui.js);
+    serve('/app.css', 'text/css; charset=utf-8', ui.css);
+  }
   return app;
 }
+
+const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
 
 function isDrain(message: unknown): message is WatchMessage {
   return typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'drain';
@@ -47,8 +85,10 @@ export async function main(argv: string[]): Promise<number> {
   }
   let host: string;
   let port: number;
+  let factory: FactoryConfig;
   try {
-    ({ host, port } = webSettings(await loadFactoryConfig(configFile)));
+    factory = await loadFactoryConfig(configFile);
+    ({ host, port } = webSettings(factory));
   } catch (err) {
     if (err instanceof ConfigError) {
       console.error(line(err.message));
@@ -57,7 +97,17 @@ export async function main(argv: string[]): Promise<number> {
     throw err;
   }
 
-  const app = createWebServer();
+  let ui: UiFiles;
+  try {
+    ui = await buildUi();
+  } catch (err) {
+    console.error(line(`cannot build the UI — ${err instanceof Error ? err.message.split('\n')[0] : String(err)}`));
+    return 1;
+  }
+  if (!LOOPBACK.has(host) && !host.startsWith('127.')) {
+    console.warn(line(`warning: ${host} is not a loopback address; the dashboard and API have no authentication`));
+  }
+  const app = createWebServer({ factory, ui });
   return new Promise<number>((done) => {
     let closing = false;
     const shutdown = (): void => {

@@ -248,8 +248,12 @@ Stopping: Ctrl+C stops checking, lets the listener finish its run and queued men
 listener, then exits 0. The full contract is [WATCH_SPEC.md](WATCH_SPEC.md).
 
 Web server: the watch also runs a small Fastify server as a second child process. For now it
-only answers `GET /hello` (`curl http://127.0.0.1:4280/hello` gives `{"message":"hello world"}`);
-it is meant to expose runtime information later. It listens on `web.host`:`web.port` (default
+answers `GET /hello` and serves a read-only dashboard: open `http://127.0.0.1:4280/` to see Ongoing and
+Completed tasks, refreshed every 15 seconds (needs JavaScript). Tasks that are stuck (blocked, waiting,
+refused, crashed, dry run, inconsistent, unreadable) come first, with the reason and what to do. A
+running task's step is inferred ("around"). A task with an open PR is listed under Completed
+("review and merge if still open"), since merges are not tracked. The same data is JSON at
+`GET /api/v1/overview`. There is no authentication, so keep the default host. It listens on `web.host`:`web.port` (default
 `127.0.0.1:4280`, same machine only; there is no authentication). On every verified update it is
 stopped after the listener has drained and started again with it, so it is down only during the
 merge and `npm ci`. A crash is restarted with backoff and never stops the listener; Ctrl+C or
