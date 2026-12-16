@@ -245,3 +245,68 @@ describe('listener supervisor (WATCH_SPEC §2, §5)', () => {
     assert.equal(h.children.length, 1);
   });
 });
+
+describe('supervisor options for the web server', () => {
+  function make(options: { name?: string; drainTimeoutMs?: number }) {
+    const timers = new FakeTimers();
+    const children: FakeChild[] = [];
+    const logs: string[] = [];
+    const supervisor = createListenerSupervisor({
+      spawn: () => {
+        const child = new FakeChild(2000 + children.length);
+        children.push(child);
+        return child;
+      },
+      timers,
+      log: (text) => logs.push(text),
+      ...options,
+    });
+    return { supervisor, timers, children, logs };
+  }
+
+  it('name is used in log lines', () => {
+    const h = make({ name: 'web server' });
+    h.supervisor.start();
+    h.children[0]!.say({ type: 'ready' });
+    assert.ok(h.logs.every((l) => l.startsWith('web server ')), h.logs.join('\n'));
+  });
+
+  it('without onFatal exit code 2 never makes the supervisor give up', () => {
+    const h = make({});
+    h.supervisor.start();
+    for (let i = 0; i < CONFIG_ERROR_LIMIT * 3; i += 1) {
+      h.children[h.children.length - 1]!.exit(CONFIG_ERROR_EXIT);
+      h.timers.advance(BACKOFF_MAX_MS);
+    }
+    assert.equal(h.children.length, CONFIG_ERROR_LIMIT * 3 + 1);
+    assert.equal(h.supervisor.running, true);
+  });
+
+  it('drainTimeoutMs kills a child that does not exit after drain, also before ready', async () => {
+    const h = make({ drainTimeoutMs: 10_000 });
+    h.supervisor.start();
+    h.children[0]!.say({ type: 'ready' });
+    void h.supervisor.drain();
+    h.timers.advance(9_999);
+    assert.equal(h.children[0]!.kills, 0);
+    h.timers.advance(1);
+    assert.equal(h.children[0]!.kills, 1);
+
+    const h2 = make({ drainTimeoutMs: 10_000 });
+    h2.supervisor.start();
+    void h2.supervisor.drain();
+    h2.timers.advance(10_000);
+    assert.equal(h2.children[0]!.kills, 1);
+  });
+
+  it('the drain timer is cleared when the child exits', async () => {
+    const h = make({ drainTimeoutMs: 10_000 });
+    h.supervisor.start();
+    h.children[0]!.say({ type: 'ready' });
+    const drained = h.supervisor.drain();
+    h.children[0]!.exit(0);
+    await drained;
+    assert.equal(h.timers.pending, 0);
+    assert.equal(h.children[0]!.kills, 0);
+  });
+});

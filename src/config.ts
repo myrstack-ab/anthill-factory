@@ -43,6 +43,14 @@ export const factoryConfigSchema = z
         notify: z.string().min(1).optional(),
       })
       .optional(),
+    web: z
+      .strictObject({
+        /** The address the web server listens on. */
+        host: z.string().min(1).default('127.0.0.1'),
+        /** The port the web server listens on. */
+        port: z.number().int().min(1).max(65535).default(4280),
+      })
+      .optional(),
   })
   .transform((c) => {
     const config: {
@@ -52,6 +60,7 @@ export const factoryConfigSchema = z
       models: typeof c.models;
       dryRun: boolean;
       watch?: WatchConfig;
+      web?: WebConfig;
     } = {
       home: c.home,
       taskPrefix: c['task-prefix'],
@@ -65,8 +74,23 @@ export const factoryConfigSchema = z
         ...(c.watch.notify === undefined ? {} : { notify: c.watch.notify }),
       };
     }
+    if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
     return config;
   });
+
+/** The `web` section of factory.yml (see WATCH_SPEC.md). */
+export interface WebConfig {
+  host: string;
+  port: number;
+}
+
+export const DEFAULT_WEB_HOST = '127.0.0.1';
+export const DEFAULT_WEB_PORT = 4280;
+
+/** The web server settings of a factory config, with the defaults for an absent `web` section. */
+export function webSettings(config: FactoryConfig): WebConfig {
+  return config.web ?? { host: DEFAULT_WEB_HOST, port: DEFAULT_WEB_PORT };
+}
 
 /** The `watch` section of factory.yml (see WATCH_SPEC.md). */
 export interface WatchConfig {

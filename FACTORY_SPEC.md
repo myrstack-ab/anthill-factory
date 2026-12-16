@@ -822,6 +822,9 @@ dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
   notify: C0123ABCD    # Slack channel for update notices; omit for none
+web:                   # optional: the watch's web server (§14)
+  host: 127.0.0.1      # address it listens on (default 127.0.0.1)
+  port: 4280           # integer 1-65535 (default 4280)
 ```
 
 Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
@@ -1003,6 +1006,8 @@ src/
   watch/updater.ts      fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
   watch/supervisor.ts   the listener child: spawn, drain over IPC, restart with backoff
   watch/notify.ts       update notices via chat.postMessage over fetch
+  web/server.ts         the Fastify web server: GET /hello (§14)
+  web/cli.ts            the entry point the watch spawns for it
 test/                   mirrors src/; fixture.ts builds a temp remote repo, a fake
                         project and a scripted AgentRunner
 slack-app-manifest.yml  the Slack app definition
@@ -1090,6 +1095,7 @@ against a fake Web API client, and `open-pr` always in dry-run.
 | Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
 | Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
 | Metrics | per-step values and totals, usage read from a fake SDK stream, `metrics.json` of stopped and aborted runs, a failed write, the message text |
+| Web server | `GET /hello` through `fastify.inject` (no port), config exit codes, the `web` config defaults and errors, the watch's second child: start, restart on update, crash backoff, stop |
 | Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising, live mentions, `postFiles` |
 | Route | plan fields decided and undecided, the `sketch ⇒ signoff` rule; sketch count check, retry and slot; sign-off on each decision, the rounds limit, the reminder; a fake run sketch → suspend → mention → approve → PR |
 
@@ -1134,5 +1140,10 @@ mentions go to `<home>/deferred-mentions.jsonl` and are replayed on the next
 start), fast-forwards the checkout and starts the listener again. A sha that
 fails verification is refused and never retried. The watch restarts a crashed
 listener with backoff, holds a single-instance lock in `<home>/watch/`, and
-posts update notices to `watch.notify`. The contract is
+posts update notices to `watch.notify`. It also runs a Fastify web server
+(`src/web/`, dependency `fastify`) as a second child process on
+`web.host`:`web.port` (default `127.0.0.1:4280`), for now with `GET /hello`
+only; the server is drained and started again with the listener on every
+update, restarted with backoff after a crash without affecting the listener,
+and stopped with the watch. The contract is
 [WATCH_SPEC.md](WATCH_SPEC.md).

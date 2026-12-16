@@ -237,6 +237,8 @@ export interface CycleListener {
 export interface CycleDeps {
   updater: Updater;
   listener: CycleListener;
+  /** The web server: drained after the listener, started together with it. */
+  web: CycleListener;
   log: (text: string) => void;
   /** Never rejects (see notify.ts). */
   notify: (text: string) => Promise<void>;
@@ -247,7 +249,7 @@ export interface CycleDeps {
  * apply, restart the listener and notify. Returns what the check or the apply produced.
  */
 export async function runUpdateCycle(deps: CycleDeps): Promise<CheckResult | ApplyResult> {
-  const { updater, listener, log, notify } = deps;
+  const { updater, listener, web, log, notify } = deps;
   const check = await updater.check();
   if (check.kind === 'skip') return check;
   if (check.kind === 'refused') {
@@ -257,10 +259,12 @@ export async function runUpdateCycle(deps: CycleDeps): Promise<CheckResult | App
 
   log(`draining the listener for ${shortSha(check.from)} → ${shortSha(check.to)}`);
   await listener.drain();
+  await web.drain();
   const applied = await updater.apply(check.from, check.to);
   if (applied.kind === 'failed') {
     log(`update to ${shortSha(check.to)} failed — ${applied.error}`);
     listener.start();
+    web.start();
     await notify(`factory watch: update ${shortSha(check.from)} → ${shortSha(check.to)} failed — ${applied.error}`);
     return applied;
   }
@@ -268,6 +272,7 @@ export async function runUpdateCycle(deps: CycleDeps): Promise<CheckResult | App
     log('the update changed src/watch/: the watch runs the new code once it is started again');
   }
   listener.start();
+  web.start();
   log(`updated ${shortSha(check.from)} → ${shortSha(check.to)}`);
   await notify(`factory watch: updated ${shortSha(check.from)} → ${shortSha(check.to)}`);
   return applied;
