@@ -33,6 +33,7 @@ describe('console channel (spec §11)', () => {
     assert.equal(typeof channel.ack, 'function');
     assert.equal(typeof channel.readThread, 'function');
     assert.equal(typeof channel.post, 'function');
+    assert.equal(typeof channel.postFiles, 'function');
   });
 
   it('readThread returns the messages of the JSON thread file, in order', async () => {
@@ -66,6 +67,62 @@ describe('console channel (spec §11)', () => {
 
   it('a new channel has no posts recorded', () => {
     assert.deepEqual(createConsoleChannel(threadFile, () => {}).posts, []);
+    assert.deepEqual(createConsoleChannel(threadFile, () => {}).filePosts, []);
+  });
+
+  it('post resolves with a Slack-form ts', async () => {
+    const { ts } = await createConsoleChannel(threadFile, () => {}).post(THREAD, 'hello');
+    assert.match(ts, /^\d+\.\d{6}$/);
+  });
+
+  it('postFiles is recorded in filePosts with its thread, text and files, not in posts (spec §8)', async () => {
+    const channel = createConsoleChannel(threadFile, () => {});
+    const files = [
+      { path: '/work/FAC-1/sketch/round-1/1.png', title: 'Option 1: Empty state with button' },
+      { path: '/work/FAC-1/sketch/round-1/2.png', title: 'Option 2: Illustration' },
+    ];
+    await channel.postFiles(THREAD, 'FAC-1: sketches, round 1', files);
+    await channel.postFiles(THREAD, 'FAC-1: sketches, round 2', [files[0]!]);
+    assert.deepEqual(channel.filePosts, [
+      { thread: THREAD, text: 'FAC-1: sketches, round 1', files },
+      { thread: THREAD, text: 'FAC-1: sketches, round 2', files: [files[0]] },
+    ]);
+    assert.deepEqual(channel.posts, []);
+  });
+
+  it('postFiles prints the text and then one line per file with its title and path (spec §8)', async () => {
+    const lines: string[] = [];
+    const channel = createConsoleChannel(threadFile, (line) => lines.push(line));
+    await channel.postFiles(THREAD, 'FAC-1: sketches', [
+      { path: '/work/1.png', title: 'Option 1' },
+      { path: '/work/2.png', title: 'Option 2' },
+    ]);
+    assert.equal(lines.length, 3);
+    assert.ok(lines[0]!.includes('FAC-1: sketches'), lines[0]);
+    assert.ok(lines[1]!.includes('Option 1') && lines[1]!.includes('/work/1.png'), lines[1]);
+    assert.ok(lines[2]!.includes('Option 2') && lines[2]!.includes('/work/2.png'), lines[2]);
+  });
+
+  it('postFiles keeps the files as they were posted, unaffected by later changes to the caller\'s list', async () => {
+    const channel = createConsoleChannel(threadFile, () => {});
+    const file = { path: '/work/1.png', title: 'Option 1' };
+    await channel.postFiles(THREAD, 'sketch', [file]);
+    file.title = 'changed';
+    assert.equal(channel.filePosts[0]?.files[0]?.title, 'Option 1');
+  });
+
+  it('post and postFiles resolve with Slack-form ts values that strictly increase within one channel', async () => {
+    const channel = createConsoleChannel(threadFile, () => {});
+    const seen: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      seen.push((await channel.post(THREAD, `p${i}`)).ts);
+      seen.push((await channel.postFiles(THREAD, `f${i}`, [{ path: '/work/1.png', title: 't' }])).ts);
+    }
+    const micros = seen.map((ts) => {
+      assert.match(ts, /^\d+\.\d{6}$/);
+      return BigInt(ts.replace('.', ''));
+    });
+    for (let i = 1; i < micros.length; i++) assert.ok(micros[i]! > micros[i - 1]!, `${seen[i]} after ${seen[i - 1]}`);
   });
 
   it('ack resolves and is recorded, and is not a post', async () => {
