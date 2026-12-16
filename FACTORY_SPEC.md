@@ -109,6 +109,28 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 
 ### 4.2 Two pipelines
 
+**The router.** The thread pipeline's step `router` runs right after `read-thread`. One agent call
+(model `models.router`, default `haiku`, access `none`; it sees the thread, the thread's existing
+tasks and the ts of the mentioning message) classifies the request as exactly one of two types, and
+the thread pipeline runs only that type's sequence (`SEQUENCES` in `src/types.ts`; `runPipeline`
+option `includes`; a step no sequence lists runs in both):
+
+| Type | Thread steps | Then |
+|---|---|---|
+| `change` | read-thread, router, extract, file | the task pipeline below, unchanged: `judge` still picks one-shot or solution |
+| `question` | read-thread, router, investigate | nothing: no `extract`, no `judge`, no task file, no task run |
+
+`question` is only for a request that wants information the project's files could answer;
+`change` is everything else (a change request, a mix of both, feedback on an existing task, chatter,
+any doubt). A question is answered by the `investigate` step below, which takes the mentioning
+message verbatim (with the thread) as its question and posts the answer with its sources and no
+`<ID>:` prefix. The router's output outside the two types, an agent abort or error all fall back to
+`change` (a deliberate exception to "an agent abort ends the run"); the `router` artifact records
+`{ type, reason, fallback, costUsd }`. An empty thread is a `change` with no agent call. A completed
+question run posts nothing else, and a later question does not re-run the thread's blocked, waiting
+or `auto: no` tasks. The task flow `investigate` below stays for questions mixed with a change and
+for questions the router sent down the change path.
+
 **Flows.** A flow is a named, ordered list of step names (`FLOWS` in
 `src/types.ts`). `judge` picks the flow of a task (`flow: one-shot` or
 `flow: solution` or `flow: investigate` in the task file, §5); the task pipeline runs only the steps
@@ -144,7 +166,7 @@ for `{ answer, sources }`. The agent answers only from facts observed in the
 repository's source, docs, config or other files: no internet research, no
 speculation or theorizing; it says when the files do not hold the answer. The step
 writes the artifact `investigate` and posts `<ID>: <answer>` and `Sources: <path:line>, …`
-to the thread; an empty answer aborts. No branch, commit or pull request is made,
+to the thread (without the `<ID>: ` prefix when a `question` run has no task); an empty answer aborts. No branch, commit or pull request is made,
 and the run ends with status `done` and the log line `<run>: question answered`
 (also in dry-run).
 
@@ -767,6 +789,7 @@ models:                # model per agent step
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
   sign-off: haiku      # optional, default haiku (both sign-off gates)
+  router: haiku        # optional, default haiku (the request router, §4.2)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
@@ -814,8 +837,8 @@ limits:                       # files and lines are raised by the `solution` flo
 | `investigate` | read (project clone) | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `plan`,
-`sketch`, `investigate` and `sign-off` default to `sonnet`, `opus`, `sonnet`, `sonnet` and `haiku` when
-it names none.
+`sketch`, `investigate`, `sign-off` and `router` default to `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`
+and `haiku` when it names none. The `router` agent has access `none` and returns `{ type: 'change' | 'question', reason: string }` (§4.2).
 
 Access levels grant these built-in tools; every level but `none` needs `cwd`:
 
