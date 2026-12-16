@@ -13,5 +13,5 @@ models:                # model per agent step
   plan: opus
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # npm run watch: self-updating run (WATCH_SPEC.md)
-  interval-minutes: 5  # how often the upstream is checked
+  interval-minutes: 1  # how often the upstream is checked
   notify: C0CSXFQ7BPG  # Slack channel for update notices
