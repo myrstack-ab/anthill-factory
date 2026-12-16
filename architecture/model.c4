@@ -1,0 +1,105 @@
+// Starter spec, read from the code and traces by portal (no AI).
+// It says what exists. Add what the code can't: domains, your names,
+// rules, and what you plan to build.
+// Conventions: https://getportal.build/skills/portal-architecture/SKILL.md
+model {
+  system = domain 'anthill-factory' {
+    anthill_factory = service 'anthill-factory' {  // package.json
+      technology 'TypeScript'
+      metadata {
+        code 'scratch/**, src/**'
+        otel_service 'anthill-factory'
+        resource 'anthill-factory'
+      }
+      scratch = component 'scratch' {
+        metadata {
+          code 'scratch/**'
+        }
+      }
+      src = component 'src' {
+        metadata {
+          code 'src/*'
+        }
+      }
+      agents = component 'agents' {
+        metadata {
+          code 'src/agents/**'
+        }
+      }
+      channel = component 'channel' {
+        metadata {
+          code 'src/channel/**'
+        }
+      }
+      git = component 'git' {
+        metadata {
+          code 'src/git/**'
+        }
+      }
+      pipeline = component 'pipeline' {
+        metadata {
+          code 'src/pipeline/**'
+        }
+      }
+      runs = component 'runs' {
+        metadata {
+          code 'src/runs/**'
+        }
+      }
+      steps = component 'steps' {
+        metadata {
+          code 'src/steps/**'
+        }
+      }
+      tasks = component 'tasks' {
+        metadata {
+          code 'src/tasks/**'
+        }
+      }
+      watch = component 'watch' {
+        metadata {
+          code 'src/watch/**'
+        }
+      }
+    }
+  }
+
+  src -> agents
+  src -> channel
+  src -> pipeline
+  src -> runs
+  src -> steps
+  src -> tasks
+  agents -> src
+  git -> src
+  pipeline -> src
+  pipeline -> channel
+  pipeline -> git
+  pipeline -> runs
+  pipeline -> steps
+  pipeline -> tasks
+  runs -> src
+  steps -> src
+  steps -> agents
+  steps -> channel
+  steps -> git
+  tasks -> src
+  watch -> src
+  watch -> channel
+}
+
+// Portal's vocabulary: the kinds it draws and the connection kinds it checks. If you remove one, portal
+// supplies it when it reads the spec, so the map still draws. Add your own kinds beside these if you like.
+specification {
+  element domain
+  element service
+  element event
+  element datastore
+  element infra
+  element component
+  relationship request
+  relationship publishes
+  relationship consumes
+  relationship reads
+  relationship writes
+}
