@@ -67,8 +67,8 @@ it needs no public URL.
 | `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
-| `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off` | The model of the `implement`, `plan`, `sketch` and `investigate` steps and of the agent that reads sign-off answers; optional, default `sonnet`, `opus`, `sonnet`, `sonnet` and `haiku`. |
-| `models.classify`, `.controller` | The model that classifies a mention naming a task key, and the Controller agent; optional, default `haiku` and `sonnet`. |
+| `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
@@ -144,6 +144,11 @@ infrastructure, new dependencies, UX design, product ambiguity or matters of tas
 larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
+A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
+or a **controller** request (below). A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
+straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
+the router fails or is unsure it treats the request as a change.
+
 A third flow, `investigate` (judge, then one step), answers a question about the project. Mention the
 bot with a question such as "How big is the button and when does the user see it?" (not "Can we make
 the button bigger?", which is a change request). A read-only Sonnet agent reads the repository's
@@ -154,8 +159,8 @@ branch, commit or pull request is made, and the task ends `done`.
 ## Controlling a filed task
 
 To run an already filed task again, mention the bot and name the task's key, for example
-"@bot force FAC-12 from the plan step". A mention that names a key is first classified; a request to
-run, re-run, resume, force or change a parameter of a filed task is a **Controller** request. It files
+"@bot force FAC-12 from the plan step". The router classifies a request to
+run, re-run, resume, force or change a parameter of a filed task as a **Controller** request. It files
 nothing and does not re-run the thread's other tasks. A mention with no key is a change request as
 before, so name the key ("re-run FAC-12", not "re-run this").
 

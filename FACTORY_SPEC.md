@@ -57,12 +57,12 @@ config file (§8).
   `auto: no` question) files nothing: `extract` sees the thread's tasks and
   does not list answers to them as requests; the answer reaches the task
   through its re-run.
-- A mention that names a filed task by key (`FAC-12`) is classified first
-  (`classify`, §4.2). A **Controller** request (run, re-run, force, resume or
-  change a parameter of a filed task) files nothing and does not re-run the
-  thread's other tasks; it goes to the `controller` agent and the run it asks
-  for is started by the harness (§4.2). A mention without a key is a change
-  request and calls no classifier.
+- Every mention is classified first by the `router` (§4.2). A **Controller**
+  request (run, re-run, force, resume or change a parameter of a filed task it
+  names by key, e.g. `FAC-12`) files nothing and does not re-run the thread's
+  other tasks; it goes to the `controller` agent and the run it asks for is
+  started by the harness (§4.2). A mention without a key is never a Controller
+  request.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
@@ -117,6 +117,33 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 
 ### 4.2 Two pipelines
 
+**The router.** The thread pipeline's step `router` runs right after `read-thread`. One agent call
+(model `models.router`, default `haiku`, access `none`; it sees the thread, the thread's existing
+tasks, the ts of the mentioning message and the task keys that message names) classifies the request as exactly one of three types, and
+the thread pipeline runs only that type's sequence (`SEQUENCES` in `src/types.ts`; `runPipeline`
+option `includes`; a step no sequence lists runs in all):
+
+| Type | Thread steps | Then |
+|---|---|---|
+| `change` | read-thread, router, extract, file | the task pipeline below, unchanged: `judge` still picks one-shot or solution |
+| `question` | read-thread, router, investigate | nothing: no `extract`, no `judge`, no task file, no task run |
+| `controller` | read-thread, router, controller | the runs the `controller` agent recorded, each from its named step (below) |
+
+`question` is only for a request that wants information the project's files could answer;
+`controller` only for a request to run, re-run, resume, force or change a parameter of a filed task
+the mentioning message names by key (the triggering message is the one whose ts is the mention's, else
+the thread's last; keys are `<task-prefix>-<n>`, case-insensitive); sign-off answers, feedback and new
+requests that merely mention a key are `change`. `change` is everything else (a change request, a mix of both, feedback on an existing task, chatter,
+any doubt). A question is answered by the `investigate` step below, which takes the mentioning
+message verbatim (with the thread) as its question and posts the answer with its sources and no
+`<ID>:` prefix. The router's output outside the three types, `controller` when the triggering
+message names no task key, an agent abort or error all fall back to
+`change` (a deliberate exception to "an agent abort ends the run"); the `router` artifact records
+`{ type, reason, fallback, costUsd }`. An empty thread is a `change` with no agent call. A completed
+question run posts nothing else, and a later question does not re-run the thread's blocked, waiting
+or `auto: no` tasks. The task flow `investigate` below stays for questions mixed with a change and
+for questions the router sent down the change path.
+
 **Flows.** A flow is a named, ordered list of step names (`FLOWS` in
 `src/types.ts`). `judge` picks the flow of a task (`flow: one-shot` or
 `flow: solution` or `flow: investigate` in the task file, §5); the task pipeline runs only the steps
@@ -152,7 +179,7 @@ for `{ answer, sources }`. The agent answers only from facts observed in the
 repository's source, docs, config or other files: no internet research, no
 speculation or theorizing; it says when the files do not hold the answer. The step
 writes the artifact `investigate` and posts `<ID>: <answer>` and `Sources: <path:line>, …`
-to the thread; an empty answer aborts. No branch, commit or pull request is made,
+to the thread (without the `<ID>: ` prefix when a `question` run has no task); an empty answer aborts. No branch, commit or pull request is made,
 and the run ends with status `done` and the log line `<run>: question answered`
 (also in dry-run).
 
@@ -161,10 +188,10 @@ and the run ends with status `done` and the log line `<run>: question answered`
 | Step | Kind | Does |
 |---|---|---|
 | `read-thread` | harness | Fetches the thread messages; writes `thread`. |
-| `classify` | agent, no tools (only when the triggering message names a task key) | The triggering message is the thread message whose ts is the mention's (else the last). With no `<task-prefix>-<n>` key in it the type is `change` and no agent is called. With a key, an agent (model `models.classify`) returns `{ type: 'change' \| 'controller', reason }`: `controller` only for a request to run, re-run, resume, force or change a parameter of a filed task; sign-off answers, feedback and new requests that merely mention a key are `change`. Sets `ctx.requestType`; writes `classify`. `REQUEST_STEPS` lists the steps each type runs: `change` read-thread, classify, extract, file; `controller` read-thread, classify, controller. |
+| `router` | agent, no tools | Classifies the request as `change`, `question` or `controller` (above). Sets `ctx.requestType`; writes `router`. |
 | `extract` | agent, no tools | Lists the requests in the thread (change requests, and questions about the project that its files could answer), each with its source message ts, a title, a `type` (§5) and a description. It receives the thread's existing tasks (id, title, status, source message ts, `auto`, and for a `waiting` task its `waitingFor` and `postedAt` from `suspended.json`) and lists only new change requests: a message that answers or gives feedback on an existing task (a sign-off answer, an answer after `auto: no`) is not a request. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
 | `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (`blocked`, `waiting`, or `triaged` with `auto: no`; §3). Neither → `stop` ("no new requests"). |
-
+| `investigate` | agent, read | Runs only for a `question` request: answers the mentioning message (below). Writes `investigate`. |
 | `controller` | agent, tools `get_task`, `update_task`, `resume_task` only | Runs only for a `controller` request. See below. Writes `controller`. |
 
 **Controller.** The agent (model `models.controller`, access `none`, no `cwd`) has no
@@ -789,8 +816,8 @@ models:                # model per agent step
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
   sign-off: haiku      # optional, default haiku (both sign-off gates)
-  classify: haiku      # optional, default haiku
-  controller: sonnet   # optional, default sonnet
+  router: haiku        # optional, default haiku (the request router, §4.2)
+  controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
@@ -828,7 +855,7 @@ limits:                       # files and lines are raised by the `solution` flo
 
 | Step | Access | Output |
 |---|---|---|
-| `classify` | none | `{ type: 'change' \| 'controller'; reason: string }` |
+| `router` | none | `{ type: 'change' \| 'question' \| 'controller'; reason: string }` (§4.2) |
 | `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
@@ -840,8 +867,8 @@ limits:                       # files and lines are raised by the `solution` flo
 | `investigate` | read (project clone) | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `plan`,
-`sketch`, `investigate` and `sign-off` default to `sonnet`, `opus`, `sonnet`, `sonnet` and `haiku` when
-it names none.
+`sketch`, `investigate`, `sign-off`, `router` and `controller` default to `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
+`haiku` and `sonnet` when it names none.
 
 Access levels grant these built-in tools; every level but `none` needs `cwd`:
 
@@ -963,11 +990,11 @@ src/
   render/render.ts      renderToPng: an html or svg file to a PNG in headless Chromium
   agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
-  steps/classify.ts     classify a mention: change or controller
+  steps/router.ts       classify a mention: change, question or controller
   steps/controller.ts   the controller agent, its three tools, the thread message
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review
-  prompts/<step>.md     classify, controller, extract, judge, plan, sketch, sign-off, implement, review, investigate
+  prompts/<step>.md     router, controller, extract, judge, plan, sketch, sign-off, implement, review, investigate
   report.ts             render report.md
   metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task

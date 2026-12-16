@@ -42,14 +42,6 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
 /** The flow of a task with none recorded. */
 export const DEFAULT_FLOW: FlowName = 'solution';
 
-/** The request types a mention is classified as (FACTORY_SPEC §4.2); each has an ordered list of thread steps. */
-export const REQUEST_TYPES = ['change', 'controller'] as const;
-export type RequestType = (typeof REQUEST_TYPES)[number];
-export const REQUEST_STEPS: Readonly<Record<RequestType, readonly string[]>> = {
-  change: ['read-thread', 'classify', 'extract', 'file'],
-  controller: ['read-thread', 'classify', 'controller'],
-};
-
 export interface SizeLimits {
   files: number;
   lines: number;
@@ -63,6 +55,18 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
   if (raised === undefined) return { files: limits.files, lines: limits.lines };
   return { files: Math.max(limits.files, raised.files), lines: Math.max(limits.lines, raised.lines) };
 }
+
+/** The request types the router picks between (FACTORY_SPEC §4.2). */
+export const REQUEST_TYPES = ['change', 'question', 'controller'] as const;
+export type RequestType = (typeof REQUEST_TYPES)[number];
+/** The type of a request the router could not classify. */
+export const DEFAULT_REQUEST_TYPE: RequestType = 'change';
+/** Each request type's thread-pipeline steps. */
+export const SEQUENCES: Readonly<Record<RequestType, readonly string[]>> = {
+  change: ['read-thread', 'router', 'extract', 'file'],
+  question: ['read-thread', 'router', 'investigate'],
+  controller: ['read-thread', 'router', 'controller'],
+};
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
 export type CriterionMethod = (typeof CRITERION_METHODS)[number];
@@ -151,9 +155,9 @@ export interface RunContext {
   tasks: TaskStore;
   agents: AgentRunner;
   run: RunDir;
-  /** Thread pipeline only: the ts of the mention that triggered the run. */
+  /** Thread pipeline only: the ts of the message that triggered the run. */
   mentionTs?: string;
-  /** Thread pipeline only: set by `classify`; absent means `change`. */
+  /** Thread pipeline only: set by `router`. */
   requestType?: RequestType;
   /** Task pipeline only. */
   task?: Task;

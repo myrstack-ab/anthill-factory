@@ -1,26 +1,39 @@
 import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
-import { classifyStep } from '../steps/classify.js';
 import { controllerMessage, controllerStep } from '../steps/controller.js';
 import type { ControllerArtifact } from '../steps/controller.js';
+import { createInvestigateStep } from '../steps/investigate.js';
+import { routerStep } from '../steps/router.js';
 import { extractStep } from '../steps/extract.js';
 import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
-import { REQUEST_STEPS } from '../types.js';
-import type { RunContext, RunEnding, Step, Task } from '../types.js';
+import { DEFAULT_REQUEST_TYPE, SEQUENCES } from '../types.js';
+import type { RequestType, RunContext, RunEnding, Step, Task } from '../types.js';
 import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
 import type { PipelineDeps, TaskPipeline, TaskRunResult } from './task.js';
 
 /**
- * The thread pipeline as an ordered array (spec §4.2): read-thread, classify, extract, file,
- * controller. `REQUEST_STEPS` picks which of them a request runs: `change` the first four,
- * `controller` read-thread, classify and controller.
+ * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
+ * investigate, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(): Step[] {
-  return [readThreadStep, classifyStep, extractStep, fileStep, controllerStep];
+export function threadSteps(options: { remote?: string } = {}): Step[] {
+  return [
+    readThreadStep,
+    routerStep,
+    extractStep,
+    fileStep,
+    createInvestigateStep(options.remote !== undefined ? { remote: options.remote } : {}),
+    controllerStep,
+  ];
+}
+
+/** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
+export function inSequence(type: RequestType, step: string): boolean {
+  const all = Object.values(SEQUENCES);
+  return SEQUENCES[type].includes(step) || !all.some((names) => names.includes(step));
 }
 
 export const NOTHING_TO_ACT_ON_MESSAGE = 'Nothing to act on in this thread.';
@@ -108,7 +121,7 @@ export interface ThreadPipeline {
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
-  steps: Step[] = threadSteps(),
+  steps: Step[] = threadSteps(deps),
   taskPipeline: TaskPipeline = createTaskPipeline(deps),
 ): ThreadPipeline {
   const tasks = tasksOf(deps);
@@ -144,19 +157,16 @@ export function createThreadPipeline(
           agents: deps.agents,
           run,
           rewinds: 0,
-          mentionTs: options.runTs ?? thread.threadTs,
+          ...(options.runTs !== undefined ? { mentionTs: options.runTs } : {}),
         };
         ending = await runPipeline(steps, ctx, {
-          includes: (step) => {
-            const all = Object.values(REQUEST_STEPS);
-            if (!all.some((names) => names.includes(step.name))) return true;
-            return REQUEST_STEPS[ctx.requestType ?? 'change'].includes(step.name);
-          },
+          includes: (step) => inSequence(ctx.requestType ?? DEFAULT_REQUEST_TYPE, step.name),
         });
-        if (ending.kind === 'completed' && ctx.requestType === 'controller') {
+        const type = ctx.requestType ?? DEFAULT_REQUEST_TYPE;
+        if (ending.kind === 'completed' && type === 'controller') {
           controller = await run.read<ControllerArtifact>('controller');
           retried = controller.resumes.map((r) => r.taskId);
-        } else if (ending.kind === 'completed') {
+        } else if (ending.kind === 'completed' && type === 'change') {
           const artifact = await run.read<FiledArtifact>('filed');
           filed = artifact.taskIds;
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));

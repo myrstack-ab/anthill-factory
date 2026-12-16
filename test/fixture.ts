@@ -414,6 +414,8 @@ export function scriptedAgents(): ScriptedAgents {
     remaining: (step) => queues.get(step)?.length ?? 0,
     async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
       const request = req as unknown as AnyAgentRequest;
+      // An unqueued router call answers `change` and is left out of `calls`: tests that do not care about routing stay as they are.
+      if (req.step === 'router' && !queues.get('router')?.length) return okResult({ type: 'change', reason: 'default' }, 0) as AgentResult<T>;
       calls.push(request);
       const next = queues.get(req.step)?.shift();
       if (next === undefined) throw new Error(`scripted agents: no result queued for step ${req.step}`);
@@ -422,6 +424,11 @@ export function scriptedAgents(): ScriptedAgents {
     },
   };
   return agents;
+}
+
+/** The `router` agent's answer. */
+export function routed(type: string, reason = 'test'): AnyAgentResult {
+  return okResult({ type, reason });
 }
 
 /** An agent `ok` result. */

@@ -13,7 +13,7 @@ import { repoPath, worktreePath } from '../../src/git/workspace.js';
 import { blockedTasksOf, parseTaskSource, rerunTasksOf, taskSource } from '../../src/steps/file.js';
 import type { FiledArtifact } from '../../src/steps/file.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
-import { openRunDir } from '../../src/runs/rundir.js';
+import { createThreadRunDir, openRunDir } from '../../src/runs/rundir.js';
 import type { RunEnding, Step, TaskStatus } from '../../src/types.js';
 import { createWorkDir, readSuspended } from '../../src/work/workdir.js';
 import {
@@ -31,12 +31,14 @@ import {
   longReason,
   makeFixture,
   normPath,
+  okResult as okResultOf,
   originHead,
   pipelineDeps,
   planned,
   postTexts,
   request,
   reviewed,
+  routed,
   scriptedAgents,
   THREAD,
   TS1,
@@ -111,10 +113,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, classify, extract, file, controller', () => {
+  it('is the ordered array read-thread, router, extract, file, investigate, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'classify', 'extract', 'file', 'controller'],
+      ['read-thread', 'router', 'extract', 'file', 'investigate', 'controller'],
     );
   });
 });
@@ -173,7 +175,7 @@ describe('thread pipeline — nothing to act on (spec §4.2 extract, §4.3)', ()
     assert.deepEqual(await run.read('ending'), result.ending);
     assert.deepEqual(
       (await run.timeline()).map((entry) => entry.step),
-      ['read-thread', 'classify', 'extract'],
+      ['read-thread', 'router', 'extract'],
     );
   });
 });
@@ -853,7 +855,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const timeline = await run.timeline();
     assert.deepEqual(
       timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['read-thread:continue', 'classify:continue', 'extract:stop'],
+      ['read-thread:continue', 'router:continue', 'extract:stop'],
     );
     assert.equal(existsSync(join(second.runDir ?? '', 'filed.json')), false);
     assert.equal((await fx.tasks.list()).length, 2);
@@ -1558,5 +1560,61 @@ describe('both pipelines end to end — a later mention resumes a waiting task a
     assert.equal(await readSuspended(createWorkDir(fx.home, 'FAC-1')), undefined);
     assert.notEqual((await fx.tasks.read('FAC-1')).status, 'waiting');
     assert.equal(at(postTexts(fx), 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
+  });
+});
+
+describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
+  it('a change runs read-thread, router, extract, file and then the tasks', async () => {
+    const { fx, agents, taskPipeline, pipeline } = await filingRig('thread-route-change');
+    agents.queue('router', routed('change')).queue('extract', extracted(request(TS1)));
+    const result = await pipeline.run(THREAD);
+    assert.equal(result.ending.kind, 'completed');
+    assert.deepEqual(agents.order(), ['router', 'extract']);
+    assert.equal(agents.callsTo('router').length, 1);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'extract', 'file']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1']);
+    assert.equal((await fx.tasks.list()).length, 1);
+  });
+
+  async function questionRig(label: string, answer: AgentScript) {
+    const rig = await filingRig(label, [{ ts: TS1, user: 'U1', text: 'How big is the button? QUESTION-MARKER-9' }]);
+    rig.agents.queue('router', routed('question')).queue('investigate', answer);
+    const pipeline = createThreadPipeline(pipelineDeps(rig.fx, rig.agents), threadSteps({ remote: rig.fx.origin }), rig.taskPipeline);
+    return { ...rig, pipeline };
+  }
+
+  it('a question goes straight to investigate: no extract, no judge, no task, one post', async () => {
+    const { fx, agents, taskPipeline, pipeline } = await questionRig('thread-route-question', okResultOf({ answer: 'It is 40px.', sources: ['a.css:3'] }));
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.deepEqual(agents.order(), ['router', 'investigate']);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'investigate']);
+    assert.deepEqual(await fx.tasks.list(), []);
+    assert.deepEqual(result.filed, []);
+    assert.deepEqual(result.tasks, []);
+    assert.deepEqual(taskPipeline.ran, []);
+    assert.deepEqual(postTexts(fx).length, 1);
+    assert.match(at(postTexts(fx), 0), /^It is 40px\.\n\nSources: a\.css:3/);
+    assert.match(dataBlocks(at(agents.callsTo('investigate'), 0).prompt, 'task').join('\n'), /QUESTION-MARKER-9/);
+  });
+
+  it('a question leaves a waiting task of the thread untouched, and an old filed.json starts nothing', async () => {
+    const { fx, agents, taskPipeline, pipeline } = await questionRig('thread-route-question-old', okResultOf({ answer: 'A.', sources: [] }));
+    const waiting = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: taskSource(THREAD, TS1), description: 'd' });
+    await fx.tasks.update(waiting.id, { status: 'waiting' });
+    const dir = await createThreadRunDir(fx.home, TS1);
+    await dir.write('filed', { taskIds: ['FAC-9'], retry: [waiting.id] });
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'completed');
+    assert.deepEqual(taskPipeline.ran, []);
+    assert.equal((await fx.tasks.read(waiting.id)).status, 'waiting');
+    assert.deepEqual(agents.order(), ['router', 'investigate']);
+  });
+
+  it('an investigate abort posts its reason', async () => {
+    const { fx, pipeline } = await questionRig('thread-route-question-abort', { kind: 'abort', reason: 'unreadable' });
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'aborted');
+    assert.match(at(postTexts(fx), 0), /^Could not process this thread: investigate — investigate gave up: unreadable/);
   });
 });

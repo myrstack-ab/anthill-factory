@@ -6,7 +6,7 @@ import { callAgent, dataBlock, projectVars } from '../agents/prompt.js';
 import { DEFAULT_FLOW, FLOW_NAMES, FLOWS } from '../types.js';
 import type { FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
-import { taskKeysIn, triggerMessage } from './classify.js';
+import { taskKeysIn, triggerMessage } from './router.js';
 import { parseTaskSource } from './file.js';
 import type { ThreadArtifact } from './read-thread.js';
 

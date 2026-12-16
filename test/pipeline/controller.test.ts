@@ -82,36 +82,38 @@ async function afterDeclined(label: string, secondText: string): Promise<Rig> {
 }
 
 describe('controller request — routing (FAC-14)', () => {
-  it('a request classified as controller runs read-thread, classify, controller; extract and judge are not called, nothing is filed', async () => {
+  it('a request classified as controller runs read-thread, router, controller; extract and judge are not called, nothing is filed', async () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-route', 'force FAC-1');
     const before = agents.calls.length;
-    agents.queue('classify', okResult({ type: 'controller', reason: 'force' })).queue('controller', okResult({ reply: 'Nothing to change.' }));
+    agents.queue('router', okResult({ type: 'controller', reason: 'force' })).queue('controller', okResult({ reply: 'Nothing to change.' }));
     const result = await pipeline.run(THREAD, { runTs: TS2 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
-    assert.deepEqual(agents.order().slice(before), ['classify', 'controller']);
+    assert.deepEqual(agents.order().slice(before), ['router', 'controller']);
     assert.deepEqual(result.filed, []);
     assert.deepEqual(result.retried, []);
     assert.deepEqual(result.tasks, []);
     assert.equal((await fx.tasks.list()).length, 1);
     const timeline = await (await openRunDir(result.runDir ?? '')).timeline();
-    assert.deepEqual(timeline.map((e) => e.step), ['read-thread', 'classify', 'controller']);
+    assert.deepEqual(timeline.map((e) => e.step), ['read-thread', 'router', 'controller']);
     assert.equal(postTexts(fx).at(-1), 'Nothing to change.');
   });
 
   it('the same mention classified as change goes through extract', async () => {
     const { agents, pipeline } = await afterDeclined('ctl-route-change', 'FAC-1 go');
-    agents.queue('classify', okResult({ type: 'change', reason: 'answer' })).queue('extract', extracted());
+    agents.queue('router', okResult({ type: 'change', reason: 'answer' })).queue('extract', extracted());
     const result = await pipeline.run(THREAD, { runTs: TS2 });
-    assert.equal(agents.callsTo('classify').length, 1);
+    assert.equal(agents.callsTo('router').length, 1);
     assert.equal(agents.callsTo('extract').length, 2);
     assert.equal(result.ending.step === 'extract' || result.ending.kind === 'completed', true);
   });
 
-  it('a mention without a key calls no classifier', async () => {
+  it('a controller answer for a mention without a task key falls back to change: extract runs, controller does not', async () => {
     const { agents, pipeline } = await afterDeclined('ctl-route-nokey', 'please also greet the moon');
-    agents.queue('extract', extracted());
+    agents.queue('router', okResult({ type: 'controller', reason: 'confused' })).queue('extract', extracted());
     await pipeline.run(THREAD, { runTs: TS2 });
-    assert.equal(agents.callsTo('classify').length, 0);
+    assert.equal(agents.callsTo('router').length, 1);
+    assert.equal(agents.callsTo('extract').length, 2);
+    assert.equal(agents.callsTo('controller').length, 0);
   });
 });
 
@@ -120,7 +122,7 @@ describe('controller request — resuming (FAC-14)', () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-force', 'force FAC-1 from the plan step');
     const judgeCalls = agents.callsTo('judge').length;
     agents
-      .queue('classify', okResult({ type: 'controller', reason: 'force' }))
+      .queue('router', okResult({ type: 'controller', reason: 'force' }))
       .queue(
         'controller',
         controlling(
@@ -157,7 +159,7 @@ describe('controller request — resuming (FAC-14)', () => {
     const work = createWorkDir(fx.home, 'FAC-1');
     await work.write('spec', '# Old spec');
     agents
-      .queue('classify', okResult({ type: 'controller', reason: 'rerun' }))
+      .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
       .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan' }]]))
       .queue('plan', planned({ needed: false }))
       .queue('implement', implementing(GOOD_CHANGE))
@@ -176,7 +178,7 @@ describe('controller request — resuming (FAC-14)', () => {
     await work.write('spec', '# Old spec');
     await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'plan sign-off', postedAt: TS2 });
     agents
-      .queue('classify', okResult({ type: 'controller', reason: 'rerun' }))
+      .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
       .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan' }]]))
       .queue('plan', planned({ needed: true }));
     const result = await pipeline.run(THREAD, { runTs: TS3 });
@@ -188,7 +190,7 @@ describe('controller request — resuming (FAC-14)', () => {
   it('an agent abort starts no run', async () => {
     const { agents, pipeline, fx } = await afterDeclined('ctl-abort', 'force FAC-1');
     agents
-      .queue('classify', okResult({ type: 'controller', reason: 'force' }))
+      .queue('router', okResult({ type: 'controller', reason: 'force' }))
       .queue('controller', async (req) => {
         const tools = req.tools as SdkTool[];
         await tools.find((t) => t.name === 'update_task')!.handler({ key: 'FAC-1', field: 'auto', value: 'yes' }, {});
