@@ -9,7 +9,7 @@ import type { Channel } from '../../src/channel/channel.js';
 import type { ProjectConfig } from '../../src/config.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
 import { createRunMetrics, metricsSummary, type MetricsSnapshot } from '../../src/metrics.js';
-import { createTaskPipeline, exitLogLine, taskEndingMessage, taskSteps } from '../../src/pipeline/task.js';
+import { createTaskPipeline, exitLogLine, inFlow, taskEndingMessage, taskSteps } from '../../src/pipeline/task.js';
 import type { TaskRunResult } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
@@ -23,7 +23,8 @@ import { createPrepareStep } from '../../src/steps/prepare.js';
 import type { BaselineArtifact } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
-import type { RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
+import { FLOWS, flowLimits } from '../../src/types.js';
+import type { FlowName, RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   countingCommand,
@@ -173,6 +174,110 @@ describe('task pipeline — its steps (spec §4.2)', () => {
       taskSteps().map((step) => step.name),
       ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
+  });
+});
+
+/** The `judge` answer that picks a flow (FACTORY_SPEC §4.2). */
+function judgedFlow(name: FlowName): AgentScript {
+  return okResult({
+    auto: true,
+    reason: 'A routine change.',
+    criteria: DEFAULT_CRITERIA,
+    plan: { sketch: 'none', reason: 'Routine.' },
+    flow: { name, reason: `FLOW-${name}` },
+  });
+}
+
+describe('flows (FACTORY_SPEC §4.2)', () => {
+  const names = (flow: FlowName): string => FLOWS[flow].join(' ');
+
+  it('one-shot and solution are ordered lists of step names', () => {
+    assert.equal(names('one-shot'), 'judge prepare implement gates prove review open-pr report');
+    assert.equal(
+      names('solution'),
+      'judge plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
+    );
+    const all = taskSteps().map((step) => step.name);
+    assert.deepEqual([...FLOWS.solution], all);
+    assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);
+  });
+
+  it('inFlow: a step in no flow runs in every flow', () => {
+    assert.equal(inFlow('one-shot', 'plan'), false);
+    assert.equal(inFlow('solution', 'plan'), true);
+    assert.equal(inFlow('one-shot', 'boom'), true);
+  });
+
+  it('flowLimits: one-shot and no flow keep the project; solution raises to 50 and 5000; a higher project value stays', () => {
+    const project = { files: 10, lines: 400 };
+    assert.deepEqual(flowLimits(undefined, project), project);
+    assert.deepEqual(flowLimits('one-shot', project), project);
+    assert.deepEqual(flowLimits('solution', project), { files: 50, lines: 5000 });
+    assert.deepEqual(flowLimits('solution', { files: 80, lines: 100 }), { files: 80, lines: 5000 });
+    assert.deepEqual(flowLimits('solution', flowLimits('solution', project)), flowLimits('solution', project));
+  });
+
+  it('a one-shot task runs the eight one-shot steps and asks no plan agent', async () => {
+    const flow = await drive('flow-one-shot', (agents) => {
+      agents.queue('judge', judgedFlow('one-shot')).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    });
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(flow.timeline.map((entry) => entry.step), [...FLOWS['one-shot']]);
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'implement', 'review']);
+    assert.equal(flow.task.flow, 'one-shot');
+  });
+
+  it('a solution task runs all twelve steps; optional steps continue at once', async () => {
+    const flow = await drive('flow-solution', (agents) => {
+      agents
+        .queue('judge', judgedFlow('solution')).queue('plan', planned({ needed: false }))
+        .queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    });
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(flow.timeline.map((entry) => entry.step), [...FLOWS.solution]);
+    assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
+    assert.equal(flow.task.flow, 'solution');
+  });
+
+  it('a waiting task switched to one-shot resumes past the sign-off and clears suspended.json', async () => {
+    const fx = await fixture('flow-switch');
+    const task = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: 'd' });
+    await fx.tasks.update(task.id, { status: 'waiting', flow: 'one-shot', auto: true });
+    const work = createWorkDir(fx.home, task.id);
+    await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'a person' });
+    const agents = scriptedAgents().queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed());
+    const run = await createTaskPipeline(pipelineDeps(fx, agents)).run(task.id, THREAD);
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    assert.equal(await readSuspended(work), undefined);
+    const timeline = await (await openRunDir(run.runDir ?? '')).timeline();
+    assert.deepEqual(timeline.map((entry) => entry.step), ['prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report']);
+  });
+
+  describe('size limits follow the flow', () => {
+    const sixFiles = implementing({ write: { ...GOOD_CHANGE.write, 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n', 'd.txt': 'd\n' } });
+    const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 0, stepTimeoutMinutes: 1 } });
+
+    it('one-shot keeps the project limit: the size gate fails at 5 files', async () => {
+      const flow = await drive('flow-size-one-shot', (agents) => agents.queue('judge', judgedFlow('one-shot')).queue('implement', sixFiles), { project });
+      assert.equal(flow.run.ending.kind, 'aborted');
+      assert.equal(flow.run.ending.step, 'gates');
+      const gates = await (await openRunDir(flow.run.runDir ?? '')).read<GatesArtifact>('gates');
+      assert.match(JSON.stringify(gates), /\(limit 5\)/);
+    });
+
+    it('solution raises it to 50 files and 5000 lines in the gate and in the implement prompt', async () => {
+      const flow = await drive(
+        'flow-size-solution',
+        (agents) => agents.queue('judge', judgedFlow('solution')).queue('plan', planned()).queue('implement', sixFiles).queue('review', reviewed()),
+        { project },
+      );
+      assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+      const gates = await (await openRunDir(flow.run.runDir ?? '')).read<GatesArtifact>('gates');
+      assert.match(JSON.stringify(gates), /\(limit 50\)/);
+      assert.match(JSON.stringify(gates), /\(limit 5000\)/);
+      const prompt = flow.agents.callsTo('implement')[0]?.prompt ?? '';
+      assert.ok(prompt.includes('50 files') && prompt.includes('5000 lines'), prompt);
+    });
   });
 });
 
@@ -1549,7 +1654,7 @@ describe('run metrics (spec §4.4)', () => {
 
   it('stopped: start and end tokens come from the SDK stream, an invalid output counts as a retry', async () => {
     // The judge schema requires the route (`plan`, FACTORY_SPEC §4.5).
-    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [], plan: { sketch: 'none', reason: 'Routine.' } });
+    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [], plan: { sketch: 'none', reason: 'Routine.' }, flow: { name: 'one-shot', reason: 'Simple.' } });
     const query = fakeQuery([says('a', 90, 1), says('b', 190, 5), ends({ nonsense: 1 })], [says('c', 140, 2), says('d', 290, 7), valid]);
     const { result, post, file } = await runSteps('metrics-sdk', undefined, createSdkAgentRunner({ stepTimeoutMs: 60_000, query }));
     assert.equal(result.ending.kind, 'stopped', JSON.stringify(result.ending));

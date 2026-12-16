@@ -21,7 +21,8 @@ config file (§8).
 1. **The harness decides the sequence.** A run is a fixed list of steps
    executed by the harness (ordinary TypeScript). Agents do bounded work
    inside a step and return structured output; they never choose the next
-   step.
+   step. `judge` only picks one of the configured flows (§4.2); the harness
+   runs the steps that flow lists.
 2. **Only the harness has side effects on the outside world.** Posting to
    Slack, committing, pushing a branch and opening a pull request are harness
    code. Agents are given no tool for any of them.
@@ -107,6 +108,25 @@ The runner returns a `RunEnding`:
 and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 
 ### 4.2 Two pipelines
+
+**Flows.** A flow is a named, ordered list of step names (`FLOWS` in
+`src/types.ts`). `judge` picks the flow of a task (`flow: one-shot` or
+`flow: solution` in the task file, §5); the task pipeline runs only the steps
+the task's flow lists (`runPipeline` option `includes`, checked before each
+step; a skipped step has no timeline or metrics entry). A task with no flow
+runs every step. A step that no flow lists (one a test inserts) runs in every flow.
+
+| Flow | Steps | Size limits |
+|---|---|---|
+| `one-shot` | judge, prepare, implement, gates, prove, review, open-pr, report | the project's `limits` |
+| `solution` | judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report | at least 50 files and 5000 lines |
+
+`one-shot` is for very straightforward changes with no product ambiguity.
+`solution` is for significant new abstractions, core infrastructure (database,
+webserver, application lifecycle), new dependencies, significant UX research
+or design, product ambiguity, or matters of taste a human should weigh in on.
+A one-shot answer becomes `solution` when mock-ups or a sign-off are due.
+A flow set in the task file stands.
 
 **Thread pipeline** — once per mention:
 
@@ -209,6 +229,8 @@ A metrics write error is logged and never fails the run. The facade is an
 interim stand-in for OpenTelemetry, which is to replace the file later.
 
 ### 4.5 Route: plan, sketches and sign-off gates
+
+The route applies to the `solution` flow (§4.2); `one-shot` has no plan, mock-ups or sign-off.
 
 A task's **route** is what happens before the build: `plan` writes the
 solution design the implementer follows; optional **sign-off gates** hold the
@@ -476,6 +498,7 @@ title: Empty state on the projects page has no call to action
 type: tweak
 status: triaged
 auto: yes
+flow: solution                  # optional: one-shot or solution (§4.2); judge sets it when undecided
 sketch: none
 signoff: no
 project: spark
@@ -605,7 +628,7 @@ the reason:
 - the request is unambiguous enough to write concrete, observable criteria;
 - at least one criterion is `test` or `inspect`;
 - the change is confined to the project repository and avoids protected paths;
-- the change plausibly fits the project's size limits.
+- the change plausibly fits the size limits of the chosen flow (§4.2).
 
 ### 7.2 Gates (harness)
 
@@ -626,7 +649,7 @@ as `<ID>: <title>`), in this order, stopping at the first failure:
 | Gate | Passes when |
 |---|---|
 | `change-exists` | the diff from the base commit is non-empty |
-| `size` | files changed ≤ `limits.files` and lines added + removed ≤ `limits.lines` |
+| `size` | files changed ≤ `limits.files` and lines added + removed ≤ `limits.lines`, as raised by the task's flow (§4.2) |
 | `protected` | no changed file matches a `protected` glob |
 | `tests-kept` | no file matching a `tests` glob is deleted |
 | `tests-added` | when any criterion has method `test`: the diff adds or modifies a file matching a `tests` glob |
@@ -746,7 +769,7 @@ commands:                     # each optional; an absent command is skipped
   test: go test ./...
 tests: ["**/*_test.go"]       # globs identifying test files
 protected: [".github/**", "**/.env*", "go.sum"]
-limits:
+limits:                       # files and lines are raised by the `solution` flow (§4.2)
   files: 10
   lines: 400
   rewinds: 2
@@ -755,6 +778,8 @@ limits:
 ```
 
 ## 9. Agents
+
+`judge` also returns `flow: { name: one-shot | solution, reason }` (§4.2); it is stored as the task's `flow`, logged as `judge: flow <name> — <reason>` and written to the `judge` artifact.
 
 | Step | Access | Output |
 |---|---|---|
@@ -969,6 +994,8 @@ so a step is inserted or replaced without touching the runner, and tests run
 the real pipelines with a scripted agent runner.
 
 ## 12. Testing
+
+Tests cover the flow lists, the judge's flow choice and the runner's `includes` option.
 
 `npm test` runs the suite (`node --import tsx --test "test/**/*.test.ts"`);
 `npm run typecheck` runs `tsc --noEmit`. Both must pass before a change to the

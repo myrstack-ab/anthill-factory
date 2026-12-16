@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { ensureClone, git, quoteArg } from '../git/workspace.js';
-import { CRITERION_METHODS, SKETCH_PLANS } from '../types.js';
-import type { CriterionMethod, RunContext, SketchPlan, Step, StepResult, Task } from '../types.js';
+import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
+import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
 import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
 import { stepTimeoutMs } from './gates.js';
@@ -16,6 +16,8 @@ export const judgeSchema = z.object({
   description: z.string().optional(),
   /** The route (FACTORY_SPEC §4.5): the `sketch` plan field as the agent decides it. */
   plan: z.object({ sketch: z.enum(SKETCH_PLANS), reason: z.string() }),
+  /** The flow (FACTORY_SPEC §4.2): the sequence of steps the task runs. */
+  flow: z.object({ name: z.enum(FLOW_NAMES), reason: z.string() }),
 });
 export type JudgeOutput = z.infer<typeof judgeSchema>;
 
@@ -35,6 +37,32 @@ export interface JudgeArtifact {
   description?: string;
   /** The `sketch` field after the step (decided by a person, by this run, or still undecided) and what this run wrote. */
   plan: { sketch?: SketchPlan; written: PlanDecision | null };
+  /** The flow on the task after the step, what this run wrote, and the agent's own answer. */
+  flow: { name?: FlowName; written: FlowDecision | null; agent?: { name: FlowName; reason: string } };
+}
+
+/** The flow one `judge` run wrote to a task. */
+export interface FlowDecision {
+  flow: FlowName;
+  reason: string;
+}
+
+/**
+ * The flow `judge` writes (FACTORY_SPEC §4.2). A decided `task.flow` stands; no answer writes nothing;
+ * an answer of `one-shot` becomes `solution` when mock-ups (`sketch` single or options) or a sign-off
+ * are due, which one-shot would drop; otherwise the answer is used.
+ */
+export function flowDecision(
+  task: Pick<Task, 'flow' | 'signoff'>,
+  answer: { name: FlowName; reason: string } | undefined,
+  sketch: SketchPlan | undefined,
+): FlowDecision | undefined {
+  if (task.flow !== undefined || answer === undefined) return undefined;
+  const reason = answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+  if (answer.name === 'one-shot' && (sketch === 'single' || sketch === 'options' || task.signoff === true)) {
+    return { flow: 'solution', reason: `mock-ups or a sign-off are due, which one-shot skips; the judge said: ${reason}` };
+  }
+  return { flow: answer.name, reason };
 }
 
 /** The plan field one `judge` run wrote to a task, and the Plan entry it appended. */
@@ -78,12 +106,23 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan'>): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits?: SizeLimits): string {
+  const size = (flow: FlowName): string => {
+    const l = flowLimits(flow, limits!);
+    return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
+  };
   const lines = [
+    task.flow === undefined
+      ? '- `flow`: undecided — decide it.'
+      : `- \`flow\`: ${task.flow} — decided; it stands whatever you answer.`,
     task.sketch === undefined
       ? '- `sketch`: undecided — decide it.'
       : `- \`sketch\`: ${task.sketch} — decided; it stands whatever you answer.`,
   ];
+  if (limits !== undefined) {
+    const flows = task.flow === undefined ? FLOW_NAMES : [task.flow];
+    lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
+  }
   if (task.plan !== undefined && task.plan.length > 0) {
     lines.push('', 'Earlier Plan entries:', ...task.plan.map((entry) => `- ${entry}`));
   }
@@ -144,7 +183,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
           ...projectVars(ctx.project),
           task: taskBlock(task),
           thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
-          planFields: planFieldsText(task),
+          planFields: planFieldsText(task, ctx.project.limits),
         },
       });
       if (!called.ok) return called.result;
@@ -172,16 +211,21 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const answer = (output as Partial<JudgeOutput>).plan;
       const plan = planDecision(task, answer);
       const planUpdate: TaskUpdate = plan !== undefined ? { sketch: plan.sketch } : {};
+      const flowAnswer = (output as Partial<JudgeOutput>).flow;
+      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch);
+      const flowUpdate: TaskUpdate = flow !== undefined ? { flow: flow.flow } : {};
 
       await ctx.tasks.setAcceptance(task.id, criteria);
       await ctx.tasks.update(task.id, {
         auto,
         status: 'triaged',
         ...planUpdate,
+        ...flowUpdate,
         ...(description !== undefined ? { description } : {}),
       });
       if (plan !== undefined) await ctx.tasks.appendPlan(task.id, plan.entry);
       if (description !== undefined) await ctx.tasks.appendLog(task.id, 'judge: description revised');
+      if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
       ctx.task = await ctx.tasks.appendLog(task.id, auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
 
       const artifact: JudgeArtifact = {
@@ -194,6 +238,11 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         plan: {
           ...(ctx.task.sketch !== undefined ? { sketch: ctx.task.sketch } : {}),
           written: plan ?? null,
+        },
+        flow: {
+          ...(ctx.task.flow !== undefined ? { name: ctx.task.flow } : {}),
+          written: flow ?? null,
+          ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
         },
       };
       await ctx.run.write('judge', artifact);

@@ -86,7 +86,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `commands.install`, `.build`, `.lint`, `.test` | Shell commands run in the repository; each is optional and an absent one is skipped. |
 | `tests` | Globs identifying test files. |
 | `protected` | Globs of files a change must not touch. |
-| `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. |
+| `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. The `solution` flow raises them to at least 50 files and 5000 lines. |
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
@@ -133,6 +133,15 @@ npm run factory -- attach <task-id> context|spec <path> [--config <factory.yml>]
 Attaches a document to the task. As its `context`, the `plan`, `sketch`, `implement` and `review`
 steps read it. As its `spec`, it is the solution design the build follows, and the `plan` step
 does not run.
+
+## Flows
+
+A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judge, prepare,
+implement, then the checks and the pull request) for very straightforward changes with no product
+ambiguity, or `solution` (adds the plan, sign-offs and mock-ups below) for new abstractions, core
+infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
+larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
+`flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 ## Plan, sketches and sign-off
 
