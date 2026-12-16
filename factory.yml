@@ -11,3 +11,6 @@ models:                # model per agent step
   implement: opus
   review: sonnet
 dry-run: false         # true: open-pr writes the report and skips push and PR
+watch:                 # npm run watch: self-updating run (WATCH_SPEC.md)
+  interval-minutes: 5  # how often the upstream is checked
+  notify: C0CSXFQ7BPG  # Slack channel for update notices

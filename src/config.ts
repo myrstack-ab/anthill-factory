@@ -22,17 +22,56 @@ export const factoryConfigSchema = z
       review: z.string().min(1),
     }),
     'dry-run': z.boolean().default(false),
+    watch: z
+      .strictObject({
+        /** How often `factory watch` checks the upstream branch. */
+        'interval-minutes': z.number().positive().default(5),
+        /** Slack channel id for the watch's update notices; absent: none. */
+        notify: z.string().min(1).optional(),
+      })
+      .optional(),
   })
-  .transform((c) => ({
-    home: c.home,
-    taskPrefix: c['task-prefix'],
-    slack: c.slack,
-    models: c.models,
-    dryRun: c['dry-run'],
-  }));
+  .transform((c) => {
+    const config: {
+      home: string;
+      taskPrefix: string;
+      slack: typeof c.slack;
+      models: typeof c.models;
+      dryRun: boolean;
+      watch?: WatchConfig;
+    } = {
+      home: c.home,
+      taskPrefix: c['task-prefix'],
+      slack: c.slack,
+      models: c.models,
+      dryRun: c['dry-run'],
+    };
+    if (c.watch !== undefined) {
+      config.watch = {
+        intervalMinutes: c.watch['interval-minutes'],
+        ...(c.watch.notify === undefined ? {} : { notify: c.watch.notify }),
+      };
+    }
+    return config;
+  });
+
+/** The `watch` section of factory.yml (see WATCH_SPEC.md). */
+export interface WatchConfig {
+  intervalMinutes: number;
+  /** Slack channel id for update notices. */
+  notify?: string;
+}
+
+/** The default upstream check interval of `factory watch`. */
+export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
 
 /** `home` is an absolute path once loaded with `loadFactoryConfig`. */
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
+
+/** The watch settings of a factory config, with the defaults for an absent `watch` section. */
+export function watchSettings(config: FactoryConfig): WatchConfig {
+  return config.watch ?? { intervalMinutes: DEFAULT_WATCH_INTERVAL_MINUTES };
+}
 
 // ---- projects/<name>.yml ----
 

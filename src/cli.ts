@@ -8,11 +8,15 @@ import {
   SLACK_APP_TOKEN,
   SLACK_BOT_TOKEN,
   SlackConfigError,
+  appendDeferredMention,
   createSlackListener,
   createSlackTokenChannel,
+  deferredMentionsPath,
+  isDrainMessage,
   readSlackTokens,
+  takeDeferredMentions,
 } from './channel/slack.js';
-import type { Mention } from './channel/slack.js';
+import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
@@ -215,7 +219,16 @@ async function slackCommand(args: string[]): Promise<number> {
     pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents }));
   }
 
+  // Mentions a drained predecessor recorded (WATCH_SPEC.md §3): queued ahead of new arrivals.
+  const deferredFile = deferredMentionsPath(factory.home);
+  const replay = await takeDeferredMentions(deferredFile, (line) => console.error(`${new Date().toISOString()} ${line}`));
+  if (replay.length > 0) out(`replaying ${replay.length} deferred mention(s)`);
+
   await listener.start({
+    async onDeferred(mention) {
+      await appendDeferredMention(deferredFile, mention);
+      out(`deferred ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} → ${deferredFile}`);
+    },
     async onReceived(mention) {
       const project = factory.slack.channels[mention.thread.channel];
       const waiting = listener.queue.pending;
@@ -232,17 +245,47 @@ async function slackCommand(args: string[]): Promise<number> {
       const result = await pipeline.run(mention.thread, { runTs: mention.messageTs });
       out(runLine(mention, result));
     },
-  });
+  }, replay);
   out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
 
-  await new Promise<void>((done) => {
-    process.once('SIGINT', done);
-    process.once('SIGTERM', done);
+  // Started by `factory watch` with an IPC channel (WATCH_SPEC.md §2).
+  const parent = process.send === undefined ? undefined : process;
+  void sendToParent({ type: 'ready' });
+
+  const reason = await new Promise<'signal' | 'drain'>((done) => {
+    process.once('SIGINT', () => done('signal'));
+    process.once('SIGTERM', () => done('signal'));
+    parent?.on('message', (message: unknown) => {
+      if (isDrainMessage(message)) done('drain');
+    });
   });
-  out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
-  await listener.stop();
-  await listener.queue.idle();
+
+  if (reason === 'drain') {
+    out(
+      `draining${listener.queue.pending > 0 ? ` — the run in flight finishes, queued mentions are deferred (${listener.queue.pending} running or queued)` : ''}`,
+    );
+    await listener.drain();
+    out('drained');
+    await sendToParent({ type: 'drained' });
+  } else {
+    out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
+    await listener.stop();
+    await listener.queue.idle();
+  }
+  if (process.connected) process.disconnect?.();
   return 0;
+}
+
+/** Sends a message to the parent process over IPC when there is one; resolves once it is handed over. */
+function sendToParent(message: ListenerMessage): Promise<void> {
+  return new Promise((done) => {
+    const send = process.send?.bind(process);
+    if (send === undefined || !process.connected) {
+      done();
+      return;
+    }
+    send(message, undefined, {}, () => done());
+  });
 }
 
 /** Runs the CLI and returns the process exit code: 0, 1 for a harness error, 2 for a usage or config error. */

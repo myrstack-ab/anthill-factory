@@ -37,28 +37,35 @@ one message from its parent:
 While draining, the Slack connection stays open, so a mention posted during a long run is
 recorded instead of lost.
 
-The listener sends `{ type: 'ready' }` to the parent once it is listening.
+The listener sends `{ type: 'ready' }` to the parent once it is listening. The watch sends
+`drain` only after `ready`: a drain requested earlier is held until `ready` arrives (or the
+listener exits).
 
 SIGINT / SIGTERM (Ctrl+C in the terminal reaches both processes) keeps its meaning for the
-listener: stop listening, finish the run in flight and the queued mentions, exit.
+listener: stop listening, finish the run in flight and the queued mentions, exit. A signal that
+arrives while the listener is draining leaves the drain to finish.
 
 ## 3. Deferred mentions
 
 `<home>/deferred-mentions.jsonl`, one JSON `Mention` per line (`thread`, `messageTs`, `user`, as
-the listener receives it). The `slack` command, after it starts listening, reads the file, queues
-each mention in file order ahead of new arrivals, and removes the file. A line that does not parse
-is logged and skipped. The file is in the factory home, so git ignores it.
+the listener receives it). The `slack` command, when it starts, reads the file and removes it;
+once the Slack client is initialised and before the Socket Mode connection opens, it queues each
+mention in file order, so they run ahead of every new arrival. Replayed mentions are not
+acknowledged again. A line that does not parse is logged and skipped. The file is in the factory
+home, so git ignores it.
 
 ## 4. Update cycle
 
-Every `watch.interval-minutes` (default 5) the watch checks for an update:
+The watch checks for an update once at start and then `watch.interval-minutes` (default 5)
+after each check ends; checks never overlap:
 
 1. `git fetch` the upstream of the checkout's current branch (`@{u}`). No upstream, a detached
    HEAD, or a fetch failure → log one line, skip this cycle.
 2. Compare `HEAD` with `@{u}`. Equal, or `@{u}` is not a descendant of `HEAD` (diverged or
    behind) → nothing to do; a diverged checkout is logged once per new `@{u}` sha.
 3. A working tree with uncommitted changes to tracked files → log once per `@{u}` sha, skip.
-4. A `@{u}` sha already refused (step 5) → skip.
+4. A `@{u}` sha already refused (step 5; refused in this process, or a
+   `<home>/watch/refused/<sha>.log` exists) → skip.
 5. **Verify** the new sha before touching the running factory: a temporary detached worktree
    of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
    `npm run typecheck` and `npm test`. Any failure → the sha is refused: log the command and the
@@ -66,7 +73,8 @@ Every `watch.interval-minutes` (default 5) the watch checks for an update:
    worktree. Success → remove the worktree, continue.
 6. **Drain**: send `{ type: 'drain' }`; wait for the listener to exit. There is no timeout:
    a run ends within its own step time limits.
-7. **Update**: `git merge --ff-only @{u}`. If `package-lock.json` changed between the old and
+7. **Update**: `git merge --ff-only <verified sha>` (the sha step 5 verified, even when `@{u}`
+   has moved since). If `package-lock.json` changed between the old and
    new `HEAD`, run `npm ci`. Failure → log, notify, and start the listener on whatever the
    checkout now holds (the next cycle retries).
 8. **Restart** the listener (§5) and notify `updated <old short sha> → <new short sha>`.
@@ -83,7 +91,8 @@ the new code.
   times in a row → the watch logs it and exits 2.
 - **Stopping the watch.** First Ctrl+C (SIGINT) or SIGTERM: the watch stops checking for
   updates and waits for the listener to exit (the listener got the same Ctrl+C from the
-  terminal; on SIGTERM to the watch alone, the watch sends `drain`). Then it exits 0. A second
+  terminal; on SIGTERM to the watch alone, the watch sends `drain`) and for an update check in
+  flight to end; the listener is not started again. Then it exits 0. A second
   Ctrl+C kills the listener and exits 1.
 
 ## 6. Notification

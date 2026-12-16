@@ -357,6 +357,9 @@ models:                # model per agent step
   implement: opus
   review: sonnet
 dry-run: false         # true: open-pr writes the report and skips push and PR
+watch:                 # optional: the self-updating run (§14)
+  interval-minutes: 5  # how often the upstream is checked (default 5)
+  notify: C0123ABCD    # Slack channel for update notices; omit for none
 ```
 
 Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
@@ -500,6 +503,10 @@ src/
   report.ts             render report.md
   retry.ts              runRetry(taskId, deps): a new run of one task
   cli.ts                `factory slack` | `factory run` | `factory retry`
+  watch/cli.ts          `npm run watch`: args, lock, signal handling, the check loop (§14)
+  watch/updater.ts      fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
+  watch/supervisor.ts   the listener child: spawn, drain over IPC, restart with backoff
+  watch/notify.ts       update notices via chat.postMessage over fetch
 test/                   mirrors src/; fixture.ts builds a temp remote repo, a fake
                         project and a scripted AgentRunner
 slack-app-manifest.yml  the Slack app definition
@@ -585,9 +592,24 @@ and the Slack connection and event delivery.
   implementer.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
-  process stops.
+  process stops on a signal. A drain requested by the watch (§14) records
+  them in the deferred-mentions file instead.
 - **Suspended runs.** `suspend` ends a run and records it; nothing resumes it.
 - **Pull request follow-up.** Nothing watches CI or the merge: a task stays
   `validation` until a person changes it.
 - **Detail lines.** Each line of an abort detail in a thread message is cut at
   300 characters; the `ending` artifact holds the full text.
+
+## 14. Watch
+
+`npm run watch [-- --config <factory.yml>]` runs `factory slack` as a child
+process with an IPC channel and keeps it on the newest verified commit of the
+checkout's upstream branch: it fetches every `watch.interval-minutes`,
+verifies a new upstream sha (`npm ci`, `npm run typecheck`, `npm test`) in a
+temporary worktree, drains the listener (the run in flight finishes, queued
+mentions go to `<home>/deferred-mentions.jsonl` and are replayed on the next
+start), fast-forwards the checkout and starts the listener again. A sha that
+fails verification is refused and never retried. The watch restarts a crashed
+listener with backoff, holds a single-instance lock in `<home>/watch/`, and
+posts update notices to `watch.notify`. The contract is
+[WATCH_SPEC.md](WATCH_SPEC.md).

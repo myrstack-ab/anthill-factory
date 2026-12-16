@@ -1,3 +1,5 @@
+import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
 import type { Channel, ThreadMessage, ThreadRef } from './channel.js';
@@ -229,12 +231,21 @@ export function mentionFrom(event: MentionEvent, channels: ReadonlySet<string>):
 }
 
 export interface MentionQueue {
-  /** Adds a job behind every job already queued. Never throws, never rejects. */
-  push(job: () => Promise<void>): void;
+  /**
+   * Adds a job behind every job already queued. Never throws, never rejects. When the job's turn
+   * comes while the queue is draining, `skip` runs instead of `job` (nothing runs without `skip`).
+   */
+  push(job: () => Promise<void>, skip?: () => Promise<void> | void): void;
   /** Jobs queued or running. */
   readonly pending: number;
   /** Resolves when every job queued so far has ended. */
   idle(): Promise<void>;
+  /**
+   * Stops starting jobs: the job in flight finishes; every job whose turn comes from now on,
+   * queued or pushed later, gets its `skip` instead. Irreversible.
+   */
+  drain(): void;
+  readonly draining: boolean;
 }
 
 /**
@@ -244,11 +255,15 @@ export interface MentionQueue {
 export function createMentionQueue(onError: (err: unknown) => void): MentionQueue {
   let tail: Promise<void> = Promise.resolve();
   let pending = 0;
+  let draining = false;
   return {
-    push(job) {
+    push(job, skip) {
       pending += 1;
       tail = tail
-        .then(job)
+        .then(async () => {
+          if (!draining) await job();
+          else if (skip !== undefined) await skip();
+        })
         .catch((err: unknown) => {
           try {
             onError(err);
@@ -266,6 +281,12 @@ export function createMentionQueue(onError: (err: unknown) => void): MentionQueu
     idle() {
       return tail;
     },
+    drain() {
+      draining = true;
+    },
+    get draining() {
+      return draining;
+    },
   };
 }
 
@@ -277,6 +298,160 @@ export interface MentionHandlers {
   onReceived?: (mention: Mention) => Promise<void>;
   /** Called from the queue: one mention at a time, in arrival order. A rejection is logged. */
   onMention: (mention: Mention) => Promise<void>;
+  /**
+   * Called from the queue instead of `onMention` once the listener is draining, for a mention
+   * that was queued and not started or that arrived during the drain. A rejection is logged.
+   */
+  onDeferred?: (mention: Mention) => Promise<void>;
+}
+
+/** Mention ids remembered to drop an event Slack delivers twice. */
+const DEDUPE_LIMIT = 1000;
+
+function describe(err: unknown): string {
+  return err instanceof Error ? (err.stack ?? err.message) : String(err);
+}
+
+/** The mention-intake core of the listener: dedupe, acknowledge, queue, replay and drain. No Slack. */
+export interface MentionIntake {
+  /** One `app_mention` event: ignored outside the channels or when already seen; else acknowledged and queued. */
+  receive(event: MentionEvent): Promise<void>;
+  /** Queues mentions (already acknowledged earlier) in order, without `onReceived`. */
+  replay(mentions: readonly Mention[]): void;
+  /** Drains the queue: the job in flight finishes, the rest go to `onDeferred`; resolves when the queue is idle. */
+  drain(): Promise<void>;
+}
+
+export interface MentionIntakeOptions {
+  channels: Iterable<string>;
+  queue: MentionQueue;
+  handlers: MentionHandlers;
+  log: (line: string) => void;
+}
+
+/** Builds the intake over a queue and the handlers. Effects: only the handlers and `log`. */
+export function createMentionIntake(options: MentionIntakeOptions): MentionIntake {
+  const { queue, handlers, log } = options;
+  const channels = new Set(options.channels);
+  const delivered = new Set<string>();
+
+  const remember = (key: string): boolean => {
+    if (delivered.has(key)) return false;
+    delivered.add(key);
+    if (delivered.size > DEDUPE_LIMIT) {
+      const oldest = delivered.values().next().value;
+      if (oldest !== undefined) delivered.delete(oldest);
+    }
+    return true;
+  };
+
+  const enqueue = (mention: Mention): void => {
+    queue.push(
+      () => handlers.onMention(mention),
+      handlers.onDeferred === undefined ? undefined : () => handlers.onDeferred!(mention),
+    );
+  };
+
+  return {
+    async receive(event) {
+      const mention = mentionFrom(event, channels);
+      if (mention === undefined) return;
+      const key = `${mention.thread.channel}/${mention.messageTs}`;
+      if (!remember(key)) return;
+      if (handlers.onReceived !== undefined) {
+        try {
+          await handlers.onReceived(mention);
+        } catch (err) {
+          log(`slack: could not acknowledge ${key} — ${describe(err)}`);
+        }
+      }
+      enqueue(mention);
+    },
+
+    replay(mentions) {
+      for (const mention of mentions) {
+        remember(`${mention.thread.channel}/${mention.messageTs}`);
+        enqueue(mention);
+      }
+    },
+
+    async drain() {
+      queue.drain();
+      await queue.idle();
+    },
+  };
+}
+
+// ---- deferred mentions (WATCH_SPEC.md §3) ----
+
+/** The deferred-mentions file of a factory home. */
+export function deferredMentionsPath(home: string): string {
+  return join(home, 'deferred-mentions.jsonl');
+}
+
+/** Appends one mention as a JSON line, creating the file and its directory when missing. */
+export async function appendDeferredMention(file: string, mention: Mention): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const line = JSON.stringify({ thread: mention.thread, messageTs: mention.messageTs, user: mention.user });
+  await appendFile(file, `${line}\n`, 'utf8');
+}
+
+function isMention(value: unknown): value is Mention {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as { thread?: unknown; messageTs?: unknown; user?: unknown };
+  if (typeof v.messageTs !== 'string' || typeof v.user !== 'string') return false;
+  if (typeof v.thread !== 'object' || v.thread === null) return false;
+  const t = v.thread as { channel?: unknown; threadTs?: unknown };
+  return typeof t.channel === 'string' && typeof t.threadTs === 'string';
+}
+
+/** Parses deferred-mentions text: one mention per non-blank line, in order; a bad line is logged and skipped. Pure but for `log`. */
+export function parseDeferredMentions(text: string, log: (line: string) => void): Mention[] {
+  const mentions: Mention[] = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (line.trim() === '') return;
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      value = undefined;
+    }
+    if (!isMention(value)) {
+      log(`slack: deferred mention line ${index + 1} skipped — not a mention: ${line.slice(0, 200)}`);
+      return;
+    }
+    mentions.push({
+      thread: { channel: value.thread.channel, threadTs: value.thread.threadTs },
+      messageTs: value.messageTs,
+      user: value.user,
+    });
+  });
+  return mentions;
+}
+
+/** Reads and removes the deferred-mentions file; a missing file is no mentions. */
+export async function takeDeferredMentions(file: string, log: (line: string) => void): Promise<Mention[]> {
+  let text: string;
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  const mentions = parseDeferredMentions(text, log);
+  await rm(file, { force: true });
+  return mentions;
+}
+
+// ---- parent IPC (WATCH_SPEC.md §2) ----
+
+/** A message the listener sends to the watch. */
+export type ListenerMessage = { type: 'ready' } | { type: 'drained' };
+/** A message the watch sends to the listener. */
+export type WatchMessage = { type: 'drain' };
+
+export function isDrainMessage(message: unknown): message is WatchMessage {
+  return typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'drain';
 }
 
 export interface SlackListenerOptions {
@@ -293,17 +468,19 @@ export interface SlackListener {
   /** The `Channel` over this app's Web API client. */
   channel: Channel;
   queue: MentionQueue;
-  /** Registers the `app_mention` listener, verifies the bot token and opens the Socket Mode connection. */
-  start(handlers: MentionHandlers): Promise<void>;
+  /**
+   * Registers the `app_mention` listener, verifies the bot token, queues `replay` (mentions
+   * acknowledged by an earlier process) ahead of any new arrival, and opens the Socket Mode
+   * connection.
+   */
+  start(handlers: MentionHandlers, replay?: readonly Mention[]): Promise<void>;
   /** Closes the connection. A run in flight carries on; queued mentions still run. */
   stop(): Promise<void>;
-}
-
-/** Mention ids remembered to drop an event Slack delivers twice. */
-const DEDUPE_LIMIT = 1000;
-
-function describe(err: unknown): string {
-  return err instanceof Error ? (err.stack ?? err.message) : String(err);
+  /**
+   * Stops starting runs: the run in flight finishes; queued mentions and mentions arriving
+   * meanwhile go to `onDeferred`. Then closes the connection and resolves.
+   */
+  drain(): Promise<void>;
 }
 
 /**
@@ -322,8 +499,7 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
   });
   const channel = createSlackChannel(app.client, { linkPrefixes: options.linkPrefixes ?? [] });
   const queue = createMentionQueue((err) => log(`slack: mention handler failed — ${describe(err)}`));
-  const delivered = new Set<string>();
-  let registered = false;
+  let intake: MentionIntake | undefined;
 
   app.error(async (error) => {
     log(`slack: listener error — ${describe(error)}`);
@@ -333,36 +509,33 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
     channel,
     queue,
 
-    async start(handlers: MentionHandlers): Promise<void> {
-      if (registered) throw new Error('the Slack listener is already started');
-      registered = true;
+    async start(handlers: MentionHandlers, replay: readonly Mention[] = []): Promise<void> {
+      if (intake !== undefined) throw new Error('the Slack listener is already started');
+      const started = createMentionIntake({ channels, queue, handlers, log });
+      intake = started;
       app.event('app_mention', async ({ event }) => {
-        const mention = mentionFrom(event, channels);
-        if (mention === undefined) return;
-
-        const key = `${mention.thread.channel}/${mention.messageTs}`;
-        if (delivered.has(key)) return;
-        delivered.add(key);
-        if (delivered.size > DEDUPE_LIMIT) {
-          const oldest = delivered.values().next().value;
-          if (oldest !== undefined) delivered.delete(oldest);
-        }
-
-        if (handlers.onReceived !== undefined) {
-          try {
-            await handlers.onReceived(mention);
-          } catch (err) {
-            log(`slack: could not acknowledge ${key} — ${describe(err)}`);
-          }
-        }
-        queue.push(() => handlers.onMention(mention));
+        await started.receive(event);
       });
       await app.init();
+      // Initialised: the Web API client works. No event arrives before `app.start`.
+      started.replay(replay);
       await app.start();
     },
 
     async stop(): Promise<void> {
       await app.stop();
+    },
+
+    async drain(): Promise<void> {
+      if (intake === undefined) {
+        queue.drain();
+        await queue.idle();
+        return;
+      }
+      await intake.drain();
+      await app.stop();
+      // A mention that arrived between the queue going idle and the connection closing.
+      await queue.idle();
     },
   };
 }

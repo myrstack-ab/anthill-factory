@@ -59,6 +59,8 @@ it needs no public URL.
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.implement`, `.review` | The model of each agent step. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
+| `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
+| `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 
 ## Adding a project
 
@@ -115,6 +117,38 @@ stands, so an answer given there is taken into account.
 
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 
+## Watch (self-updating run)
+
+```
+npm run watch [-- --config <factory.yml>]
+```
+
+Runs `factory slack` as a child process in the same terminal and keeps it on the newest verified
+commit of the checkout's upstream branch. No service manager or scheduler is involved: the
+factory runs for as long as the terminal is open.
+
+What it does, once at start and then every `watch.interval-minutes` (default 5):
+
+1. `git fetch`; nothing to do when the checkout is up to date, ahead or diverged, has
+   uncommitted changes to tracked files, or the upstream sha was refused before.
+2. Verifies the new upstream sha in a temporary worktree under `<home>/watch/verify/`:
+   `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
+   `<home>/watch/refused/<sha>.log`.
+3. Drains the listener: the run in flight finishes; queued mentions and mentions arriving
+   meanwhile are recorded in `<home>/deferred-mentions.jsonl` and run first after the restart.
+4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
+   again.
+
+A listener that exits on its own is restarted after a backoff (5 s, doubling, at most 5 min);
+five configuration-error exits in a row stop the watch with exit code 2. With `watch.notify`
+set and `SLACK_BOT_TOKEN` available, update, refusal and failure notices are posted to that
+channel. Only one watch runs per factory home (`<home>/watch/watch.lock`). A change to
+`src/watch/` itself takes effect when the watch is started again.
+
+Stopping: Ctrl+C stops checking, lets the listener finish its run and queued mentions, and exits
+0; a second Ctrl+C kills the listener and exits 1. SIGTERM to the watch alone drains the
+listener, then exits 0. The full contract is [WATCH_SPEC.md](WATCH_SPEC.md).
+
 ## Where state lives
 
 All runtime state is in the factory home (`home` in `factory.yml`), which git ignores:
@@ -127,6 +161,8 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   runs/threads/<ts>/     one directory per thread run
   repos/<project>/       the factory's own clone of each project
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends
+  deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
+  watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```
 
 A run can be understood from its task file and its run directory alone.
