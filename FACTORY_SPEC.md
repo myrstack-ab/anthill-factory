@@ -119,14 +119,20 @@ still re-runs its tasks that qualify under §3.
 
 | Step | Kind | Does |
 |---|---|---|
-| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one. `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
+| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one; decides the undecided plan fields `sketch` and `signoff` (§4.5). `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
+| `sketch` | agent, writes the round directory, reads the project clone | Runs when `sketch` is `single` or `options` and the `sketches` slot is empty, or on a revision round from `sign-off`: makes mock-ups, renders them to pictures, fills `sketches` (§4.5). |
+| `sign-off` | harness + agent, no tools | Runs when `signoff: yes` and the `signoff` slot is empty: posts the newest sketch round or the plan to the thread and returns `suspend`; when resumed, acts on the answer (§4.5). |
 | `prepare` | harness | Fetches the project clone, creates a worktree and branch from the base branch, runs the baseline (§7.2). |
-| `implement` | agent, write access to the worktree | Makes the change. The harness commits it afterwards. |
+| `implement` | agent, write access to the worktree, reads the work directory | Makes the change, with the task's references (§4.5) as input. The harness commits it afterwards. |
 | `gates` | harness | Runs the deterministic gates (§7.2). |
 | `prove` | harness | Red/green proof that the new tests exercise the change (§7.3). |
-| `review` | agent, read access to the worktree | Checks the diff against the acceptance criteria (§7.4). |
+| `review` | agent, read access to the worktree and the work directory | Checks the diff against the acceptance criteria (§7.4), with the task's references as input. |
 | `open-pr` | harness | Writes the verification report (§7.5), pushes the branch, opens the pull request with the report as body. |
 | `report` | harness | Posts the PR link to the thread. |
+
+A step that does not apply to the task returns `continue` at once and writes
+nothing. `taskSteps()` returns the steps in this order; the route (§4.5)
+never reorders them.
 
 ### 4.3 How a run ends
 
@@ -136,9 +142,9 @@ still re-runs its tasks that qualify under §3.
 | Filed, not autonomous | `judge` → `stop` | `triaged`, `auto: no` | task id, the reason |
 | PR opened | `report` completes | `validation` | task id, PR link |
 | Dry run completed | `report` completes with `dry-run` on | `triaged` | task id, the path of the report |
-| Discarded | `stop` with `status: 'discarded'` | `discarded` | task id, `discarded`, the reason |
+| Discarded | `stop` with `status: 'discarded'` (`sign-off` on a no-go) | `discarded` | task id, `discarded`, the reason |
 | Aborted | any `abort` | `blocked` | task id, the step, the reason |
-| Suspended | `suspend` before `prepare` | `waiting` | none: the step has already posted what it waits for |
+| Suspended | `suspend` before `prepare` (`sign-off`) | `waiting` | none: the step has already posted what it waits for |
 
 Every task-pipeline ending goes through one exit routine in the harness:
 set the task status, append a log line, post to the thread, remove the
@@ -194,6 +200,157 @@ message, leaves itself out). Thread-run messages carry no metrics.
 A metrics write error is logged and never fails the run. The facade is an
 interim stand-in for OpenTelemetry, which is to replace the file later.
 
+### 4.5 Route: sketches and sign-off
+
+A task's **route** is the set of optional steps it goes through before the
+build, decided once per task from the nature of the change: `sketch` posts
+mock-ups to the thread as pictures, `sign-off` waits for a person's approval
+in the thread. Their results live in the task's work directory (§6) and carry
+over to later steps and later runs.
+
+**Plan fields.** Two task fields (§5) hold the route:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `sketch` | `none`, `single`, `options` | `single`: one mock-up, a go/no-go answer. `options`: 2–4 numbered mock-ups, the answer picks one. `none`: no mock-up. |
+| `signoff` | `yes`, `no` | `yes`: the run waits at `sign-off` for a person's approval before `prepare`. |
+
+- A plan field that holds a value is **decided**; the factory obeys it. An
+  absent field is **undecided**; `judge` decides it and writes it to the task.
+  `judge` never changes a decided field, so a person may set either field in
+  the task file before a run and it stands.
+- `sketch` other than `none` forces `signoff: yes`: the harness sets it
+  whoever decided the fields, because mock-ups are always signed off.
+- `judge` decides `sketch: options` for a change that alters what a user sees
+  or does (UI, UX, visible copy, a CLI's output, an API's shape) whose design
+  the request leaves open; `sketch: single` for such a change whose design the
+  request settles; `sketch: none` for every other change; `signoff: yes`
+  additionally for a non-routine change: a new feature, a change to data or
+  behaviour that is hard to undo, or a request whose intent the description
+  had to interpret.
+- `judge`'s output carries `plan: { sketch, signoff, reason }`. The harness
+  writes only the undecided fields, then applies the `sketch ⇒ signoff` rule,
+  and appends a dated Plan entry (§5) when it wrote a field:
+  `- <YYYY-MM-DD> sketch: options, signoff: yes — <reason>`.
+
+**`sketch`.** Runs when `sketch` is `single` or `options` and either the
+`sketches` slot is empty or the run carries findings from `sign-off` (a
+revision round). Round `k` is 1, or the previous round + 1; a round beyond
+`limits.sketch-rounds` aborts with reason `no sign-off after <n> sketch rounds`.
+
+- The agent gets the task (description, plan, criteria), the project's
+  `stack`, the filled `context` slot, on a revision round the previous
+  round's `sketches` slot and the person's feedback, and read access to the
+  project clone (fetched and checked out at `origin/<base>`) so the mock-ups
+  match the project's existing look. Access `files`, `cwd` the round
+  directory `<home>/work/<ID>/sketches/round-<k>/` (emptied first), the clone
+  and on a revision the previous round directory as read roots.
+- It writes one file per option, `1.<ext>`, `2.<ext>`, …: `html` for anything
+  a browser shows (the default for web UI), `svg` for diagrams, layouts and
+  flows — both rendered to a picture — or `md` for text-shaped results (CLI
+  output, API shapes, messages, copy), posted as text. An `html` or `svg` file
+  is self-contained: inline CSS, inline or data-URI images, no network
+  requests. `single` produces one option, `options` 2–4.
+- An in-process tool `preview(file, width?, height?)` renders an `html` or
+  `svg` file of the round directory and returns the picture, so the agent can
+  look at its mock-up before it answers.
+- Output: `{ options: { n; file; title; summary; viewport?: { width; height } }[] }`.
+  The harness checks the count against the plan field, the numbering 1, 2, …,
+  and that every file exists inside the round directory with extension
+  `.html`, `.svg` or `.md`. A failed check calls the agent once more with the
+  problems listed; a second failure aborts with reason
+  `sketch output failed the checks twice`.
+- The harness renders every `html`/`svg` option to `<n>.png` in the round
+  directory (a failed render aborts with reason `render failed: <file>`),
+  writes the `sketches` slot, logs `sketch: round <k>, <n> options` and writes
+  the artifact `sketch`.
+
+The `sketches` slot (paths relative to the work directory):
+
+```markdown
+# Sketches
+
+- Round: 2
+- Plan: options
+
+## Option 1: <title>
+- Summary: <summary>
+- Source: sketches/round-2/1.html
+- Picture: sketches/round-2/1.png
+```
+
+An `md` option has `- Picture: none`.
+
+**`sign-off`.** A wait for a person's approval in the task's thread. It runs
+when `signoff: yes` (or `sketch` is not `none`) and the `signoff` slot is
+empty. Its subject is the newest sketch round when `sketches` is filled,
+otherwise the plan.
+
+- **First entry** (no `suspended.json` for this step): posts the subject and
+  returns `suspend` with `postedAt` (the message's ts) and, for sketches, the
+  round. Sketches: one message with the pictures attached, each titled
+  `<n>. <title>`, listing per option `<n>. *<title>* — <summary>`, an `md`
+  option's text below its line as a code block. Plan: one message with the
+  description, the newest Plan entry and the numbered criteria. Every subject
+  message starts with a ping of the requester — the author of the task's
+  source message, `<@user>` — and ends with how to answer: for `single` and
+  plan subjects "Mention me with *go*, *no-go*, or what to change."; for
+  `options` "Mention me with the option number, *no-go*, or what to change."
+  Anyone in the thread may answer.
+- **Resume** (a run started at this step, §4.1): takes the thread messages
+  posted after the subject message — the channel never returns the bot's own
+  — and has an agent with no tools classify them:
+  `{ decision: 'approve' | 'revise' | 'reject' | 'none'; option?; feedback?; by?; quote? }`.
+  With no such message the decision is `none` and no agent runs.
+
+| Decision | Step does |
+|---|---|
+| `approve` | writes the `signoff` slot; for sketches appends the criterion `[human] The result matches the approved sketch, option <n> (round <k>)`; logs `sign-off: option <n> (round <k>) approved by <user>` (plan: `sign-off: plan approved by <user>`); `continue` |
+| `revise` | sketches: logs the feedback and returns `rewind` to `sketch` with the feedback as findings; at round `limits.sketch-rounds` it aborts with reason `no sign-off after <n> sketch rounds` instead. Plan subject: sets `auto: no` and returns `stop` with the feedback as reason (status `triaged`; a later mention re-runs `judge` with the thread, §3) |
+| `reject` | `stop` with the quoted message as reason and `status: 'discarded'` |
+| `none` | posts a one-line reminder, `<ID>: still waiting for sign-off — mention me with …`, and returns `suspend` again with the same `postedAt` |
+
+An `approve` of `options` without a number, or with a number no option has,
+is `none`; the reminder then reads `<ID>: there is no option <x> — mention me
+with the option number (1, 2 or 3), *no-go*, or what to change.` An `approve`
+of `single` chooses option 1. A `revise` without feedback is `none`.
+
+The `signoff` slot:
+
+```markdown
+# Sign-off
+
+- Subject: sketches
+- Round: 2
+- Option: 1
+- Title: <title>
+- Source: sketches/round-2/1.html
+- Picture: sketches/round-2/1.png
+- By: U0123ABCD
+- When: 2026-12-16T10:02:11Z
+- Link: https://slack.com/archives/C0123ABCD/p1734343331000100?thread_ts=…&cid=C0123ABCD
+
+## Quote
+<the deciding message>
+```
+
+The sketch lines are absent for a plan subject. `judge` keeps the approved
+sketch's `[human]` criterion in the criteria it writes on a later run.
+
+**References for the build.** `implement` and `review` receive, when filled,
+the `context` slot and the `signoff` slot as data blocks, and the approved
+option's source file and picture path, with the work directory as a read root.
+The implement prompt states that the approved option is the design to build;
+the review prompt makes a visible departure from it a blocking scope finding.
+`open-pr` adds the sign-off — who, when, which option, a link to the Slack
+message, the quote — to the verification report (§7.5).
+
+**Pictures.** `src/render/render.ts` `renderToPng(file, out, viewport?)` opens
+the file in headless Chromium through `playwright` (default viewport 1280×800,
+full-page screenshot), aborts every non-`file:` request, and writes the PNG;
+one browser per call, 30 s limit. The channel posts pictures with `postFiles`
+(§11).
+
 ## 5. Task model
 
 One markdown file per task, `tasks/<ID>.md`, in the factory home (§6).
@@ -236,8 +393,8 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `type` | `bug`, `feature`, `tweak` — a closed set |
 | `status` | `new`, `triaged`, `in-progress`, `validation`, `done`, `blocked`, `discarded`, `waiting` |
 | `auto` | `yes`, `no`; absent until `judge` has run |
-| `sketch` | plan field: `none`, `single`, `options`; absent until decided (ROUTE_SPEC.md §2) |
-| `signoff` | plan field: `yes`, `no`; absent until decided (ROUTE_SPEC.md §2) |
+| `sketch` | plan field: `none`, `single`, `options`; absent until decided (§4.5) |
+| `signoff` | plan field: `yes`, `no`; absent until decided (§4.5) |
 | `project` | the project config name |
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
 
@@ -250,7 +407,9 @@ reasons for `auto: no` and `blocked` are log lines.
 The body has these `## ` sections in this order: Description, Plan,
 Acceptance, Evidence, Log. Plan is optional: a file without it is valid, and
 the store writes it only when it has entries. Plan entries are dated lines
-`- <YYYY-MM-DD> <text>`, one per `judge` run that decided a plan field.
+`- <YYYY-MM-DD> <text>`, one per `judge` run that decided a plan field, giving
+the values it wrote and the reason (§4.5). A person may set `sketch` or
+`signoff` in the file; `judge` leaves a field that holds a value as it is.
 Acceptance lines have the form `<n>. [<method>] <text>`.
 
 ## 6. Factory home
@@ -270,12 +429,21 @@ default `./data`, ignored by the code repo's git):
 ```
 
 The work directory holds the task's **slots** — named results one run leaves
-for later steps and later runs (ROUTE_SPEC.md §3): `context`, `sketches`,
-`signoff`. A slot is the file `<slot>.md`, or an attachment `<slot>.attach`
-holding the path of an existing document (absolute, or relative to the
-factory home); never both. Only `context` is attachable
-(`factory attach <ID> context <path>`). Steps read and write slots through
-`src/work/workdir.ts`. Beside the slots it holds `suspended.json` while a run
+for later steps and later runs. A slot is the file `<slot>.md`, or an
+attachment `<slot>.attach` holding the path of an existing document
+(absolute, or relative to the factory home); never both. A slot is filled
+when its file is non-empty or its attachment points at an existing file.
+Steps read and write slots through `src/work/workdir.ts`; the `sketches` and
+`signoff` formats are in `src/work/slots.ts` (§4.5).
+
+| Slot | Producer | Consumers | Attachable |
+|---|---|---|---|
+| `context` | a person, `factory attach <ID> context <path>` | `sketch`, `implement`, `review` | yes |
+| `sketches` | `sketch` | `sign-off`, `implement`, `review` (through `signoff`) | no |
+| `signoff` | `sign-off` | `judge` (its criterion), `implement`, `review`, `open-pr` | no |
+
+Beside the slots it holds `sketches/round-<k>/` (one directory per sketch
+round: the option files and their pictures) and `suspended.json` while a run
 of the task waits (§4.1).
 
 The branch of a task run is `factory/<ID>-<slug>` for run 1 and
@@ -407,6 +575,9 @@ the failing criteria and blocking findings as text.
 - the task: id, title, type, a link to the Slack thread;
 - one table row per criterion: method, verdict, evidence;
 - manual check steps for `human` criteria, as a checklist;
+- the sign-off, when a person approved the task before the build (§4.5): who
+  (Slack user id), when, the option and round or the plan, a link to their
+  message, and their message quoted;
 - gate results (command, exit code) and the red/green result;
 - the number of rewinds the run used, with their findings' first lines.
 
@@ -466,9 +637,14 @@ limits:
 | Step | Access | Output |
 |---|---|---|
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
-| `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[] }` |
-| `implement` | write (worktree) | `{ summary: string }` |
-| `review` | read (worktree) | §7.4 |
+| `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; signoff: boolean; reason: string } }` |
+| `sketch` | files (round directory; reads the project clone), extra tool `preview` | `{ options: { n; file; title; summary; viewport? }[] }` (§4.5) |
+| `sign-off` | none | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
+| `implement` | write (worktree; reads the work directory) | `{ summary: string }` |
+| `review` | read (worktree and the work directory) | §7.4 |
+
+Each agent step has a model in `factory.yml` `models`; `sketch` and
+`sign-off` default to `sonnet` and `haiku` when it names none.
 
 Access levels grant these built-in tools; every level but `none` needs `cwd`:
 
@@ -550,14 +726,9 @@ The step contract is sized for these; none is built yet.
 
 | Step | Position | Behaviour |
 |---|---|---|
-| `alternatives` | after `judge` | Produces a few options (technical approaches, or UI concepts as HTML mockups), posts them to the thread, returns `suspend` until a person picks one. |
-| `sign-off` | after `judge` | When `judge` marks the task non-routine, posts the plan and its consequences and returns `suspend` until approved. Routine tasks pass straight through. |
+| `context` | after `judge` | Gathers what the task needs to know (related code, earlier decisions, documents) into the `context` slot (§6), which a person can also fill by attachment. |
 | `change-summary` | before `open-pr` | Writes a short companion document for the reviewer: what changed and why, in plain language, with before/after comparisons where they help. |
 | `ci-watch` | after `report` | Follows the PR's CI and merge state; sets `done` or `discarded`; reports CI failures to the thread. |
-
-`suspend` ends the run with ending `suspended`; the exit routine sets the
-task `waiting` and posts nothing, and a later mention or `factory retry`
-resumes the run at the suspended step (§4.1).
 
 ## 11. Technology and layout
 
@@ -582,6 +753,7 @@ src/
   tasks/store.ts        create, read, update task files; id allocation; log lines
   runs/rundir.ts        run directory: artifact read/write, timeline
   work/workdir.ts       task work directory: slots, attachments, suspended.json
+  work/slots.ts         sketches and signoff slot formats, round directories
   pipeline/runner.ts    runPipeline(steps, ctx, { startAt? }) → RunEnding
   pipeline/thread.ts    thread pipeline + per-task loop
   pipeline/task.ts      task pipeline + exit routine
@@ -594,7 +766,8 @@ src/
   render/render.ts      renderToPng: an html or svg file to a PNG in headless Chromium
   agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
-  prompts/<step>.md     extract, judge, implement, review
+  steps/references.ts   the context, sign-off and approved sketch handed to implement and review
+  prompts/<step>.md     extract, judge, sketch, sign-off, implement, review
   report.ts             render report.md
   metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task
@@ -635,12 +808,16 @@ interface RunContext {
 interface Channel {
   ack(thread: ThreadRef, messageTs: string): Promise<void>;
   readThread(thread: ThreadRef): Promise<{ ts: string; user: string; text: string }[]>;
-  post(thread: ThreadRef, text: string): Promise<{ ts: string }>;
-  postFiles(thread: ThreadRef, text: string, files: { path: string; title: string }[]): Promise<{ ts: string }>;
+  post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
+  postFiles(thread: ThreadRef, text: string, files: { path: string; title: string }[], options?: PostOptions): Promise<{ ts: string }>;
 }
+interface PostOptions { mentions?: readonly string[] }   // user ids pinged by `<@id>` in the text
 ```
 
-`post` and `postFiles` resolve with the ts of the message they posted.
+`post` and `postFiles` resolve with the ts of the message they posted. Slack
+escapes `&`, `<` and `>` in the text (no `<!channel>`, `<@…>` or link syntax survives) except the `<@id>` of the user ids in
+`options.mentions`, which stay live mentions; `sign-off` pings the requester
+this way.
 `postFiles` posts the text and the files as one thread reply. Slack:
 `files.uploadV2` with `channel_id`, `thread_ts`, the text as
 `initial_comment` and one `file_uploads` entry per file (bot scope
@@ -684,7 +861,8 @@ against a fake Web API client, and `open-pr` always in dry-run.
 | Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
 | Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
 | Metrics | per-step values and totals, usage read from a fake SDK stream, `metrics.json` of stopped and aborted runs, a failed write, the message text |
-| Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising |
+| Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising, live mentions, `postFiles` |
+| Route | plan fields decided and undecided, the `sketch ⇒ signoff` rule; sketch count check, retry and slot; sign-off on each decision, the rounds limit, the reminder; a fake run sketch → suspend → mention → approve → PR |
 
 Not covered by tests, verified only by live runs: the Claude Agent SDK binding
 (`agents/runner.ts`) apart from its usage metering and schema retry, pushing

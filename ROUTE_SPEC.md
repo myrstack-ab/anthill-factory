@@ -1,5 +1,7 @@
 # Anthill Factory — Route, sketches and sign-off Specification
 
+> The maintained contract for the route, sketches and sign-off is [FACTORY_SPEC.md](FACTORY_SPEC.md) §4.5, §5 and §6; this document records the design as it was specified.
+
 A task's **route** is the set of optional steps it goes through, decided once
 per task from the nature of the change. This document specifies the route, the
 two optional steps it controls — `sketch` (mock-ups posted to the thread as
