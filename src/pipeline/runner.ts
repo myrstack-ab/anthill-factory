@@ -88,7 +88,7 @@ async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics, opt
       target = steps.findIndex((s) => s.name === to);
       if (target < 0 || target > index) {
         result = { kind: 'abort', reason: `unknown rewind target: ${to}`, detail: findings };
-      } else if (ctx.rewinds >= ctx.project.limits.rewinds) {
+      } else if (result.budget !== false && ctx.rewinds >= ctx.project.limits.rewinds) {
         result = {
           kind: 'abort',
           reason: `rewind limit reached (${ctx.project.limits.rewinds}) at ${step.name}`,
@@ -127,7 +127,7 @@ async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics, opt
         break;
       case 'rewind':
         ctx.findings = { from: step.name, text: result.findings };
-        ctx.rewinds += 1;
+        if (result.budget !== false) ctx.rewinds += 1;
         metrics.recordRewind(result.to);
         findingsFor = target;
         index = target;

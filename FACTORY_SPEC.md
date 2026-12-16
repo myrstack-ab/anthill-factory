@@ -73,7 +73,7 @@ type StepResult =
   | { kind: 'continue' }
   | { kind: 'stop';    reason: string; status?: 'discarded' } // normal early end
   | { kind: 'abort';   reason: string; detail?: string }   // failure
-  | { kind: 'rewind';  to: string; findings: string }      // go back to a named earlier step
+  | { kind: 'rewind';  to: string; findings: string; budget?: false }      // go back to a named earlier step
   | { kind: 'suspend'; waitingFor: string; postedAt?: string; round?: number }; // wait for a person
 ```
 
@@ -85,7 +85,9 @@ later steps read (`ctx.run.read`).
 `rewind` re-enters the pipeline at a named earlier step. The runner sets
 `ctx.findings = { from, text }` for that step to act on and increments
 `ctx.rewinds`. A `rewind` when `ctx.rewinds` already equals `limits.rewinds`
-becomes an `abort` carrying the findings. A step that throws is an `abort`
+becomes an `abort` carrying the findings. A rewind with `budget: false` (a
+sketch revision a person asked for, §4.5) neither counts against nor is
+stopped by `limits.rewinds`; `limits.sketch-rounds` bounds it. A step that throws is an `abort`
 with reason `harness error in <step>`.
 
 `suspend` ends a run that waits for a person. It is allowed only before the

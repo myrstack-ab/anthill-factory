@@ -247,6 +247,33 @@ describe('runPipeline — rewind (spec §4.1)', () => {
     assert.equal(ctx.rewinds, 0);
   });
 
+  it('a rewind with budget: false runs with limits.rewinds 0 and leaves ctx.rewinds unchanged', async () => {
+    const ctx = await makeCtx(0);
+    const calls: string[] = [];
+    let signOffRuns = 0;
+    const signOff: Step = {
+      name: 'sign-off',
+      async run(c) {
+        calls.push('sign-off');
+        signOffRuns += 1;
+        if (signOffRuns === 1) return { kind: 'rewind', to: 'sketch', findings: 'bigger button', budget: false };
+        assert.equal(c.findings, undefined);
+        return { kind: 'continue' };
+      },
+    };
+    const sketch: Step = {
+      name: 'sketch',
+      async run(c) {
+        calls.push(`sketch:${c.findings?.text ?? ''}`);
+        return { kind: 'continue' };
+      },
+    };
+    const ending = await runPipeline([sketch, signOff], ctx);
+    assert.equal(ending.kind, 'completed');
+    assert.deepEqual(calls, ['sketch:', 'sign-off', 'sketch:bigger button', 'sign-off']);
+    assert.equal(ctx.rewinds, 0);
+  });
+
   it('an unknown rewind target aborts the run', async () => {
     const ctx = await makeCtx(2);
     const calls: string[] = [];

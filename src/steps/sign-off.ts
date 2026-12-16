@@ -337,7 +337,7 @@ export const signOffStep: Step = {
         const limit = sketchRoundsOf(ctx.project);
         if (subject.sketches.round >= limit) return { kind: 'abort', reason: noSignoffReason(limit), detail: feedback };
         ctx.task = await ctx.tasks.appendLog(task.id, `sign-off: round ${subject.sketches.round} to revise — ${oneLine(feedback, 400)}`);
-        return { kind: 'rewind', to: 'sketch', findings: feedback };
+        return { kind: 'rewind', to: 'sketch', findings: feedback, budget: false };
       }
       case 'reject':
         return { kind: 'stop', reason: oneLine(quote || 'no-go', 2000), status: 'discarded' };

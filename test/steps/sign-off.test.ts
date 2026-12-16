@@ -533,7 +533,7 @@ describe('sign-off — resume: the other decisions (FACTORY_SPEC §4.5)', () => 
       [{ ts: tsPlus(postedAt, 1), user: 'U2', text: '1 but bigger' }],
       decision({ decision: 'revise', feedback: 'Option 1 with a bigger button.', by: 'U2', quote: '1 but bigger' }),
     );
-    assert.deepEqual(res.result, { kind: 'rewind', to: 'sketch', findings: 'Option 1 with a bigger button.' });
+    assert.deepEqual(res.result, { kind: 'rewind', to: 'sketch', findings: 'Option 1 with a bigger button.', budget: false });
     assert.ok(logTexts(await fx.tasks.read(r.taskId)).includes('sign-off: round 1 to revise — Option 1 with a bigger button.'));
     assert.equal(await r.ctx.work!.filled('signoff'), false);
   });

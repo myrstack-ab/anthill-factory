@@ -75,7 +75,13 @@ export type StepResult =
       status?: 'discarded';
     }
   | { kind: 'abort'; reason: string; detail?: string }
-  | { kind: 'rewind'; to: string; findings: string }
+  | {
+      kind: 'rewind';
+      to: string;
+      findings: string;
+      /** false: a rewind a person asked for (a sketch revision); it neither counts against nor is stopped by `limits.rewinds`. */
+      budget?: false;
+    }
   | {
       kind: 'suspend';
       waitingFor: string;
