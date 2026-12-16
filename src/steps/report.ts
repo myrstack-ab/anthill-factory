@@ -1,3 +1,4 @@
+import { metricsSummary } from '../metrics.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import type { PrArtifact } from './open-pr.js';
 
@@ -13,7 +14,7 @@ export const reportStep: Step = {
   async run(ctx: RunContext): Promise<StepResult> {
     if (!ctx.task) throw new Error('report: no task in the run context');
     const pr = await ctx.run.read<PrArtifact>('pr');
-    await ctx.channel.post(ctx.thread, reportMessage(ctx.task.id, pr, ctx.run.reportPath));
+    await ctx.channel.post(ctx.thread, reportMessage(ctx.task.id, pr, ctx.run.reportPath) + metricsSummary(ctx.metrics));
     return { kind: 'continue' };
   },
 };

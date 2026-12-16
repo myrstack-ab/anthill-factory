@@ -1,3 +1,4 @@
+import { createRunMetrics, writeMetrics, type RunMetrics } from '../metrics.js';
 import type { RunContext, RunEnding, Step, StepResult } from '../types.js';
 
 function errorText(err: unknown): string {
@@ -17,8 +18,21 @@ function errorText(err: unknown): string {
  * - A step that throws is an abort with reason `harness error in <step>`.
  *
  * `ctx.findings` is cleared once the rewind's target step has run.
+ * The run's metrics are in `ctx.metrics` and, however the run ends, in `metrics.json` (spec §4.4).
  */
 export async function runPipeline(steps: Step[], ctx: RunContext): Promise<RunEnding> {
+  const metrics = createRunMetrics();
+  ctx.metrics = metrics;
+  let ending: RunEnding | undefined;
+  try {
+    ending = await runSteps(steps, ctx, metrics);
+    return ending;
+  } finally {
+    await writeMetrics(ctx, metrics, ending?.kind ?? 'aborted');
+  }
+}
+
+async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics): Promise<RunEnding> {
   let index = 0;
   let last = '';
   let findingsFor = -1;
@@ -28,6 +42,7 @@ export async function runPipeline(steps: Step[], ctx: RunContext): Promise<RunEn
     last = step.name;
     const startedAt = new Date().toISOString();
     const t0 = performance.now();
+    metrics.startStep(step.name);
 
     let result: StepResult;
     try {
@@ -36,6 +51,7 @@ export async function runPipeline(steps: Step[], ctx: RunContext): Promise<RunEn
       result = { kind: 'abort', reason: `harness error in ${step.name}`, detail: errorText(err) };
     }
 
+    metrics.endStep(step.name);
     if (index === findingsFor) {
       delete ctx.findings;
       findingsFor = -1;
@@ -65,6 +81,7 @@ export async function runPipeline(steps: Step[], ctx: RunContext): Promise<RunEn
       case 'rewind':
         ctx.findings = { from: step.name, text: result.findings };
         ctx.rewinds += 1;
+        metrics.recordRewind(result.to);
         findingsFor = target;
         index = target;
         break;

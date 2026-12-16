@@ -1,12 +1,14 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { createSdkAgentRunner, type SdkAgentRunnerOptions } from '../../src/agents/runner.js';
 import type { Channel } from '../../src/channel/channel.js';
 import type { ProjectConfig } from '../../src/config.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
+import { createRunMetrics, metricsSummary, type MetricsSnapshot } from '../../src/metrics.js';
 import { createTaskPipeline, exitLogLine, taskEndingMessage, taskSteps } from '../../src/pipeline/task.js';
 import type { TaskRunResult } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
@@ -21,7 +23,7 @@ import { createPrepareStep } from '../../src/steps/prepare.js';
 import type { BaselineArtifact } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
-import type { RunContext, RunEnding, Step, Task } from '../../src/types.js';
+import type { RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
 import {
   countingCommand,
   dataBlocks,
@@ -155,10 +157,12 @@ function observed(script: AgentScript, seen: { cwd: string; existed: boolean }[]
   };
 }
 
-/** The last thread post about the task, after the "filed" note. */
+/** The last thread post about the task, after the "filed" note, up to the metrics it must end in (spec §4.4). */
 function lastPost(fx: Fixture): string {
   const posts = postTexts(fx);
-  return at(posts, posts.length - 1);
+  const match = /^([\s\S]*)\nRun metrics: [^\n]+\nSteps: [^\n]+$/.exec(at(posts, posts.length - 1));
+  assert.ok(match, `the post ends in the metrics: ${at(posts, posts.length - 1)}`);
+  return match[1] ?? '';
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
@@ -1467,5 +1471,102 @@ describe('exitLogLine — the exit routine\'s log line (spec §4.3)', () => {
       exitLogLine('run 2', { kind: 'completed', step: 'report', reason: 'completed' }, false, { url: null, dryRun: true }),
       'run 2: dry run completed, no pull request',
     );
+  });
+});
+
+describe('run metrics (spec §4.4)', () => {
+  /** Runs one task through `steps` (default the real ones); returns the result, the last post and `metrics.json` when it is a file. */
+  async function runSteps(label: string, steps?: Step[], agents: RunContext['agents'] = scriptedAgents()) {
+    const fx = await fixture(label);
+    await writeThread(fx, defaultThread());
+    const { id } = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: `slack:C1/${TS1}/${TS1}`, description: 'D', status: 'new' });
+    const result = await createTaskPipeline(pipelineDeps(fx, agents), steps).run(id, THREAD);
+    const text = await readFile(join(result.runDir ?? '', 'metrics.json'), 'utf8').catch(() => 'null');
+    return { result, post: postTexts(fx).at(-1) ?? '', file: JSON.parse(text) as MetricsSnapshot & { type: string; ending: string } };
+  }
+
+  /** A fake SDK `query`: each call streams the next list of messages; an Error in it is thrown. */
+  function fakeQuery(...streams: unknown[][]): NonNullable<SdkAgentRunnerOptions['query']> {
+    return (async function* () {
+      for (const message of streams.shift() ?? []) {
+        if (message instanceof Error) throw message;
+        yield message;
+      }
+    }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+  }
+  const says = (id: string, cached: number, output: number) => ({
+    type: 'assistant', message: { id, usage: { input_tokens: 10, cache_read_input_tokens: cached, cache_creation_input_tokens: 0, output_tokens: output } },
+  });
+  const ends = (structured_output: unknown) => ({
+    type: 'result', subtype: 'success', structured_output, total_cost_usd: 0.25,
+    modelUsage: { m: { inputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 0, outputTokens: 12 } },
+  });
+
+  it('computes per-step values and totals, and words them for the thread', () => {
+    let now = 0;
+    const metrics = createRunMetrics(() => now);
+    const usage = { attempt: 1, startTokens: 100, endTokens: 900, tokensIn: 1500, tokensOut: 50, costUsd: 0.5 };
+    const run = (step: string, ms: number): void => {
+      metrics.startStep(step);
+      now += ms;
+      metrics.endStep(step);
+    };
+    run('implement', 60_000);
+    metrics.recordAgent('implement', usage);
+    run('gates', 5_000);
+    metrics.recordRewind('implement');
+    run('implement', 30_000);
+    metrics.recordAgent('implement', { ...usage, startTokens: 200, endTokens: 950, costUsd: 0.25 });
+    const { steps, totals } = metrics.snapshot();
+    const { agentRuns: _runs, ...implement } = at(steps, 0);
+    assert.deepEqual(implement, {
+      step: 'implement', startedAt: '1970-01-01T00:00:00.000Z', endedAt: '1970-01-01T00:01:35.000Z', durationMs: 90_000, executions: 2,
+      retries: 1, startTokens: 100, endTokens: 950, tokensIn: 3000, tokensOut: 100, costUsd: 0.75,
+    });
+    assert.deepEqual([totals.durationMs, totals.retries, totals.tokensIn, totals.tokensOut, totals.costUsd], [95_000, 1, 3000, 100, 0.75]);
+    const text = '\nRun metrics: 1m 35s, 3,100 tokens (3,000 in, 100 out), approx. $0.75, 1 retry\nSteps: implement 1m 30s (1 retry), gates 5s';
+    assert.equal(metricsSummary(metrics), text);
+  });
+
+  it('stopped: start and end tokens come from the SDK stream, an invalid output counts as a retry', async () => {
+    const valid = ends({ auto: false, reason: 'Too vague.', criteria: [] });
+    const query = fakeQuery([says('a', 90, 1), says('b', 190, 5), ends({ nonsense: 1 })], [says('c', 140, 2), says('d', 290, 7), valid]);
+    const { result, post, file } = await runSteps('metrics-sdk', undefined, createSdkAgentRunner({ stepTimeoutMs: 60_000, query }));
+    assert.equal(result.ending.kind, 'stopped', JSON.stringify(result.ending));
+    assert.deepEqual([file.ending, file.type, file.steps.length], ['stopped', 'tweak', 1]);
+    const judge = at(file.steps, 0);
+    assert.deepEqual([judge.step, judge.retries, judge.startTokens, judge.endTokens], ['judge', 1, 100, 307]);
+    assert.deepEqual(judge.agentRuns.map((run) => [run.startTokens, run.endTokens]), [[100, 205], [150, 307]]);
+    assert.deepEqual([file.totals.tokensIn, file.totals.tokensOut, file.totals.costUsd], [640, 24, 0.5]);
+    assert.match(post, /Run metrics: \d+s, 664 tokens \(640 in, 24 out\), approx\. \$0\.50, 1 retry\nSteps: judge \d+s \(1 retry\)$/);
+  });
+
+  it('aborted: an agent run that crashes keeps its tokens, and the cost is a lower bound', async () => {
+    const query = fakeQuery([says('a', 90, 1), says('a', 90, 4), new Error('crash')]);
+    const { file, post } = await runSteps('metrics-crash', undefined, createSdkAgentRunner({ stepTimeoutMs: 60_000, query }));
+    assert.equal(file.ending, 'aborted');
+    assert.deepEqual([file.totals.tokensIn, file.totals.tokensOut, file.totals.costComplete], [100, 4, false]);
+    assert.match(post, /at least \$0\.00/);
+  });
+
+  it('a rewind counts as a retry of the step it goes back to', async () => {
+    const results: StepResult[] = [{ kind: 'continue' }, { kind: 'rewind', to: 'implement', findings: 'x' }, { kind: 'continue' }, { kind: 'abort', reason: 'no' }];
+    const run = async (): Promise<StepResult> => at(results.splice(0, 1), 0);
+    const { file } = await runSteps('metrics-rewind', [{ name: 'implement', run }, { name: 'gates', run }]);
+    assert.deepEqual(file.steps.map((s) => [s.step, s.executions, s.retries]), [['implement', 2, 1], ['gates', 2, 0]]);
+  });
+
+  it('completed: report posts the metrics; a metrics file that cannot be written does not fail the run', async () => {
+    const block: Step = {
+      name: 'open-pr',
+      async run(ctx) {
+        await ctx.run.write('pr', { url: null, dryRun: true });
+        await mkdir(join(ctx.run.path, 'metrics.json')); // a directory in the file's place
+        return { kind: 'continue' };
+      },
+    };
+    const { result, post, file } = await runSteps('metrics-blocked', [block, reportStep]);
+    assert.deepEqual([result.ending.kind, result.harnessError, file], ['completed', false, null]);
+    assert.match(post, /dry run[^\n]*\nRun metrics: \d+s, 0 tokens [^\n]*\nSteps: open-pr \d+s$/);
   });
 });

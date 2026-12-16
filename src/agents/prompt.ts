@@ -115,6 +115,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     schema: call.schema,
     model: ctx.factory.models[call.step],
     transcriptPath: ctx.run.transcriptPath(call.step),
+    onAttempt: (usage) => ctx.metrics?.recordAgent(call.step, usage),
   });
   switch (result.kind) {
     case 'ok':

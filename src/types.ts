@@ -3,6 +3,7 @@ import type { FactoryConfig, ProjectConfig } from './config.js';
 import type { Channel } from './channel/channel.js';
 import type { TaskStore } from './tasks/store.js';
 import type { RunDir } from './runs/rundir.js';
+import type { AgentUsage, RunMetrics } from './metrics.js';
 
 // ---- Tasks (spec §5) ----
 
@@ -83,6 +84,8 @@ export interface RunContext {
   /** Set by the runner on rewind. */
   findings?: { from: string; text: string };
   rewinds: number;
+  /** Set by the runner; what the run has used so far. */
+  metrics?: RunMetrics;
 }
 
 // ---- Agents (spec §9) ----
@@ -98,6 +101,8 @@ export interface AgentRequest<T> {
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
+  /** Called after each attempt with what it used, however it ended. */
+  onAttempt?: (usage: AgentUsage) => void;
 }
 
 export type AgentResult<T> =
