@@ -66,8 +66,8 @@ it needs no public URL.
 | `home` | The factory home directory (default `./data`), relative to `factory.yml`. |
 | `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
 | `slack.channels` | Channel id → project name. |
-| `models.extract`, `.judge`, `.implement`, `.review` | The model of each agent step. |
-| `models.sketch`, `models.sign-off` | The model of the `sketch` and `sign-off` steps; optional, default `sonnet` and `haiku`. |
+| `models.extract`, `.judge`, `.review` | The model of each agent step. |
+| `models.implement`, `.plan`, `.sketch`, `.sign-off` | The model of the `implement`, `plan` and `sketch` steps and of the agent that reads sign-off answers; optional, default `sonnet`, `opus`, `sonnet` and `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
@@ -89,7 +89,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. |
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
-| `limits.sketch-rounds` | How many rounds of mock-ups a task may get before the factory gives up waiting for a sign-off (default 3). |
+| `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
 matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
@@ -127,24 +127,33 @@ thread that is `blocked`, `waiting`, or `triaged` with `auto: no`. Every run's `
 thread as it stands, so an answer given there is taken into account.
 
 ```
-npm run factory -- attach <task-id> context <path> [--config <factory.yml>]
+npm run factory -- attach <task-id> context|spec <path> [--config <factory.yml>]
 ```
 
-Attaches a document to the task as its `context`: the `sketch`, `implement` and `review` steps
-read it.
+Attaches a document to the task. As its `context`, the `plan`, `sketch`, `implement` and `review`
+steps read it. As its `spec`, it is the solution design the build follows, and the `plan` step
+does not run.
 
-## Sketches and sign-off
+## Plan, sketches and sign-off
 
-`judge` decides each task's route: whether the factory first posts mock-ups (`sketch: single` for
-one, `sketch: options` for 2–4 numbered ones) and whether it waits for a person's approval in the
-thread before it builds (`signoff: yes`). A change to what users see gets mock-ups; mock-ups are
-always signed off. Setting `sketch:` or `signoff:` in a task file before a run decides it instead.
+Before the build, the `plan` step researches the code and writes the solution design (the
+task's spec): the approach, the files to change, the effects on the rest of the system, the risks,
+the alternatives and the tests. The implementer builds according to it; the reviewer checks the
+change against it.
 
-The bot posts the mock-ups (rendered to pictures) or the plan in the thread, pings the requester
-and waits; the task's status is `waiting`. Anyone in the thread answers by mentioning the bot with
-*go*, the option number, *no-go*, or what to change. *go* starts the build, with the approved
-mock-up as the design; a change request makes a new round of mock-ups; *no-go* discards the task.
-The pull request's report names who approved what, with a link to their message.
+`plan` also decides whether a person signs the plan off first (`signoff: yes`): for a new feature,
+a change to data, schemas, interfaces or hard-to-undo behaviour, a choice between materially
+different designs, or an unclear request. `judge` decides whether the factory posts mock-ups
+(`sketch: single` for one, `sketch: options` for 2–4 numbered ones): for a change to what users
+see whose design is open or settled. Mock-ups are always signed off, and are drawn from the plan.
+Setting `sketch:` or `signoff:` in a task file before a run decides it instead.
+
+At each sign-off the bot posts the plan (its summary, implications, risks and changes, with the
+full spec attached) or the mock-ups (rendered to pictures) in the thread, pings the requester and
+waits; the task's status is `waiting`. Anyone in the thread answers by mentioning the bot with
+*go*, the option number, *no-go*, or what to change. *go* moves on; a change request makes a new
+round of the plan or the mock-ups; *no-go* discards the task. The pull request's report carries
+the spec's summary and names who approved what, with a link to their message.
 
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 

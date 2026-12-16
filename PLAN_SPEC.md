@@ -1,5 +1,7 @@
 # Anthill Factory — Plan step and reusable sign-off gates Specification
 
+> The maintained contract for the plan step and the sign-off gates is [FACTORY_SPEC.md](FACTORY_SPEC.md) §4.2, §4.5, §5, §6, §8, §9 and §10; this document records the design as it was specified.
+
 This document specifies the `plan` step (an agent researches the change and
 writes the solution design the implementer follows) and the **sign-off
 gate**: one reusable step type that posts a subject to the task's thread and
