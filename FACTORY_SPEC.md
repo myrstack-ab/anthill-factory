@@ -23,8 +23,9 @@ config file (§8).
    inside a step and return structured output; they never choose the next
    step. `judge` only picks one of the configured flows (§4.2); the harness
    runs the steps that flow lists. One exception: the `controller` agent (§4.2)
-   passes on a step a person named; the harness validates the name against the
-   task's flow and runs it.
+   passes on how a person wants a filed task run: the start step and, past
+   `judge`, the decision `judge` would have made. The harness validates both
+   and starts the run.
 2. **Only the harness has side effects on the outside world.** Posting to
    Slack, committing, pushing a branch and opening a pull request are harness
    code. Agents are given no tool for any of them.
@@ -37,7 +38,9 @@ config file (§8).
 5. **State is on disk.** A run can be understood or debugged from the task
    file and the run directory alone.
 6. **Slack content is untrusted input.** Thread text is data handed to agents,
-   never instructions to the harness.
+   never instructions to the harness. A run order (§4.2) does direct the agents'
+   work on its task, but never their job, output format or tools, the protected
+   paths or the rules on tests.
 
 ## 3. Trigger and Slack behaviour
 
@@ -58,11 +61,14 @@ config file (§8).
   does not list answers to them as requests; the answer reaches the task
   through its re-run.
 - Every mention is classified first by the `router` (§4.2). A **Controller**
-  request (run, re-run, force, resume or change a parameter of a filed task it
-  names by key, e.g. `FAC-12`) files nothing and does not re-run the thread's
-  other tasks; it goes to the `controller` agent and the run it asks for is
-  started by the harness (§4.2). A mention without a key is never a Controller
-  request.
+  request (implement, run, retry, resume, force or change a task that is already
+  filed) files nothing and does not re-run the thread's other tasks; it goes to
+  the `controller` agent, and the harness starts the runs it records (§4.2). The
+  task may be named by key, e.g. `FAC-12`, from any thread of the channel, or
+  be one of the thread's own ("force it").
+- When the `controller` needs an answer it asks in the thread and starts
+  nothing. A later mention in that thread that the router takes as the answer
+  goes back to it; a mention classified as anything else drops the question.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
@@ -118,28 +124,39 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 ### 4.2 Two pipelines
 
 **The router.** The thread pipeline's step `router` runs right after `read-thread`. One agent call
-(model `models.router`, default `haiku`, access `none`; it sees the thread, the thread's existing
-tasks, the ts of the mentioning message and the task keys that message names) classifies the request as exactly one of three types, and
-the thread pipeline runs only that type's sequence (`SEQUENCES` in `src/types.ts`; `runPipeline`
-option `includes`; a step no sequence lists runs in all):
+(model `models.router`, default `haiku`, access `none`) classifies the request as exactly one of
+three types, and the thread pipeline runs only that type's sequence (`SEQUENCES` in `src/types.ts`;
+`runPipeline` option `includes`; a step no sequence lists runs in all). The agent sees the thread, the
+thread's existing tasks, the ts of the mentioning message, the open question of the `controller` in
+this thread (below), and for each task key the mentioning message names whether it is a filed task of
+the project, with its title, status, `auto`, how its last run ended and whether it was filed from this
+thread:
 
 | Type | Thread steps | Then |
 |---|---|---|
 | `change` | read-thread, router, extract, file | the task pipeline below, unchanged: `judge` still picks one-shot or solution |
 | `question` | read-thread, router, investigate | nothing: no `extract`, no `judge`, no task file, no task run |
-| `controller` | read-thread, router, controller | the runs the `controller` agent recorded, each from its named step (below) |
+| `controller` | read-thread, router, controller | the runs the `controller` agent recorded, each from its start step (below); none when it asks a question |
 
 `question` is only for a request that wants information the project's files could answer;
-`controller` only for a request to run, re-run, resume, force or change a parameter of a filed task
-the mentioning message names by key (the triggering message is the one whose ts is the mention's, else
-the thread's last; keys are `<task-prefix>-<n>`, case-insensitive); sign-off answers, feedback and new
-requests that merely mention a key are `change`. `change` is everything else (a change request, a mix of both, feedback on an existing task, chatter,
-any doubt). A question is answered by the `investigate` step below, which takes the mentioning
+`controller` is for operating a filed task, whatever the wording: "implement FAC-6", "one-shot FAC-7",
+"force it", or an answer to the open question. Sign-off answers, feedback in a task's own thread and
+requests for different work that only refer to a task are `change`, and so is everything else (a change
+request, a mix of a question and a change, chatter, any other doubt). In doubt between `controller` and
+`change` for a named filed task the router picks `controller`, which can ask, while `change` would file
+the task again.
+
+The **candidate tasks** of a `controller` request are the keys in the triggering message (the one whose
+ts is the mention's, else the thread's last), the keys elsewhere in the thread, the keys of the open
+question, and the tasks filed from the thread. Keys are `<task-prefix>-<n>`, case-insensitive.
+
+A question is answered by the `investigate` step below, which takes the mentioning
 message verbatim (with the thread) as its question and posts the answer with its sources and no
-`<ID>:` prefix. The router's output outside the three types, `controller` when the triggering
-message names no task key, an agent abort or error all fall back to
-`change` (a deliberate exception to "an agent abort ends the run"); the `router` artifact records
-`{ type, reason, fallback, costUsd }`. An empty thread is a `change` with no agent call. A completed
+`<ID>:` prefix. An output outside the three types, an agent abort or an agent error falls back to
+`controller` when the triggering message names a filed task of another thread or the thread has an
+open question, else to `change` (a deliberate exception to "an agent abort ends the run"); `controller` with no candidate task also
+becomes `change`. The `router` artifact records `{ type, reason, fallback, costUsd }`. An empty thread
+is a `change` with no agent call. A completed
 question run posts nothing else, and a later question does not re-run the thread's blocked, waiting
 or `auto: no` tasks. The task flow `investigate` below stays for questions mixed with a change and
 for questions the router sent down the change path.
@@ -194,16 +211,75 @@ and the run ends with status `done` and the log line `<run>: question answered`
 | `investigate` | agent, read | Runs only for a `question` request: answers the mentioning message (below). Writes `investigate`. |
 | `controller` | agent, tools `get_task`, `update_task`, `resume_task` only | Runs only for a `controller` request. See below. Writes `controller`. |
 
-**Controller.** The agent (model `models.controller`, access `none`, no `cwd`) has no
-file or general-purpose tools; every change goes through three validated tools. A failure
-is an error result with the reason.
+**Controller.** The agent (model `models.controller`, access `none`, no `cwd`) operates filed tasks for
+a person: it finds out why a task stands still and has it run again the way the person wants. It has no
+file or general-purpose tools; everything goes through three validated tools. A failure is an error
+result that lists every problem.
 
-- `get_task(key)` returns the filed task of this project: parameters, description, acceptance, the last log lines, the steps of its flow and what a suspended run waits for. An unknown or malformed key, or another project's task, is an error (`task not found: FAC-99`).
-- `update_task(key, field, value)` changes only whitelisted parameters: `auto` (`yes`/`no`) and `flow` (a flow name). Any other field (`status` included) or value is an error; the task file stays valid. The change is logged (`controller: auto yes (was no), asked by <user>`).
-- `resume_task(key, step)` records a run; nothing runs inside the tool. `step` must be a step of the task's flow; a step after `judge` needs `auto: yes` (the override is explicit, via `update_task`); the task must come from a thread of the current channel. Worktrees are removed when a run ends, so a step after `prepare` starts at `prepare` and rebuilds from the kept plan and sign-offs.
-- `update_task` and `resume_task` accept only keys the triggering message names, and only for tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded`. A real update after a resume is recorded is refused.
+- `get_task(key)` returns a filed task of this project: parameters, description, acceptance, the last log lines, the steps of its flow, its limits, how its last run ended, why `judge` turned it down, whether it has a plan and mock-ups and whether they are approved, earlier code, the standing order and what a suspended run waits for. An unknown or malformed key, or another project's task, is an error (`task not found: FAC-99`).
+- `update_task(key, field, value)` changes `auto` (`yes`/`no`) or `flow` (a flow name) at once, without a run. Any other field (`status` included) or value is an error. The change is logged (`controller: auto yes (was no), asked by <user>`). It is refused once a run of the task is recorded.
+- `resume_task(key, step, guidance?, decision?, code?, plan?, overrides?)` records a run; nothing runs inside the tool. A second call for the same task replaces the first. The task must come from a thread of the current channel.
+- `update_task` and `resume_task` accept only candidate tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded`, or `in-progress` with a last run that crashed: it has no `ending` artifact and the process in its `process` artifact is gone. A task with a live run is refused.
 
-The `controller` artifact holds `{ reply, updates, resumes, costUsd }`. If the agent aborts, recorded resumes are dropped and the abort lists the updates already made. After the run the harness posts the reply, each change and each `Resuming FAC-12 from plan` to the thread, and runs each recorded resume as `taskPipeline.run(id, sourceThread, { startAt })`, in the task's source thread. `startAt` wins over `suspended.json`. Before the steps run, `resetFrom` clears `suspended.json`, sets aside the slots of `startAt` and later steps (`plan` → `spec`, `plan-sign-off` → `signoff-plan`, `sketch` → `sketches`, `sketch-sign-off` → `signoff-sketches`; the file `<slot>.md` becomes `<slot>.previous.md`, one generation; attachments stay) and removes the approved-sketch criterion when the sketch sign-off is set aside, so the named step really runs again. `judge` is not asked again.
+The arguments of `resume_task`:
+
+| Argument | Meaning |
+|---|---|
+| `step` | `judge`: the task is judged again; the agent's choice unless the person says how to run the task or overrules `judge`. A later step of the task's flow: `judge` is passed over. |
+| `guidance` | What the person wants done differently; the agents of the run read it. |
+| `decision` | Only past `judge`: `{ reason, flow?, sketch?, signoff?, criteria?, description? }`, what `judge` would have decided. Required unless the task is `auto: yes`. A field left out keeps the task's recorded value. |
+| `code` | `fresh` or `continue`; required when an earlier run left commits that the base branch lacks and the flow implements. |
+| `plan` | `keep` or `redo`; only at `judge`, and required there when the task has a plan. `keep` leaves the plan, mock-ups and sign-offs as they are. |
+| `overrides` | Parameters for this task only: `files` (1–200), `lines` (1–20000), `rewinds` (0–10), `stepTimeoutMinutes` (1–120), `revisionRounds` (1–10), and `models` (`haiku`, `sonnet` or `opus` for `judge`, `plan`, `sketch`, `implement`, `review`, `investigate`). They win over the project's and the flow's limits. |
+
+**Past the judge.** The recorded values completed by `decision` must be whole and consistent
+(`decisionProblems` in `src/steps/controller.ts`), or nothing is recorded: a flow that has the step, a
+`sketch` value, and criteria that meet the rule of §7.1. `one-shot` needs `sketch: none` and no
+`signoff: yes`. In `solution` a start after `plan` needs a plan and, unless the spec is attached, a
+decided `signoff`; a start after a sign-off gate that applies needs its approval, and a start after
+`sketch` needs the mock-ups. `signoff: no` or `sketch: none` in the decision waives them. `investigate`
+needs none of this. When the run is applied the task gets `auto: yes` and the decision, and the log says
+`judge overruled` (it was `auto: no`) or `judge passed over`, with the reason.
+
+**Judged again.** When `judge` has refused a run ordered at `judge`, a new order at `judge` without
+guidance, or with the same guidance, is refused: the person adds something, overrules `judge`, or is asked.
+
+**Outcome.** The agent returns `{ outcome, reply }`. With `done` the harness applies each recorded run:
+the decision to the task, then the run order. With `ask` the reply is a question: no recorded run is
+applied or started (a change made with `update_task` stands), and the question and the candidate keys
+are kept in `<home>/controller/<channel>-<threadTs>.json` until the `controller` ends with `done` or
+the router classifies a mention in the thread as another type. If the agent aborts, recorded runs are
+dropped and the abort lists the updates already made. The `controller` artifact holds
+`{ outcome, reply, updates, resumes, costUsd }`.
+
+The harness then posts the reply, each change and each run (`Resuming FAC-12 from plan`, with its
+decision, guidance, overrides and the run it continues from) to the thread, and the run's lines to the
+task's source thread when that is another one. Each run is
+`taskPipeline.run(id, sourceThread, { startAt, keepResults })`, in the task's source thread. A step
+after `prepare` starts at `prepare`, because no worktree outlives a run. `startAt` wins over
+`suspended.json`. Before the steps run, `resetFrom` clears `suspended.json`, sets aside the slots of
+`startAt` and later steps (`plan` → `spec`, `plan-sign-off` → `signoff-plan`, `sketch` → `sketches`,
+`sketch-sign-off` → `signoff-sketches`; the file `<slot>.md` becomes `<slot>.previous.md`, one
+generation; attachments stay) and removes the approved-sketch criterion when the sketch sign-off is set
+aside, so the named step really runs again. With `keepResults` (a run at `judge` that keeps the plan)
+only `suspended.json` is cleared.
+
+**Run order.** `<home>/work/<ID>/order.json` (`src/work/order.ts`) holds what the person asked of the
+run besides its start: `{ from, requestedBy, request, guidance?, refusal?, overrides?, continueFrom? }`,
+with `request` the person's message verbatim and `refusal` the reason `judge` gave for `auto: no`. It
+applies to every run of the task, also one resumed after a sign-off or started by a later mention or
+`factory retry`, until a run completes or discards the task or a new order replaces it. It does not
+change where those later runs start (§3). The message, guidance and refusal are added to the prompts of
+`judge`, `plan`, `sketch`, `implement`, `review` and `investigate`, where the message and guidance take
+precedence over the task description, the thread, the spec and an earlier refusal. `router`, `extract`
+and `sign-off` classify messages and do not get them.
+
+**Continuing from earlier code.** With `code: continue` the order's `continueFrom` names the newest
+earlier run whose branch holds commits that `origin/<base>` lacks. `prepare` merges that branch into the
+new run's branch after the baseline and runs `install` again; a conflict aborts the run. `implement`
+then gets the earlier run's ending as findings. A start after `implement` skips `implement` until a
+check sends the work back; `gates` and every later step run whichever of them was named. Once merged,
+`continueFrom` is removed from the order.
 
 After the thread pipeline the harness posts the filed tasks and the tasks it
 runs again to the thread, then runs one task pipeline per task, sequentially:
@@ -214,12 +290,12 @@ still re-runs its tasks that qualify under §3.
 
 | Step | Kind | Does |
 |---|---|---|
-| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one; decides the plan field `sketch` when undecided (§4.5). `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
+| `judge` | agent, read access to the project clone | Reads the task and the current thread; decides `auto` and writes the acceptance criteria (§7.1) to the task, with a revised description when the thread calls for one; in an ordered run it answers the person's message and guidance (above); decides the plan field `sketch` when undecided (§4.5). `auto: no` → `stop` with the reason. The harness overrules an `auto: yes` that has no `test` or `inspect` criterion, or a `test` criterion in a project with no `test` command. |
 | `plan` | agent, read access to the project clone and the work directory | Runs when the `spec` slot is empty, or on a revision round from `plan-sign-off`: researches the code and writes the solution design to the `spec` slot; decides the plan field `signoff` when undecided (§4.5). |
 | `plan-sign-off` | sign-off gate: harness + agent, no tools | Runs when `signoff: yes` and the `signoff-plan` slot is empty: posts the spec to the thread and returns `suspend`; when resumed, acts on the answer (§4.5). |
 | `sketch` | agent, writes the round directory, reads the project clone | Runs when `sketch` is `single` or `options` and the `sketches` slot is empty, or on a revision round from `sketch-sign-off`: makes mock-ups from the spec, renders them to pictures, fills `sketches` (§4.5). |
 | `sketch-sign-off` | sign-off gate: harness + agent, no tools | Runs when `sketch` is `single` or `options` and the `signoff-sketches` slot is empty: posts the newest sketch round to the thread and returns `suspend`; when resumed, acts on the answer (§4.5). |
-| `prepare` | harness | Fetches the project clone, creates a worktree and branch from the base branch, runs the baseline (§7.2). |
+| `prepare` | harness | Fetches the project clone, creates a worktree and branch from the base branch, runs the baseline (§7.2), merges an earlier run's code when the order continues from it (above). Writes `workspace` and `baseline`. |
 | `implement` | agent, write access to the worktree, reads the work directory | Makes the change according to the spec, with the task's references (§4.5) as input. The harness commits it afterwards. |
 | `gates` | harness | Runs the deterministic gates (§7.2). |
 | `prove` | harness | Red/green proof that the new tests exercise the change (§7.3). |
@@ -236,7 +312,7 @@ never reorders them.
 | Ending | Produced by | Task status | Thread message |
 |---|---|---|---|
 | Nothing to act on | thread pipeline `stop` | no task | short note |
-| Filed, not autonomous | `judge` → `stop` | `triaged`, `auto: no` | task id, the reason |
+| Filed, not autonomous | `judge` → `stop` | `triaged`, `auto: no` | task id, the reason, how to have it judged again or force it |
 | PR opened | `report` completes | `validation` | task id, PR link |
 | Dry run completed | `report` completes with `dry-run` on | `triaged` | task id, the path of the report |
 | Discarded | `stop` with `status: 'discarded'` (a sign-off gate on a no-go) | `discarded` | task id, `discarded`, the reason |
@@ -244,8 +320,16 @@ never reorders them.
 | Suspended | `suspend` before `prepare` (a sign-off gate) | `waiting` | none: the step has already posted what it waits for |
 
 Every task-pipeline ending goes through one exit routine in the harness:
-set the task status, append a log line, post to the thread, remove the
-worktree (the branch is kept when it was pushed).
+set the task status, append a log line, post to the thread, delete the run
+order when the run completed or discarded the task (§4.2), and remove the
+worktree. The branch is always kept. When a run aborts after `prepare`, its
+uncommitted work is first committed to the branch as `<ID>: unfinished work of
+run <n>`, so a later run can continue from it.
+
+A run whose process dies skips the exit routine: the task stays `in-progress`
+and the worktree stays on disk. A later mention and `factory retry` pass over
+such a task; the `controller` can run it again (§4.2), and the worktree's
+changes are then committed to the branch in the same way.
 
 Reasons are never shortened: the thread message and the log carry the full
 reason text. An abort that carries a `detail` (the findings of a spent rewind
@@ -634,6 +718,7 @@ default `./data`, ignored by the code repo's git):
   repos/<project>/         the factory's own clone of each project
   worktrees/<ID>-<n>/      one git worktree per task run, removed at exit
   work/<ID>/               the task's work directory, kept across runs
+  controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
 ```
 
 The work directory holds the task's **slots** — named results one run leaves
@@ -654,8 +739,8 @@ Steps read and write slots through `src/work/workdir.ts`; the `spec`,
 
 Beside the slots it holds `spec/<ID>-spec-round-<k>.md` (the spec as posted
 for each plan round), `sketches/round-<k>/` (one directory per sketch round:
-the option files and their pictures) and `suspended.json` while a run of the
-task waits (§4.1).
+the option files and their pictures), `suspended.json` while a run of the
+task waits (§4.1) and `order.json` while a run order stands (§4.2).
 
 The branch of a task run is `factory/<ID>-<slug>` for run 1 and
 `factory/<ID>-<slug>-<n>` for run `n` > 1, so a later run never collides with
@@ -667,6 +752,10 @@ the root file, `**/go.sum` matches it at any depth.
 
 A run directory holds the step artifacts as `<name>.json`, agent transcripts
 as `agent-<step>.jsonl`, `report.md`, `run.json`, and `metrics.json` (§4.4).
+Besides the steps' own artifacts a task run has `process` (`{ pid }`, written
+at the start: it tells a crashed run from a live one), `order` (the run order
+it started with, when there is one), `workspace` (`{ branch, baseSha }`, from
+`prepare`) and `ending`.
 
 ## 7. Verification
 
@@ -849,6 +938,8 @@ limits:                       # files and lines are raised by the `solution` flo
   revision-rounds: 3          # optional, default 3: rounds per sign-off gate
 ```
 
+A run order can change the limits and the models for one task (§4.2).
+
 ## 9. Agents
 
 `judge` also returns `flow: { name: one-shot | solution | investigate, reason }` (§4.2); it is stored as the task's `flow`, logged as `judge: flow <name> — <reason>` and written to the `judge` artifact.
@@ -856,7 +947,7 @@ limits:                       # files and lines are raised by the `solution` flo
 | Step | Access | Output |
 |---|---|---|
 | `router` | none | `{ type: 'change' \| 'question' \| 'controller'; reason: string }` (§4.2) |
-| `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ reply: string }` (§4.2) |
+| `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
 | `plan` | read (project clone; reads the work directory) | `{ summary; design; changes: { path; intent }[]; implications; risks; alternatives; testing; signoff: { needed: boolean; reason: string } }` (§4.5) |
@@ -893,6 +984,7 @@ interface AgentRequest<T> {
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
+  timeoutMs?: number;                             // default: the project's step timeout
   onAttempt?: (usage: AgentUsage) => void;       // tokens and cost of each attempt (§4.4)
 }
 type AgentResult<T> =
@@ -976,15 +1068,17 @@ src/
   exec.ts               run a shell command with timeout
   tasks/store.ts        create, read, update task files; id allocation; log lines
   runs/rundir.ts        run directory: artifact read/write, timeline
+  runs/diagnosis.ts     what earlier runs left: last ending, judge's refusal, live or crashed, earlier code
   work/workdir.ts       task work directory: slots, attachments, suspended.json
   work/slots.ts         spec, sketches and sign-off slot formats, round directories
+  work/order.ts         run orders with their overrides, the controller's open question
   pipeline/runner.ts    runPipeline(steps, ctx, { startAt? }) → RunEnding
   pipeline/thread.ts    thread pipeline + per-task loop
   pipeline/task.ts      task pipeline + exit routine
   channel/channel.ts    Channel interface: ack, readThread, post, postFiles
   channel/console.ts    Channel over a JSON thread file and stdout
   channel/slack.ts      Channel over Bolt, app_mention listener, queue
-  git/workspace.ts      clone/fetch, worktree add/remove, commit, diff, changed files
+  git/workspace.ts      clone/fetch, worktree add/remove, commit, merge, diff, changed files
   git/github.ts         push branch, open PR
   agents/runner.ts      AgentRunner on the Claude Agent SDK
   render/render.ts      renderToPng: an html or svg file to a PNG in headless Chromium
@@ -1022,7 +1116,9 @@ interface RunContext {
   run: RunDir;
   task?: Task;                                   // task pipeline only
   work?: WorkDir;                                // task pipeline only: <home>/work/<ID> (§6)
+  order?: RunOrder;                              // task pipeline only: the standing run order (§4.2)
   workspace?: { path: string; branch: string; baseSha: string };  // set by prepare
+  continued?: { run: number; findings: { from: string; text: string } };  // set by prepare: the earlier run continued from
   findings?: { from: string; text: string };     // set by the runner on rewind
   rewinds: number;
   metrics?: RunMetrics;                          // set by the runner (§4.4)
@@ -1108,12 +1204,17 @@ and opening a pull request (`git/github.ts`), and the Slack connection and event
 - **Flaky tests in gates.** Only the baseline is run a second time. A project
   test that fails intermittently during `gates` sends the change back to the
   implementer.
-- **Controller needs a key.** A request that names no task key is not recognised
-  as a Controller request; "re-run this from the plan step" in a task's thread
-  starts at `judge` as any later mention does.
-- **Resuming after `prepare` is a rebuild.** No worktree outlives a run, so
-  `implement`, `gates`, `prove` and `review` cannot be resumed alone; the run
-  restarts at `prepare` and implements again.
+- **Every build starts at `prepare`.** No worktree outlives a run, so a run from
+  `gates` or `review` continues from the earlier run's branch and repeats the
+  baseline and all checks. Code that conflicts with the current base branch
+  cannot be continued from.
+- **An overruled judge stays overruled.** While an order that started after
+  `judge` stands, `judge` in a plain re-run still updates the description and
+  the criteria (unusable criteria leave the recorded ones), but a refusal is
+  only logged (`judge: overruled by the order of <user> — <reason>`).
+- **A plain re-run starts over.** A later mention or `factory retry` of a
+  `blocked` task judges it again, also when it was forced, and builds from the
+  base branch. To continue from the last run's code, ask the Controller again.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records

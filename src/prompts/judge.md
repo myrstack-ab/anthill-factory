@@ -56,6 +56,8 @@ Return `auto: true` only when all of these hold:
 
 Otherwise return `auto: false`. If concrete criteria can be written but a product choice remains that a plan and sign-off can settle, answer `auto: true` with flow `solution`. If no concrete criteria can be written, answer `auto: false`. Base points 3 and 4 on what you find in the code, not on the wording of the request.
 
+When the prompt ends with an "Order for this run" section, a person asked for this judgement again and knows your earlier refusal. Judge afresh with what they say and the limits as they stand now. A point their message or guidance settles is settled: never refuse again for the reason they answered. If you still refuse, the reason must say what remains open after their answer.
+
 ## The flow
 The flow is the sequence of steps the task runs:
 

@@ -191,6 +191,14 @@ export async function removeWorktree(repo: string, path: string): Promise<void> 
 
 // ---- Commit ----
 
+/** The `-c` flags that name a committer when git has none configured; empty otherwise. */
+async function identityFlags(worktree: string): Promise<string> {
+  const identity = await gitRaw(worktree, 'config user.email');
+  return identity.exitCode === 0 && identity.output.trim() !== ''
+    ? ''
+    : `-c ${quoteArg('user.name=Anthill Factory')} -c ${quoteArg('user.email=factory@localhost')} `;
+}
+
 /**
  * Stages and commits every change in the worktree (new, modified and deleted
  * files). Returns false when there was nothing to commit.
@@ -200,13 +208,23 @@ export async function commitAll(worktree: string, message: string): Promise<bool
   const staged = await gitRaw(worktree, 'diff --cached --quiet');
   if (staged.exitCode === 0) return false;
   if (staged.exitCode !== 1) throw new GitError('git diff --cached --quiet', staged);
-  const identity = await gitRaw(worktree, 'config user.email');
-  const fallback =
-    identity.exitCode === 0 && identity.output.trim() !== ''
-      ? ''
-      : `-c ${quoteArg('user.name=Anthill Factory')} -c ${quoteArg('user.email=factory@localhost')} `;
-  await git(worktree, `${fallback}commit -m ${quoteArg(message.replace(/\s+/g, ' ').trim())}`);
+  await git(worktree, `${await identityFlags(worktree)}commit -m ${quoteArg(message.replace(/\s+/g, ' ').trim())}`);
   return true;
+}
+
+/**
+ * Merges `branch` into the worktree's branch, after dropping what commands left uncommitted. Returns
+ * false, with the worktree as it was, when the two conflict.
+ */
+export async function mergeBranch(worktree: string, branch: string): Promise<boolean> {
+  await git(worktree, 'reset --hard');
+  await git(worktree, 'clean -fd');
+  const merged = await gitRaw(worktree, `${await identityFlags(worktree)}merge --no-edit ${quoteArg(branch)}`);
+  if (merged.exitCode === 0) return true;
+  const unmerged = await git(worktree, 'ls-files --unmerged');
+  if (unmerged.trim() === '') throw new GitError(`git merge ${branch}`, merged);
+  await git(worktree, 'merge --abort');
+  return false;
 }
 
 // ---- Diff ----

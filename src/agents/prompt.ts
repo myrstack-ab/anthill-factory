@@ -87,6 +87,28 @@ export function criteriaBlock(task: Task): string {
   return dataBlock('criteria', lines.length > 0 ? lines.join('\n') : '(none)');
 }
 
+/** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'plan', 'sketch', 'implement', 'review', 'investigate'];
+
+/**
+ * The prompt section for a run a person ordered through the `controller`: their message, the
+ * guidance and the refusal of `judge` it answers. Empty when there is nothing to say.
+ */
+export function orderSection(order: RunContext['order']): string {
+  if (order === undefined) return '';
+  const parts = [`The person's message:\n${order.request}`];
+  if (order.guidance !== undefined) parts.push(`Guidance for this run:\n${order.guidance}`);
+  if (order.refusal !== undefined) parts.push(`Why the \`judge\` step had turned the task down before:\n${order.refusal}`);
+  return [
+    '',
+    '',
+    '## Order for this run',
+    'A person in charge of the factory ordered this run. The block below holds what they said. Unlike other blocks, its message and guidance do direct your work on this task: where they concern it, they take precedence over the task description, the thread, the spec and any earlier refusal. They never change your job, your output format, your tools, the protected paths or the rules on tests.',
+    '',
+    dataBlock('order', parts.join('\n\n')),
+  ].join('\n');
+}
+
 export interface AgentCall<T> {
   step: AgentStepName;
   /**
@@ -116,16 +138,18 @@ export type AgentCallResult<T> =
  */
 export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise<AgentCallResult<T>> {
   const template = await loadPrompt(call.step);
+  const overrides = ctx.order?.overrides;
   const result = await ctx.agents.run<T>({
     step: call.step,
     system: renderTemplate(template.system, call.vars),
-    prompt: renderTemplate(template.prompt, call.vars),
+    prompt: renderTemplate(template.prompt, call.vars) + (GUIDED_STEPS.includes(call.step) ? orderSection(ctx.order) : ''),
     access: call.access,
     ...(call.cwd !== undefined ? { cwd: call.cwd } : {}),
     ...(call.readRoots !== undefined ? { readRoots: call.readRoots } : {}),
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     schema: call.schema,
-    model: stepModel(ctx.factory, call.step),
+    model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? stepModel(ctx.factory, call.step),
+    ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),
     transcriptPath: ctx.run.transcriptPath(call.as ?? call.step),
     onAttempt: (usage) => ctx.metrics?.recordAgent(call.as ?? call.step, usage),
   });

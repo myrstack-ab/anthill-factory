@@ -5,6 +5,10 @@ import { DEFAULT_REQUEST_TYPE, REQUEST_TYPES } from '../types.js';
 import type { RequestType, RunContext, Step, StepResult } from '../types.js';
 import { existingTasksOf } from './extract.js';
 import type { ThreadArtifact } from './read-thread.js';
+import { lastRunOf } from '../runs/diagnosis.js';
+import { clearQuestion, readQuestion } from '../work/order.js';
+import type { ControllerQuestion } from '../work/order.js';
+import { parseTaskSource } from './file.js';
 
 export const routerSchema = z.object({ type: z.enum(REQUEST_TYPES), reason: z.string() });
 
@@ -34,9 +38,65 @@ export function taskKeysIn(text: string, prefix: string): string[] {
 }
 
 /**
+ * The tasks a `controller` request may act on: those the triggering message names, the thread's
+ * other messages name, the open question is about, and those filed from the thread.
+ */
+export async function controllableKeys(
+  ctx: RunContext,
+  messages: readonly ThreadMessage[],
+  trigger: ThreadMessage,
+  asked: ControllerQuestion | undefined,
+): Promise<string[]> {
+  const prefix = ctx.factory.taskPrefix;
+  return [
+    ...new Set([
+      ...taskKeysIn(trigger.text, prefix),
+      ...messages.flatMap((m) => taskKeysIn(m.text, prefix)),
+      ...(asked?.keys ?? []),
+      ...(await ctx.tasks.listByThread(ctx.thread)).map((task) => task.id),
+    ]),
+  ];
+}
+
+/** What the factory knows of a task a message names, for the router. */
+interface NamedTask {
+  id: string;
+  found: boolean;
+  title?: string;
+  status?: string;
+  auto?: boolean;
+  /** Whether it was filed from the thread at hand. */
+  fromThisThread?: boolean;
+  lastRun?: string;
+}
+
+async function namedTasksOf(ctx: RunContext, keys: readonly string[]): Promise<NamedTask[]> {
+  const all = (await ctx.tasks.list()).filter((task) => task.project === ctx.project.name);
+  return Promise.all(
+    keys.map(async (id) => {
+      const task = all.find((t) => t.id === id);
+      if (task === undefined) return { id, found: false };
+      const from = parseTaskSource(task.source)?.thread;
+      const last = await lastRunOf(ctx.factory.home, id);
+      return {
+        id,
+        found: true,
+        title: task.title,
+        status: task.status,
+        ...(task.auto !== undefined ? { auto: task.auto } : {}),
+        fromThisThread: from?.channel === ctx.thread.channel && from.threadTs === ctx.thread.threadTs,
+        ...(last !== undefined ? { lastRun: `${last.ended} at ${last.step}: ${last.reason}` } : {}),
+      };
+    }),
+  );
+}
+
+/**
  * The `router` step (FACTORY_SPEC §4.2): a haiku agent without tools classifies the request as
- * `change`, `question` or `controller`. A failed or unusable answer falls back to `change`, and so
- * does `controller` when the triggering message names no task key (there is nothing to control).
+ * `change`, `question` or `controller`. It is told which of the named keys are filed tasks. A failed
+ * or unusable answer falls back to `controller` when the message names a filed task of another thread
+ * (a change request would file it again) or the controller waits for an answer in the thread, else to `change`; `controller` falls back to `change` when
+ * there is no task it could act on.
  */
 export const routerStep: Step = {
   name: 'router',
@@ -52,7 +112,9 @@ export const routerStep: Step = {
           ? `The request was made by the message with ts ${ctx.mentionTs}, the one that mentioned the bot.`
           : 'No single message is marked: classify the thread as a whole.';
       const message = triggerMessage(thread.messages, ctx.mentionTs);
-      const keys = message === undefined ? [] : taskKeysIn(message.text, ctx.factory.taskPrefix);
+      const named = await namedTasksOf(ctx, message === undefined ? [] : taskKeysIn(message.text, ctx.factory.taskPrefix));
+      const asked = await readQuestion(ctx.factory.home, ctx.thread);
+      const fallbackType: RequestType = asked !== undefined || named.some((t) => t.found && t.fromThisThread === false) ? 'controller' : DEFAULT_REQUEST_TYPE;
       const called = await callAgent(ctx, {
         step: 'router',
         access: 'none',
@@ -62,23 +124,26 @@ export const routerStep: Step = {
           thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
           tasks: dataBlock('tasks', JSON.stringify(existing, null, 2)),
           mention,
-          keys: keys.length > 0 ? keys.join(', ') : '(none)',
+          named: named.length > 0 ? dataBlock('named', JSON.stringify(named, null, 2)) : 'None.',
+          question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
         },
       });
       if (!called.ok) {
         const r = called.result;
         const cause = r.kind === 'abort' ? r.reason : 'router failed';
-        artifact = { type: DEFAULT_REQUEST_TYPE, reason: cause, fallback: true, costUsd: 0 };
+        artifact = { type: fallbackType, reason: cause, fallback: true, costUsd: 0 };
       } else {
         const parsed = routerSchema.safeParse(called.output);
         artifact = parsed.success
           ? { type: parsed.data.type, reason: parsed.data.reason, fallback: false, costUsd: called.costUsd }
-          : { type: DEFAULT_REQUEST_TYPE, reason: 'invalid router output', fallback: true, costUsd: called.costUsd };
-        if (artifact.type === 'controller' && keys.length === 0) {
-          artifact = { type: DEFAULT_REQUEST_TYPE, reason: 'controller without a task key in the message', fallback: true, costUsd: called.costUsd };
+          : { type: fallbackType, reason: 'invalid router output', fallback: true, costUsd: called.costUsd };
+        if (artifact.type === 'controller' && (message === undefined || (await controllableKeys(ctx, thread.messages, message, asked)).length === 0)) {
+          artifact = { type: DEFAULT_REQUEST_TYPE, reason: 'controller without a task to act on', fallback: true, costUsd: called.costUsd };
         }
       }
     }
+    // A thread that moved on to something else no longer answers the controller's question.
+    if (artifact.type !== 'controller') await clearQuestion(ctx.factory.home, ctx.thread);
     ctx.requestType = artifact.type;
     await ctx.run.write('router', artifact);
     return { kind: 'continue' };

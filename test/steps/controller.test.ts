@@ -7,6 +7,7 @@ import { controllerMessage, controllerStep, createControllerTools, startStepFor 
 import type { ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool } from '../../src/types.js';
+import { writeOrder } from '../../src/work/order.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import { logTexts, makeFixture, newRun, okResult, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
@@ -20,14 +21,14 @@ interface Rig {
   fx: Fixture;
   ctx: TaskRunContext;
   session: ControllerSession;
-  call(tool: 'get_task' | 'update_task' | 'resume_task', args: Record<string, string>): Promise<{ text: string; isError: boolean }>;
+  call(tool: 'get_task' | 'update_task' | 'resume_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
 async function rig(label: string, keys = ['FAC-1']): Promise<Rig> {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   const ctx = await newRun(fx);
-  const session: ControllerSession = { keys, requestedBy: 'U9', updates: [], resumes: new Map() };
+  const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map() };
   const tools = createControllerTools(ctx, session);
   return {
     fx,
@@ -47,6 +48,9 @@ async function setup(r: Rig, fields: Parameters<Fixture['tasks']['update']>[1]):
 }
 
 const fileOf = (r: Rig): Promise<string> => readFile(join(r.fx.home, 'tasks', 'FAC-1.md'), 'utf8');
+
+/** A decision that completes the fixture's task, which has criteria but no flow and no sketch. */
+const WHOLE = { reason: 'The person asked for it.', flow: 'solution', sketch: 'none' };
 
 describe('controller — get_task (FAC-14)', () => {
   it('returns the filed task, also for a lower-case key', async () => {
@@ -124,11 +128,23 @@ describe('controller — update_task (FAC-14)', () => {
     const r = await rig('ctl-update-key', ['FAC-2']);
     const result = await r.call('update_task', { key: 'FAC-1', field: 'auto', value: 'yes' });
     assert.equal(result.isError, true);
-    assert.match(result.text, /not named in the request/);
+    assert.match(result.text, /not named in the request or its thread/);
+  });
+
+  it('accepts an in-progress task whose run died, rejects one whose run is alive', async () => {
+    const r = await rig('ctl-crashed');
+    await setup(r, { status: 'in-progress' });
+    assert.match((await r.call('get_task', { key: 'FAC-1' })).text, /"ended": "crashed"/);
+    await r.ctx.run.write('process', { pid: process.ppid });
+    const alive = await r.call('update_task', { key: 'FAC-1', field: 'auto', value: 'yes' });
+    assert.match(alive.text, /run in flight/);
+    await r.ctx.run.write('process', { pid: 2 ** 30 });
+    assert.equal((await r.call('update_task', { key: 'FAC-1', field: 'auto', value: 'yes' })).isError, false);
   });
 
   it('rejects a task that is in-progress, validation or done', async () => {
     const r = await rig('ctl-update-status');
+    await r.ctx.run.write('ending', { kind: 'completed', step: 'report', reason: 'completed' });
     for (const status of ['in-progress', 'validation', 'done'] as const) {
       await setup(r, { status });
       const result = await r.call('update_task', { key: 'FAC-1', field: 'auto', value: 'yes' });
@@ -140,7 +156,7 @@ describe('controller — update_task (FAC-14)', () => {
   it('rejects a real change after a resume is recorded', async () => {
     const r = await rig('ctl-update-after');
     await setup(r, { auto: true });
-    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'plan' })).isError, false);
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'plan', decision: WHOLE })).isError, false);
     const result = await r.call('update_task', { key: 'FAC-1', field: 'flow', value: 'one-shot' });
     assert.equal(result.isError, true);
     assert.match(result.text, /update before resuming/);
@@ -166,22 +182,110 @@ describe('controller — resume_task (FAC-14)', () => {
     assert.match(result.text, /one-shot/);
   });
 
-  it('rejects a step after judge while auto is no or undecided, accepts judge', async () => {
+  /** The problems a refused call lists; fails when the call was accepted or recorded something. */
+  async function refusal(r: Rig, args: Record<string, unknown>): Promise<string> {
+    const result = await r.call('resume_task', { key: 'FAC-1', ...args });
+    assert.equal(result.isError, true, result.text);
+    assert.equal(r.session.resumes.size, 0);
+    return result.text;
+  }
+
+  it('going past a refusal needs a decision; judge needs none and takes none', async () => {
     const r = await rig('ctl-resume-auto');
-    await setup(r, { auto: false });
-    const refused = await r.call('resume_task', { key: 'FAC-1', step: 'plan' });
-    assert.equal(refused.isError, true);
-    assert.match(refused.text, /set auto to yes/);
-    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge' })).isError, false);
+    await setup(r, { auto: false, flow: 'solution', sketch: 'none' });
+    assert.match(await refusal(r, { step: 'plan' }), /decision is missing: the judge turned this task down/);
+    assert.match(await refusal(r, { step: 'judge', decision: WHOLE }), /decision contradicts step judge/);
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge', guidance: 'Limits are higher now.' })).isError, false);
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'The person insists.' } })).isError, false);
+    assert.equal(r.session.resumes.get('FAC-1')?.requested, 'plan');
   });
 
-  it('records gates as a run that starts at prepare', async () => {
+  it('lists everything the judge would have decided that is missing', async () => {
+    const r = await rig('ctl-resume-incomplete');
+    await setup(r, { auto: false });
+    await r.fx.tasks.setAcceptance('FAC-1', []);
+    assert.match(await refusal(r, { step: 'plan', decision: { reason: 'x' } }), /decision\.flow is missing/);
+    const text = await refusal(r, { step: 'plan', decision: { reason: 'x', flow: 'solution' } });
+    assert.match(text, /decision\.sketch is missing/);
+    assert.match(text, /decision\.criteria is missing/);
+    assert.match(
+      await refusal(r, { step: 'plan', decision: { ...WHOLE, criteria: [{ method: 'human', text: 'Looks good.' }] } }),
+      /no acceptance criterion can be checked/,
+    );
+  });
+
+  it('rejects unknown fields, values out of range and empty texts', async () => {
+    const r = await rig('ctl-resume-strict');
+    await setup(r, { auto: true, flow: 'solution', sketch: 'none' });
+    for (const bad of [
+      { step: 'judge', guidence: 'typo' },
+      { step: 'judge', guidance: '  ' },
+      { step: 'judge', overrides: { lines: 1_000_000 } },
+      { step: 'judge', overrides: { budget: 3 } },
+      { step: 'judge', overrides: { models: { plan: 'gpt' } } },
+      { step: 'judge', code: 'maybe' },
+      { step: 'plan', decision: { flow: 'solution' } },
+      { step: 'plan', decision: { ...WHOLE, auto: true } },
+    ]) {
+      assert.match(await refusal(r, bad), /nothing recorded/, JSON.stringify(bad));
+    }
+  });
+
+  it('one-shot contradicts mock-ups and a sign-off unless the decision waives them', async () => {
+    const r = await rig('ctl-resume-oneshot-waive');
+    await setup(r, { auto: false, sketch: 'options', signoff: true });
+    const text = await refusal(r, { step: 'prepare', decision: { reason: 'one-shot it', flow: 'one-shot' } });
+    assert.match(text, /sketch is options/);
+    assert.match(text, /signoff is yes/);
+    const ok = await r.call('resume_task', { key: 'FAC-1', step: 'prepare', decision: { reason: 'one-shot it', flow: 'one-shot', sketch: 'none', signoff: 'no' } });
+    assert.equal(ok.isError, false, ok.text);
+  });
+
+  it('does not pass over a plan or sign-off that is not there', async () => {
+    const r = await rig('ctl-resume-signoff');
+    await setup(r, { auto: true, flow: 'solution', sketch: 'single', signoff: true });
+    const work = createWorkDir(r.fx.home, 'FAC-1');
+    assert.match(await refusal(r, { step: 'prepare' }), /there is no plan yet/);
+    await work.write('spec', '# Spec');
+    const text = await refusal(r, { step: 'prepare' });
+    assert.match(text, /the plan is not approved/);
+    assert.match(text, /no mock-ups yet/);
+    await work.write('signoff-plan', 'approved');
+    await work.write('sketches', 'sketches');
+    assert.match(await refusal(r, { step: 'prepare' }), /no mock-up is approved/);
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'sketch-sign-off' })).isError, false);
+  });
+
+  it('judge on a task with a plan needs keep or redo', async () => {
+    const r = await rig('ctl-resume-keep');
+    await setup(r, { auto: true });
+    await createWorkDir(r.fx.home, 'FAC-1').write('spec', '# Spec');
+    assert.match(await refusal(r, { step: 'judge' }), /say keep or redo/);
+    await r.call('resume_task', { key: 'FAC-1', step: 'judge', plan: 'keep' });
+    assert.equal(r.session.resumes.get('FAC-1')?.keepResults, true);
+    await r.call('resume_task', { key: 'FAC-1', step: 'judge', plan: 'redo' });
+    assert.equal(r.session.resumes.get('FAC-1')?.keepResults, false);
+  });
+
+  it('does not put a refused request to the judge again without new guidance', async () => {
+    const r = await rig('ctl-resume-loop');
+    await setup(r, { auto: false });
+    await r.ctx.run.write('judge', { auto: false, reason: 'Too big.' });
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge' })).isError, false);
+    const { order } = r.session.resumes.get('FAC-1')!;
+    assert.equal(order.refusal, 'Too big.');
+    r.session.resumes.clear();
+    await writeOrder(createWorkDir(r.fx.home, 'FAC-1'), order);
+    assert.match(await refusal(r, { step: 'judge' }), /already refused this very request/);
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge', guidance: 'Split off the docs.' })).isError, false);
+  });
+
+  it('a step after implement needs earlier code; runs start at prepare', async () => {
     const r = await rig('ctl-resume-gates');
-    await setup(r, { auto: true, flow: 'solution' });
-    const result = await r.call('resume_task', { key: 'FAC-1', step: 'gates' });
-    assert.equal(result.isError, false);
-    assert.match(result.text, /restarts at prepare/);
-    assert.deepEqual(r.session.resumes.get('FAC-1'), { taskId: 'FAC-1', requested: 'gates', startAt: 'prepare', thread: THREAD });
+    await setup(r, { auto: true, flow: 'one-shot', sketch: 'none' });
+    assert.match(await refusal(r, { step: 'gates' }), /no earlier code to run gates on/);
+    assert.match(await refusal(r, { step: 'prepare', code: 'continue' }), /no earlier code to continue from/);
+    assert.equal(startStepFor('solution', 'gates'), 'prepare');
     assert.equal(startStepFor('solution', 'plan'), 'plan');
     assert.equal(startStepFor('solution', 'prepare'), 'prepare');
     assert.equal(startStepFor('investigate', 'investigate'), 'investigate');
@@ -200,7 +304,7 @@ describe('controller — resume_task (FAC-14)', () => {
     const doc = join(r.fx.root, 'spec-doc.md');
     await writeFile(doc, 'spec', 'utf8');
     await createWorkDir(r.fx.home, 'FAC-1').attach('spec', doc);
-    assert.match((await r.call('resume_task', { key: 'FAC-1', step: 'plan' })).text, /attached spec/);
+    assert.match((await r.call('resume_task', { key: 'FAC-1', step: 'plan', decision: WHOLE })).text, /attached spec/);
   });
 });
 
@@ -219,13 +323,13 @@ describe('controller — the agent and its message (FAC-14)', () => {
 
   it('gets access none, no cwd and exactly get_task, update_task and resume_task', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
-    agents.queue('controller', okResult({ reply: 'Nothing to do.' }));
+    agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
     assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'update_task', 'resume_task']);
-    assert.deepEqual(await ctx.run.read('controller'), { reply: 'Nothing to do.', updates: [], resumes: [], costUsd: 0.01 });
+    assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], costUsd: 0.01 });
   });
 
   it('an agent abort drops recorded resumes and names the changes already made', async () => {
@@ -244,10 +348,26 @@ describe('controller — the agent and its message (FAC-14)', () => {
   it('controllerMessage lists the reply, the changes and each run, and where replies go', () => {
     const text = controllerMessage(
       {
+        outcome: 'done',
         reply: 'Forcing it.',
         updates: ['FAC-1: auto yes (was no)'],
         resumes: [
-          { taskId: 'FAC-1', requested: 'gates', startAt: 'prepare', thread: { channel: 'C1', threadTs: '9.9' } },
+          {
+            taskId: 'FAC-1',
+            requested: 'gates',
+            startAt: 'prepare',
+            keepResults: false,
+            decision: { reason: 'They insist.', flow: 'one-shot', signoff: 'no' },
+            order: {
+              from: 'gates',
+              requestedBy: 'U1',
+              request: 'x',
+              guidance: 'Skip the docs.',
+              overrides: { lines: 800, models: { review: 'opus' } },
+              continueFrom: { run: 2, branch: 'b' },
+            },
+            thread: { channel: 'C1', threadTs: '9.9' },
+          },
         ],
         costUsd: 0,
       },
@@ -255,7 +375,11 @@ describe('controller — the agent and its message (FAC-14)', () => {
     );
     assert.match(text, /^Forcing it\./);
     assert.match(text, /- Changed FAC-1: auto yes \(was no\)/);
-    assert.match(text, /- Resuming FAC-1 from prepare \(gates needs a worktree/);
-    assert.match(text, /replies will appear in its own thread \(9\.9\)/);
+    assert.match(text, /- Resuming FAC-1 from gates/);
+    assert.match(text, /Without the judge: flow one-shot, signoff no, They insist\./);
+    assert.match(text, /Guidance: Skip the docs\./);
+    assert.match(text, /For this task: lines 800, review model opus/);
+    assert.match(text, /Continues from the code of run 2/);
+    assert.match(text, /Replies will appear in its own thread \(9\.9\)/);
   });
 });

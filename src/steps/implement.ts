@@ -32,7 +32,8 @@ export const implementStep: Step = {
   name: 'implement',
   async run(ctx: RunContext): Promise<StepResult> {
     const { task, workspace } = await requireTaskAndWorkspace(ctx, 'implement');
-    const findings = ctx.findings;
+    // An earlier run's code in the worktree counts as a rejected attempt: its ending is the findings.
+    const findings = ctx.findings ?? ctx.continued?.findings;
     const references = await buildReferences(ctx);
 
     const called = await callAgent(ctx, {

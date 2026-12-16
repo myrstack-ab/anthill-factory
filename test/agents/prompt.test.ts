@@ -101,7 +101,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
       investigate: { task: taskBlock(TASK) },
-      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', keys: 'FAC-7' },
+      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.' },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
@@ -132,7 +132,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         subject: dataBlock('subject', 'FAC-7: sketches'),
         messages: dataBlock('messages', '[]'),
       },
-      controller: { message: dataBlock('message', '{}'), keys: 'FAC-7', flows: '- solution: judge, plan' },
+      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.' },
       review: {
         task: taskBlock(TASK),

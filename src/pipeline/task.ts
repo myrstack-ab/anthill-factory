@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
-import { removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
+import { commitAll, removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
 import { metricsSummary, type RunMetrics } from '../metrics.js';
+import { activeTasks } from '../runs/diagnosis.js';
+import type { ProcessArtifact } from '../runs/diagnosis.js';
 import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { gatesStep } from '../steps/gates.js';
@@ -24,6 +26,7 @@ import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
 import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
+import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -74,6 +77,13 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
 export function inFlow(flow: FlowName, step: string): boolean {
   const all = Object.values(FLOWS);
   return FLOWS[flow].includes(step) || !all.some((names) => names.includes(step));
+}
+
+/** True when the order starts at a step after `implement` on an earlier run's code, until a check sends that code back. */
+function codeStands(ctx: RunContext): boolean {
+  if (ctx.continued === undefined || ctx.findings !== undefined || ctx.rewinds > 0 || ctx.order === undefined) return false;
+  const steps = FLOWS[ctx.task?.flow ?? DEFAULT_FLOW];
+  return steps.indexOf(ctx.order.from) > steps.indexOf('implement');
 }
 
 /** The work slot each step produces; a run that starts at the step sets the slot aside. */
@@ -169,7 +179,10 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
       return undefined;
     case 'stopped':
       if (ending.status === 'discarded') return `${taskId}: discarded — ${flat(ending.reason)}`;
-      return `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}`;
+      return (
+        `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}` +
+        (ending.step === 'judge' ? `\nMention me here with an answer to have it judged again, or with "force ${taskId}" to build it anyway.` : '')
+      );
     case 'aborted': {
       const block = ending.detail === undefined ? undefined : abortDetailBlock(ending.detail);
       return `${taskId}: aborted at ${ending.step} — ${flat(ending.reason)}${block === undefined ? '' : `\n${block}`}`;
@@ -268,6 +281,12 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
   if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message + metricsSummary(input.metrics)));
 
   const home = deps.factory.home;
+  if (ending.kind === 'completed' || status === 'discarded') await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
+  // What an aborted attempt left uncommitted is kept on its branch: a later run can continue from it.
+  if (input.workspacePath !== undefined && ending.kind === 'aborted' && ending.step !== 'prepare') {
+    const path = input.workspacePath;
+    await attempt('keep unfinished work', () => commitAll(path, `${taskId}: unfinished work${run !== undefined ? ` of run ${run.n}` : ''}`));
+  }
   const paths = new Set<string>();
   if (input.workspacePath !== undefined) paths.add(input.workspacePath);
   if (run !== undefined) {
@@ -281,6 +300,11 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
   return { status, errors };
 }
 
+export interface TaskRunOptions {
+  startAt?: string;
+  keepResults?: boolean;
+}
+
 export interface TaskPipeline {
   /** The steps, in order. The array is live: insert, replace or remove elements before calling `run`. */
   steps: Step[];
@@ -288,9 +312,10 @@ export interface TaskPipeline {
    * Runs one task through the steps and the exit routine. It never throws. A task with status
    * `waiting` and a `suspended.json` in its work directory starts at the suspended step.
    * `options.startAt` starts at that step instead, after `resetFrom` has set aside the results of
-   * that step and the later ones, so the step runs again.
+   * that step and the later ones, so the step runs again. With `options.keepResults` those results
+   * stand and only `suspended.json` is cleared. A standing order (`order.json`) applies to every run.
    */
-  run(taskId: string, thread: ThreadRef, options?: { startAt?: string }): Promise<TaskRunResult>;
+  run(taskId: string, thread: ThreadRef, options?: TaskRunOptions): Promise<TaskRunResult>;
 }
 
 /**
@@ -303,27 +328,33 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
   const tasks = tasksOf(deps);
   return {
     steps,
-    async run(taskId: string, thread: ThreadRef, options: { startAt?: string } = {}): Promise<TaskRunResult> {
+    async run(taskId: string, thread: ThreadRef, options: TaskRunOptions = {}): Promise<TaskRunResult> {
       let run: (RunDir & { n: number }) | undefined;
       let ctx: RunContext | undefined;
       let ending: RunEnding;
       let logStart: number | undefined;
+      activeTasks.add(taskId);
       try {
         let task = await tasks.read(taskId);
         logStart = task.log.length;
         const work = createWorkDir(deps.factory.home, taskId);
         if (options.startAt !== undefined) {
-          await resetFrom(tasks, work, task, options.startAt);
+          if (options.keepResults === true) await clearSuspended(work);
+          else await resetFrom(tasks, work, task, options.startAt);
           task = await tasks.read(taskId);
         }
         // A waiting task resumes at the step it suspended at (ROUTE_SPEC §7); an explicit start wins.
         const suspended = options.startAt === undefined && task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
+        await run.write('process', { pid: process.pid } satisfies ProcessArtifact);
+        const order = await readOrder(work);
+        if (order !== undefined) await run.write('order', order);
         const context: RunContext = {
           factory: deps.factory,
           // The size limits follow the task's flow once `judge` has recorded it (FACTORY_SPEC §4.2).
           get project() {
-            return { ...deps.project, limits: { ...deps.project.limits, ...flowLimits(context.task?.flow, deps.project.limits) } };
+            const limits = { ...deps.project.limits, ...flowLimits(context.task?.flow, deps.project.limits) };
+            return { ...deps.project, limits: overriddenLimits(limits, order?.overrides) };
           },
           channel: deps.channel,
           thread: { channel: thread.channel, threadTs: thread.threadTs },
@@ -332,12 +363,13 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           run,
           task,
           work,
+          ...(order !== undefined ? { order } : {}),
           rewinds: 0,
         };
         ctx = context;
         ending = await runPipeline(steps, context, {
           ...(options.startAt !== undefined ? { startAt: options.startAt } : suspended === undefined ? {} : { startAt: suspended.step }),
-          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name),
+          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === 'implement' && codeStands(context)),
         });
       } catch (err) {
         ending = {
@@ -349,6 +381,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       }
 
       const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics });
+      activeTasks.delete(taskId);
       return {
         taskId,
         ending,
