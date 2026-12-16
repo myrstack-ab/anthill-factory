@@ -1,8 +1,9 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
-import type { HookCallback, HookJSONOutput, Options } from '@anthropic-ai/claude-agent-sdk';
+import type { HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type { AgentUsage } from '../metrics.js';
 import type { AgentAccess, AgentRequest, AgentResult, AgentRunner } from '../types.js';
 
 /** The in-process tool an agent calls to give up, as the SDK names it. */
@@ -127,6 +128,48 @@ function errorMessage(err: unknown): string {
 }
 
 /**
+ * Reads token usage and cost off the SDK messages of one attempt. The result message carries the
+ * totals; an attempt that ends without one is counted from its assistant messages. It never throws.
+ */
+function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt: number): AgentUsage } {
+  // Keyed by message id: the SDK repeats a model call's usage on every content block it delivers.
+  const calls = new Map<string, { input: number; output: number }>();
+  let totals: { input: number; output: number }[] = [];
+  let costUsd: number | null = null;
+  return {
+    observe(message) {
+      try {
+        if (message.type === 'assistant') {
+          const { id, usage } = message.message;
+          const input = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+          // A message the SDK made up itself (an API error) reports zero usage.
+          if (input > 0) calls.set(id, { input, output: usage.output_tokens });
+        } else if (message.type === 'result') {
+          costUsd = message.total_cost_usd;
+          const models = Object.values(message.modelUsage);
+          totals = models.map((m) => ({ input: m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens, output: m.outputTokens }));
+        }
+      } catch {
+        // A message without the expected usage fields goes unmeasured.
+      }
+    },
+    usage(attempt) {
+      const seen = [...calls.values()];
+      const last = seen.at(-1);
+      const counted = totals.some((t) => t.input > 0) ? totals : seen;
+      return {
+        attempt,
+        startTokens: seen[0]?.input ?? null,
+        endTokens: last === undefined ? null : last.input + last.output,
+        tokensIn: counted.reduce((sum, call) => sum + call.input, 0),
+        tokensOut: counted.reduce((sum, call) => sum + call.output, 0),
+        costUsd,
+      };
+    },
+  };
+}
+
+/**
  * `AgentRunner` on the Claude Agent SDK (spec §9.1).
  *
  * - Built-in tools follow the access level; the only other tool is `abort`.
@@ -137,11 +180,12 @@ function errorMessage(err: unknown): string {
  * - Every SDK message is appended to `transcriptPath` as one JSON line.
  * - A call to `abort` wins over any output. An output that fails the schema is
  *   retried once, then is an error. Exceeding the timeout is an error.
+ * - `onAttempt` gets the tokens and cost of every attempt, failed ones included.
  */
 export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunner {
   const runQuery = options.query ?? query;
 
-  async function attempt<T>(req: AgentRequest<T>, prompt: string, deadline: number): Promise<Attempt> {
+  async function attempt<T>(req: AgentRequest<T>, prompt: string, deadline: number, observe: (message: SDKMessage) => void): Promise<Attempt> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { kind: 'error', message: timeoutMessage(options.stepTimeoutMs) };
 
@@ -195,6 +239,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     let outcome: Attempt | undefined;
     try {
       for await (const message of runQuery({ prompt, options: sdkOptions })) {
+        observe(message);
         await appendFile(req.transcriptPath, `${JSON.stringify(message)}\n`, 'utf8');
         if (message.type !== 'result') continue;
         if (message.subtype === 'success') {
@@ -236,7 +281,9 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       let invalid = '';
 
       for (let n = 1; n <= 2; n++) {
-        const result = await attempt(req, prompt, deadline);
+        const meter = createUsageMeter();
+        const result = await attempt(req, prompt, deadline, meter.observe);
+        req.onAttempt?.(meter.usage(n));
         if (result.kind === 'abort' || result.kind === 'error') return result;
         costUsd += result.costUsd;
         if (result.kind === 'output') {

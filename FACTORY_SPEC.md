@@ -142,6 +142,43 @@ A task run can also be started directly: `factory retry <task-id>` starts a
 new run of the task pipeline for a task whose status is `blocked` or
 `triaged`, posting to the task's source thread.
 
+### 4.4 Metrics
+
+The runner records metrics for every run of either pipeline through one
+facade, `src/metrics.ts`, and writes them to `metrics.json` in the run
+directory, next to `run.json`, however the run ends:
+
+```ts
+{
+  taskId: string | null; type: TaskType | null;   // null for a thread run
+  project: string; ending: RunEnding['kind'];
+  steps: {                        // one per step, all its executions together
+    step; startedAt; endedAt;     // first start, last end (ISO)
+    durationMs; executions;       // time summed over the executions
+    retries;                      // rewinds into the step + schema retries of its agent
+    startTokens; endTokens;       // first and last agent run; null without an agent
+    tokensIn; tokensOut; costUsd;
+    agentRuns: { attempt; startTokens; endTokens; tokensIn; tokensOut; costUsd }[];
+  }[];
+  totals: { startedAt; endedAt; durationMs; retries; tokensIn; tokensOut; costUsd; costComplete };
+}
+```
+
+- `startTokens` is the input context in the first usage the model reports,
+  about a second into the agent run. `endTokens` is the last model call's
+  input plus output. Input counts include cached tokens.
+- `costUsd` is the SDK's estimate, not a bill. An agent run that ends without
+  a result message (a timeout, a crash) has `costUsd: null` and counts as 0 in
+  the sums; `costComplete` is then false and the total is a lower bound.
+- `totals.durationMs` is wall-clock time, without the exit routine.
+
+The message that concludes a task run (§4.3) ends in these totals, then the
+time and any retries of each step (`report`, which posts a completed run's
+message, leaves itself out). Thread-run messages carry no metrics.
+
+A metrics write error is logged and never fails the run. The facade is an
+interim stand-in for OpenTelemetry, which is to replace the file later.
+
 ## 5. Task model
 
 One markdown file per task, `tasks/<ID>.md`, in the factory home (§6).
@@ -215,7 +252,7 @@ relative to the repository root and are anchored there: `go.sum` matches only
 the root file, `**/go.sum` matches it at any depth.
 
 A run directory holds the step artifacts as `<name>.json`, agent transcripts
-as `agent-<step>.jsonl`, `report.md`, and `run.json`.
+as `agent-<step>.jsonl`, `report.md`, `run.json`, and `metrics.json` (§4.4).
 
 ## 7. Verification
 
@@ -407,6 +444,7 @@ interface AgentRequest<T> {
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
+  onAttempt?: (usage: AgentUsage) => void;       // tokens and cost of each attempt (§4.4)
 }
 type AgentResult<T> =
   | { kind: 'ok'; output: T; costUsd: number }
@@ -501,6 +539,7 @@ src/
   steps/<name>.ts       one file per step in §4.2
   prompts/<step>.md     extract, judge, implement, review
   report.ts             render report.md
+  metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task
   cli.ts                `factory slack` | `factory run` | `factory retry`
   watch/cli.ts          `npm run watch`: args, lock, signal handling, the check loop (§14)
@@ -528,6 +567,7 @@ interface RunContext {
   workspace?: { path: string; branch: string; baseSha: string };  // set by prepare
   findings?: { from: string; text: string };     // set by the runner on rewind
   rewinds: number;
+  metrics?: RunMetrics;                          // set by the runner (§4.4)
 }
 ```
 
@@ -573,11 +613,12 @@ against a fake Web API client, and `open-pr` always in dry-run.
 | Task store, config, exec | file format round-trip, id allocation, invalid config keys, exit codes and timeouts |
 | Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
 | Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
+| Metrics | per-step values and totals, usage read from a fake SDK stream, `metrics.json` of stopped and aborted runs, a failed write, the message text |
 | Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising |
 
 Not covered by tests, verified only by live runs: the Claude Agent SDK binding
-(`agents/runner.ts`), pushing and opening a pull request (`git/github.ts`),
-and the Slack connection and event delivery.
+(`agents/runner.ts`) apart from its usage metering and schema retry, pushing
+and opening a pull request (`git/github.ts`), and the Slack connection and event delivery.
 
 ## 13. Known limits
 

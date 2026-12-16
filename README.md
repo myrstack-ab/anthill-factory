@@ -157,7 +157,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
 <home>/
   tasks/<ID>.md          task files: description, acceptance criteria, evidence, log
   tasks/sequence         highest allocated task number
-  runs/<ID>/<n>/         one directory per task run: step artifacts, agent transcripts, report.md, run.json
+  runs/<ID>/<n>/         one directory per task run: step artifacts, agent transcripts, report.md, run.json, metrics.json
   runs/threads/<ts>/     one directory per thread run
   repos/<project>/       the factory's own clone of each project
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends
@@ -166,6 +166,12 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
 ```
 
 A run can be understood from its task file and its run directory alone.
+
+`metrics.json` (task and thread runs) holds, per step and in total, the time spent, retries, tokens
+in and out, each agent's context size at its start and end, and the approximate cost in USD, with the
+task's type and project. The message that concludes a task run carries the key figures. The schema is
+in [FACTORY_SPEC.md](FACTORY_SPEC.md) §4.4; the facade that records it, `src/metrics.ts`, is an interim
+stand-in for OpenTelemetry.
 
 ## Development
 

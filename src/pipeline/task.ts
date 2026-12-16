@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import { removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
+import { metricsSummary, type RunMetrics } from '../metrics.js';
 import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { gatesStep } from '../steps/gates.js';
@@ -162,6 +163,7 @@ interface ExitInput {
   /** How many log entries the task had when the run started; undefined when the task was never read. */
   logStart: number | undefined;
   workspacePath: string | undefined;
+  metrics: RunMetrics | undefined;
 }
 
 /**
@@ -203,7 +205,7 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
   });
 
   const message = taskEndingMessage(taskId, ending);
-  if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message));
+  if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message + metricsSummary(input.metrics)));
 
   const home = deps.factory.home;
   const paths = new Set<string>();
@@ -265,7 +267,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         };
       }
 
-      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path });
+      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics });
       return {
         taskId,
         ending,
