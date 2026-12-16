@@ -1,6 +1,8 @@
 import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
+import { controllerMessage, controllerStep } from '../steps/controller.js';
+import type { ControllerArtifact } from '../steps/controller.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
 import { extractStep } from '../steps/extract.js';
@@ -13,9 +15,19 @@ import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
 import type { PipelineDeps, TaskPipeline, TaskRunResult } from './task.js';
 
-/** The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file, investigate. */
+/**
+ * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
+ * investigate, controller. `SEQUENCES` picks which of them a request type runs.
+ */
 export function threadSteps(options: { remote?: string } = {}): Step[] {
-  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(options.remote !== undefined ? { remote: options.remote } : {})];
+  return [
+    readThreadStep,
+    routerStep,
+    extractStep,
+    fileStep,
+    createInvestigateStep(options.remote !== undefined ? { remote: options.remote } : {}),
+    controllerStep,
+  ];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -133,6 +145,7 @@ export function createThreadPipeline(
       let filedTasks: Task[] = [];
       let retried: string[] = [];
       let retriedTasks: Task[] = [];
+      let controller: ControllerArtifact | undefined;
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
         const ctx: RunContext = {
@@ -149,7 +162,11 @@ export function createThreadPipeline(
         ending = await runPipeline(steps, ctx, {
           includes: (step) => inSequence(ctx.requestType ?? DEFAULT_REQUEST_TYPE, step.name),
         });
-        if (ending.kind === 'completed' && ctx.requestType !== 'question') {
+        const type = ctx.requestType ?? DEFAULT_REQUEST_TYPE;
+        if (ending.kind === 'completed' && type === 'controller') {
+          controller = await run.read<ControllerArtifact>('controller');
+          retried = controller.resumes.map((r) => r.taskId);
+        } else if (ending.kind === 'completed' && type === 'change') {
           const artifact = await run.read<FiledArtifact>('filed');
           filed = artifact.taskIds;
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
@@ -170,6 +187,7 @@ export function createThreadPipeline(
         filedTasks = [];
         retried = [];
         retriedTasks = [];
+        controller = undefined;
         ending = {
           kind: 'aborted',
           step: 'thread-pipeline',
@@ -188,14 +206,23 @@ export function createThreadPipeline(
 
       const note = threadEndingMessage(ending);
       if (note !== undefined) await post(note);
-      else {
+      else if (controller !== undefined) {
+        await post(controllerMessage(controller, thread));
+      } else {
         if (filedTasks.length > 0) await post(filedMessage(filedTasks));
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
       }
 
       const results: TaskRunResult[] = [];
-      for (const taskId of [...filed, ...retried]) {
-        results.push(await taskPipeline.run(taskId, thread));
+      if (controller !== undefined) {
+        // Each run starts at the step the controller recorded, in the thread the task was filed from.
+        for (const resume of controller.resumes) {
+          results.push(await taskPipeline.run(resume.taskId, resume.thread, { startAt: resume.startAt }));
+        }
+      } else {
+        for (const taskId of [...filed, ...retried]) {
+          results.push(await taskPipeline.run(taskId, thread));
+        }
       }
 
       return {

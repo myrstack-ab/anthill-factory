@@ -68,6 +68,7 @@ it needs no public URL.
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
@@ -143,8 +144,8 @@ infrastructure, new dependencies, UX design, product ambiguity or matters of tas
 larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
-A router (a haiku call, `models.router`) first classifies each mention as a **change** or a **question**. A
-change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
+A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
+or a **controller** request (below). A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
 straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
 the router fails or is unsure it treats the request as a change.
 
@@ -154,6 +155,26 @@ the button bigger?", which is a change request). A read-only Sonnet agent reads 
 files and posts the answer with `path:line` sources in the thread. It answers only from what the files
 show: no internet research, no speculation, and it says when the files do not hold the answer. No
 branch, commit or pull request is made, and the task ends `done`.
+
+## Controlling a filed task
+
+To run an already filed task again, mention the bot and name the task's key, for example
+"@bot force FAC-12 from the plan step". The router classifies a request to
+run, re-run, resume, force or change a parameter of a filed task as a **Controller** request. It files
+nothing and does not re-run the thread's other tasks. A mention with no key is a change request as
+before, so name the key ("re-run FAC-12", not "re-run this").
+
+The Controller agent has no file tools, only three: `get_task` (read a task by key), `update_task`
+(change `auto` to `yes`/`no` or `flow` to a flow name; nothing else, no statuses) and `resume_task`
+(run the task again from a step of its flow). Examples:
+
+- "force FAC-12": a task `judge` turned down (`auto: no`) gets `auto: yes`, and the run continues with the step after `judge`; `judge` is not asked again.
+- "run FAC-12 again from the plan step": the old plan, mock-ups and their sign-offs are set aside (kept as `<slot>.previous.md`), so they are made and approved again.
+- "retry FAC-12, the test failed": no worktree outlives a run, so a step after `prepare` restarts at `prepare` and implements again from the kept plan. The thread message says where it started.
+
+Limits: only tasks named in the message, only tasks that are `new`, `triaged`, `blocked`, `waiting` or
+`discarded`, and only from a thread of the same channel. The run's replies go to the task's own
+thread. A forced task may have no acceptance criteria, so review has little to check.
 
 ## Plan, sketches and sign-off
 

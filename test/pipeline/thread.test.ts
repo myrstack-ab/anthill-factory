@@ -113,10 +113,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, router, extract, file, investigate', () => {
+  it('is the ordered array read-thread, router, extract, file, investigate, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'router', 'extract', 'file', 'investigate'],
+      ['read-thread', 'router', 'extract', 'file', 'investigate', 'controller'],
     );
   });
 });

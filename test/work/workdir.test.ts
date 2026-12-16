@@ -205,6 +205,40 @@ describe('work directory — a slot filled by an attachment (ROUTE_SPEC §3)', (
   });
 });
 
+describe('work directory — discard', () => {
+  it('renames <slot>.md to <slot>.previous.md and empties the slot', async () => {
+    const work = createWorkDir(home, 'FAC-1');
+    await work.write('spec', 'the spec');
+    assert.equal(await work.discard('spec'), true);
+    assert.equal(await work.filled('spec'), false);
+    assert.equal(existsSync(join(workPath(), 'spec.md')), false);
+    assert.equal(await readFile(join(workPath(), 'spec.previous.md'), 'utf8'), 'the spec');
+  });
+
+  it('keeps one generation: a second discard replaces the previous file', async () => {
+    const work = createWorkDir(home, 'FAC-1');
+    await work.write('spec', 'one');
+    await work.discard('spec');
+    await work.write('spec', 'two');
+    await work.discard('spec');
+    assert.equal(await readFile(join(workPath(), 'spec.previous.md'), 'utf8'), 'two');
+  });
+
+  it('an empty slot: nothing to set aside', async () => {
+    const work = createWorkDir(home, 'FAC-1');
+    assert.equal(await work.discard('spec'), false);
+    assert.equal(existsSync(join(workPath(), 'spec.previous.md')), false);
+  });
+
+  it('an attachment stays', async () => {
+    const work = createWorkDir(home, 'FAC-1');
+    const doc = await document('docs/spec.md', 'attached');
+    await work.attach('spec', doc);
+    assert.equal(await work.discard('spec'), false);
+    assert.equal(await work.read('spec'), 'attached');
+  });
+});
+
 describe('work directory — suspended.json (ROUTE_SPEC §7)', () => {
   it('readSuspended is undefined while there is none', async () => {
     assert.equal(SUSPENDED_FILE, 'suspended.json');
