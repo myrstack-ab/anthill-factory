@@ -1100,7 +1100,11 @@ src/
   watch/updater.ts      fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
   watch/supervisor.ts   the listener child: spawn, drain over IPC, restart with backoff
   watch/notify.ts       update notices via chat.postMessage over fetch
-  web/server.ts         the Fastify web server: GET /hello (§14)
+  web/server.ts         the Fastify web server: GET /hello, GET /api/v1/overview, the UI files (§14)
+  web/api.ts            the JSON contract of the overview (types only)
+  web/overview.ts       reads tasks/ and runs/, classifies each task (read-only)
+  web/bundle.ts         bundles the React UI in memory with esbuild
+  web/ui/               the React single-page dashboard (index.html, main/app/dashboard/client, styles.css)
   web/cli.ts            the entry point the watch spawns for it
 test/                   mirrors src/; fixture.ts builds a temp remote repo, a fake
                         project and a scripted AgentRunner
@@ -1191,7 +1195,7 @@ against a fake Web API client, and `open-pr` always in dry-run.
 | Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
 | Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
 | Metrics | per-step values and totals, usage read from a fake SDK stream, `metrics.json` of stopped and aborted runs, a failed write, the message text |
-| Web server | `GET /hello` through `fastify.inject` (no port), config exit codes, the `web` config defaults and errors, the watch's second child: start, restart on update, crash backoff, stop |
+| Web server | `GET /hello`, `GET /api/v1/overview`, the UI files and headers through `fastify.inject` (no port), `readOverview` for every state, the dashboard components, `fetchOverview` and `buildUi`, config exit codes, the `web` config defaults and errors, the watch's second child: start, restart on update, crash backoff, stop |
 | Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising, live mentions, `postFiles` |
 | Route | plan fields decided and undecided, the `sketch ⇒ signoff` rule; sketch count check, retry and slot; sign-off on each decision, the rounds limit, the reminder; a fake run sketch → suspend → mention → approve → PR |
 
@@ -1243,8 +1247,14 @@ fails verification is refused and never retried. The watch restarts a crashed
 listener with backoff, holds a single-instance lock in `<home>/watch/`, and
 posts update notices to `watch.notify`. It also runs a Fastify web server
 (`src/web/`, dependency `fastify`) as a second child process on
-`web.host`:`web.port` (default `127.0.0.1:4280`), for now with `GET /hello`
-only; the server is drained and started again with the listener on every
+`web.host`:`web.port` (default `127.0.0.1:4280`). It answers `GET /hello`,
+`GET /api/v1/overview` (JSON: `ongoing` and `completed` tasks, read-only, from `tasks/` and `runs/`) and, at `/`,
+a React single-page dashboard that fetches the overview every 15 seconds. Stuck tasks (blocked, waiting,
+refused, crashed, dry run, inconsistent, unreadable) come first in Ongoing with the reason and the action;
+tasks with an open pull request are listed under Completed, because merges are not tracked. The UI
+(dependencies `react`, `react-dom`, `esbuild`) is bundled in memory at server start. There is no
+authentication, no HTTPS and no CORS: these must exist before the server is exposed beyond loopback;
+a non-loopback `web.host` logs a warning. The server is drained and started again with the listener on every
 update, restarted with backoff after a crash without affecting the listener,
 and stopped with the watch. The contract is
 [WATCH_SPEC.md](WATCH_SPEC.md).

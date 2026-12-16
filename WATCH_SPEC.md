@@ -26,8 +26,12 @@ npm run watch [-- --config <factory.yml>]
 - The watch writes its own lines to stdout as `<ISO time> watch: <text>`.
 - **Web server.** Next to the listener the watch runs a second child, a small Fastify server
   (`src/web/`), started with `node --import tsx src/web/cli.ts --config <file>` from the checkout
-  root, with the same stdio and IPC channel. For now it answers `GET /hello` with
-  `{ "message": "hello world" }`; it is meant to expose runtime information later. It listens on
+  root, with the same stdio and IPC channel. It answers `GET /hello` with
+  `{ "message": "hello world" }`, `GET /api/v1/overview` (read-only JSON of ongoing and completed
+  tasks, contract in `src/web/api.ts`) and serves a React dashboard at `/` (`src/web/ui/`), bundled
+  in memory with esbuild when the server starts; a failed bundle exits 1 and the watch retries with
+  backoff. It never writes tasks or runs. Before it is exposed beyond loopback it needs login, HTTPS
+  and an allowed-origin setting; a non-loopback `web.host` logs a warning. It listens on
   `web.host`:`web.port` (§8; default `127.0.0.1:4280`, reachable from the same machine only) and
   gets no Slack tokens in its environment. It has no authentication; decide access control before
   it serves real data on another host.
@@ -155,7 +159,11 @@ src/watch/
   supervisor.ts spawn, drain, restart and backoff of the listener (child process + IPC)
   notify.ts     chat.postMessage over fetch
 src/web/
-  server.ts     createWebServer() (GET /hello) and main(): config, listen, IPC, shutdown
+  server.ts     createWebServer() (GET /hello, the overview API, the UI files) and main(): config, bundle, listen, IPC, shutdown
+  api.ts        the JSON contract
+  overview.ts   reads tasks/ and runs/ and classifies tasks
+  bundle.ts     buildUi()
+  ui/           the React app
   cli.ts        the entry point the watch spawns
 src/channel/slack.ts   drain support on the listener and the queue
 src/cli.ts             the slack command's IPC handling and deferred-mention replay
