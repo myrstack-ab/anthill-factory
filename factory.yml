@@ -8,8 +8,9 @@ slack:
 models:                # model per agent step
   extract: haiku
   judge: sonnet
-  implement: opus
+  implement: sonnet
   review: sonnet
+  plan: opus
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # npm run watch: self-updating run (WATCH_SPEC.md)
   interval-minutes: 5  # how often the upstream is checked
