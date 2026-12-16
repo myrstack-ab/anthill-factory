@@ -24,6 +24,21 @@ npm run watch [-- --config <factory.yml>]
 - The two processes talk over the Node IPC channel only. Signals are never used between them:
   on Windows a signal to a child is a hard kill.
 - The watch writes its own lines to stdout as `<ISO time> watch: <text>`.
+- **Web server.** Next to the listener the watch runs a second child, a small Fastify server
+  (`src/web/`), started with `node --import tsx src/web/cli.ts --config <file>` from the checkout
+  root, with the same stdio and IPC channel. For now it answers `GET /hello` with
+  `{ "message": "hello world" }`; it is meant to expose runtime information later. It listens on
+  `web.host`:`web.port` (§8; default `127.0.0.1:4280`, reachable from the same machine only) and
+  gets no Slack tokens in its environment. It has no authentication; decide access control before
+  it serves real data on another host.
+- The web server says `{ "type": "ready" }` once it listens and `{ "type": "drained" }` after a
+  `{ "type": "drain" }` from the watch; it then closes its connections and exits 0. It also exits
+  when the IPC channel closes (the watch died) or on SIGINT/SIGTERM, so no orphan is left.
+  A listen failure (port in use) exits 1, a configuration error exits 2.
+- The web server is supervised like the listener (§5): an exit the watch did not ask for is
+  restarted with backoff (5 s doubling, at most 5 min), exit code 2 included — the watch never
+  gives up on it, and a broken web server never stops the listener. A drain that has not ended
+  in an exit after 10 s kills it.
 
 ## 2. Listener drain (the IPC contract)
 
@@ -83,6 +98,12 @@ If the update changed any file under `src/watch/`, the watch logs that the watch
 updated and restarts on the new code only when it is started again; the listener always runs
 the new code.
 
+**Web server in the cycle.** After the listener has drained, the watch drains the web server
+(`drain`, hard kill after 10 s), then applies the update, then starts the listener and the web
+server again, also when the apply failed. The web server therefore keeps serving during a long
+listener drain and is down only for the merge and `npm ci`. It restarts on every verified update,
+whether or not the update touched `src/web/`. A skipped or refused sha touches neither child.
+
 ## 5. Listener lifecycle
 
 - An exit that the watch did not request (crash, non-zero code, or zero without a drain) â†’
@@ -117,6 +138,9 @@ The lock is removed on exit.
 watch:
   interval-minutes: 5        # how often the upstream is checked
   notify: C0CSXFQ7BPG        # Slack channel for update notices; omit for none
+web:
+  host: 127.0.0.1            # address the web server listens on (default 127.0.0.1)
+  port: 4280                 # its port, an integer 1-65535 (default 4280)
 ```
 
 Validated with the rest of `factory.yml`; an invalid value stops the watch with exit 2 naming
@@ -130,6 +154,9 @@ src/watch/
   updater.ts    fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
   supervisor.ts spawn, drain, restart and backoff of the listener (child process + IPC)
   notify.ts     chat.postMessage over fetch
+src/web/
+  server.ts     createWebServer() (GET /hello) and main(): config, listen, IPC, shutdown
+  cli.ts        the entry point the watch spawns
 src/channel/slack.ts   drain support on the listener and the queue
 src/cli.ts             the slack command's IPC handling and deferred-mention replay
 ```
@@ -141,7 +168,9 @@ child, a clock/timer), so tests drive the update cycle against a temporary git r
 fake child without Slack, npm or real waiting. Tests cover: no update; an update verified and
 applied with drain before merge; a refused sha never retried; a dirty or diverged checkout
 skipped; `npm ci` only on a lockfile change; crash restart with backoff; drain deferring
-queued and newly arriving mentions to the file; replay of the file on start; the lock.
+queued and newly arriving mentions to the file; replay of the file on start; the lock; the web server
+(`/hello` through `fastify.inject`, started at watch start, drained and restarted on an update, restarted
+after a crash without touching the listener, stopped with the watch).
 
 ## 10. Self-hosting
 

@@ -52,9 +52,26 @@ export function backoffMs(consecutiveCrashes: number): number {
  * checkout root, sharing the terminal, with an IPC channel.
  */
 export function spawnListenerProcess(root: string, configFile: string): ListenerChild {
-  const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'slack', '--config', configFile], {
+  return spawnChildProcess(root, ['src/cli.ts', 'slack', '--config', configFile]);
+}
+
+/**
+ * Spawns the web server: `node --import tsx src/web/cli.ts --config <file>`, with the same stdio
+ * and IPC as the listener. The Slack tokens the watch loaded from `.env` are not passed on.
+ */
+export function spawnWebProcess(root: string, configFile: string): ListenerChild {
+  const env = { ...process.env };
+  delete env.SLACK_BOT_TOKEN;
+  delete env.SLACK_APP_TOKEN;
+  return spawnChildProcess(root, ['src/web/cli.ts', '--config', configFile], env);
+}
+
+/** Spawns `node --import tsx <args>` from the checkout root, sharing the terminal, with an IPC channel. */
+export function spawnChildProcess(root: string, args: string[], env?: NodeJS.ProcessEnv): ListenerChild {
+  const child = spawn(process.execPath, ['--import', 'tsx', ...args], {
     cwd: root,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+    ...(env === undefined ? {} : { env }),
   });
   let exited = false;
   const exitHandlers: ((code: number | null, signal: string | null) => void)[] = [];
@@ -118,13 +135,22 @@ export interface SupervisorOptions {
   spawn: SpawnListener;
   timers: Timers;
   log: (text: string) => void;
-  /** The listener exited with code 2 `CONFIG_ERROR_LIMIT` times in a row; the supervisor is stopped. */
-  onFatal: (code: number) => void;
+  /** Name used in log lines; default `listener`. */
+  name?: string;
+  /**
+   * The child exited with code 2 `CONFIG_ERROR_LIMIT` times in a row; the supervisor is stopped.
+   * Absent: code 2 is an ordinary crash and the supervisor never gives up.
+   */
+  onFatal?: (code: number) => void;
+  /** When set, a requested drain that has not ended in an exit by then hard-kills the child. */
+  drainTimeoutMs?: number;
 }
 
 /** Builds the supervisor. Effects: `spawn`, `timers`, `log`, `onFatal`. */
 export function createListenerSupervisor(options: SupervisorOptions): ListenerSupervisor {
-  const { timers, log } = options;
+  const { timers } = options;
+  const name = options.name ?? 'listener';
+  const log = (text: string): void => options.log(text.replace(/^listener/, name).replace(/the listener IPC/, `the ${name} IPC`));
   let child: ListenerChild | undefined;
   let ready = false;
   let startedAt = 0;
@@ -132,6 +158,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
   let drainPending = false;
   let stopped = false;
   let restartTimer: unknown;
+  let drainTimer: unknown;
   let consecutiveCrashes = 0;
   let configErrors = 0;
   let waiters: (() => void)[] = [];
@@ -158,9 +185,25 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     }
   };
 
+  const clearDrainTimer = (): void => {
+    if (drainTimer !== undefined) {
+      timers.clearTimeout(drainTimer);
+      drainTimer = undefined;
+    }
+  };
+
   const requestDrain = (): void => {
     exitRequested = true;
     if (child === undefined) return;
+    if (options.drainTimeoutMs !== undefined && drainTimer === undefined) {
+      const target = child;
+      drainTimer = timers.setTimeout(() => {
+        drainTimer = undefined;
+        if (child !== target) return;
+        log(`listener did not exit ${Math.round(options.drainTimeoutMs! / 1000)} s after the drain request; killing it`);
+        target.kill();
+      }, options.drainTimeoutMs);
+    }
     if (ready) sendDrain(child);
     else drainPending = true;
   };
@@ -169,6 +212,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     child = undefined;
     ready = false;
     drainPending = false;
+    clearDrainTimer();
     const what = code !== null ? `code ${code}` : signal !== null ? `signal ${signal}` : 'no code';
     if (exitRequested || stopped) {
       exitRequested = false;
@@ -180,7 +224,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     if (timers.now() - startedAt >= STABLE_UPTIME_MS) consecutiveCrashes = 0;
     consecutiveCrashes += 1;
     configErrors = code === CONFIG_ERROR_EXIT ? configErrors + 1 : 0;
-    if (configErrors >= CONFIG_ERROR_LIMIT) {
+    if (options.onFatal !== undefined && configErrors >= CONFIG_ERROR_LIMIT) {
       stopped = true;
       log(`listener exited with code ${CONFIG_ERROR_EXIT} (configuration error) ${CONFIG_ERROR_LIMIT} times in a row; giving up`);
       settleWaiters();
@@ -248,6 +292,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     kill() {
       stopped = true;
       cancelRestart();
+      clearDrainTimer();
       child?.kill();
     },
 

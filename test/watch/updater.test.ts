@@ -47,6 +47,7 @@ interface Harness {
   script: (command: string, where: Where) => ExecResult | undefined;
   exec: ExecFn;
   listener: CycleListener;
+  web: CycleListener;
   newUpdater(): Updater;
   cycle(updater: Updater): Promise<CheckResult | ApplyResult>;
   head(): string;
@@ -102,11 +103,20 @@ async function makeHarness(label: string): Promise<Harness> {
         events.push('start');
       },
     },
+    web: {
+      drain: async () => {
+        events.push('web drain');
+      },
+      start: () => {
+        events.push('web start');
+      },
+    },
     newUpdater: () => createUpdater({ root: checkout, home: fx.home, exec: h.exec, log: (text) => logs.push(text) }),
     cycle: (updater) =>
       runUpdateCycle({
         updater,
         listener: h.listener,
+        web: h.web,
         log: (text) => logs.push(text),
         notify: async (text) => {
           notices.push(text);
@@ -138,7 +148,7 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.equal(result.kind === 'skip' && result.reason, 'up-to-date');
     assert.equal(h.head(), before);
     assert.deepEqual(h.events.filter(isNpm), []);
-    assert.ok(!h.events.includes('drain') && !h.events.includes('start'), h.events.join('\n'));
+    assert.ok(!h.events.some((e) => /drain|start/.test(e) && !e.includes(': ')), h.events.join('\n'));
     assert.ok(!h.events.some(isMerge));
     assert.deepEqual(h.notices, []);
     assert.ok(h.events.includes('root: git fetch'), 'the upstream is fetched');
@@ -171,6 +181,10 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.ok(lastVerify < drain, 'verification ends before the drain');
     assert.ok(drain < merge, 'the listener is drained before the merge');
     assert.ok(merge < start, 'the listener is started after the merge');
+    const webDrain = indexOf(h.events, (e) => e === 'web drain', 'web drain');
+    const webStart = indexOf(h.events, (e) => e === 'web start', 'web start');
+    assert.ok(drain < webDrain && webDrain < merge, 'the web server is drained after the listener, before the merge');
+    assert.ok(merge < webStart, 'the web server is started after the merge');
     assert.equal(h.events[merge], `root: git merge --ff-only ${to}`);
 
     // The worktree is gone; the notice names both short shas.
@@ -217,7 +231,7 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.ok(h.logs.some((line) => line.includes(`refused ${shortSha(bad)}`) && line.includes('TEST-FAILURE-MARKER')), h.logs.join('\n'));
     assert.equal(h.notices.length, 1);
     assert.ok(h.notices[0]!.includes(`refused ${shortSha(bad)}`) && h.notices[0]!.includes(logFile), h.notices[0]);
-    assert.ok(!h.events.includes('drain') && !h.events.includes('start'));
+    assert.ok(!h.events.some((e) => e.endsWith('drain') || e.endsWith('start')));
     assert.equal(h.head(), before);
     assert.equal(existsSync(verifyWorktreePath(h.fx.home, bad)), false, 'the verify worktree is removed');
     assert.ok(updater.refused.has(bad));
@@ -288,7 +302,7 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.equal(dirtyLines(), 2, 'a new upstream sha is logged again');
 
     assert.deepEqual(h.events.filter(isNpm), []);
-    assert.ok(!h.events.includes('drain'));
+    assert.ok(!h.events.includes('drain') && !h.events.includes('web drain'));
     assert.equal(h.head(), before);
     assert.equal(readFileSync(join(h.checkout, 'README.md'), 'utf8'), '# local edit\n');
   });
@@ -323,7 +337,7 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.equal(divergedLines(), 2, 'a new upstream sha is logged again');
 
     assert.deepEqual(h.events.filter(isNpm), []);
-    assert.ok(!h.events.includes('drain'));
+    assert.ok(!h.events.includes('drain') && !h.events.includes('web drain'));
     assert.equal(h.head(), local);
   });
 
@@ -408,5 +422,6 @@ describe('applying an update (WATCH_SPEC §4 step 7)', () => {
     assert.equal(result.kind === 'applied' && result.watchChanged, true);
     assert.ok(h.logs.some((line) => line.includes('src/watch/')), h.logs.join('\n'));
     assert.ok(h.events.includes('start'), 'the listener still runs the new code');
+    assert.ok(h.events.includes('web start'), 'the web server is started anyway');
   });
 });

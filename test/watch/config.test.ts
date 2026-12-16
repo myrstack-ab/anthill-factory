@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { ConfigError, DEFAULT_WATCH_INTERVAL_MINUTES, loadFactoryConfig, watchSettings } from '../../src/config.js';
+import { ConfigError, DEFAULT_WATCH_INTERVAL_MINUTES, loadFactoryConfig, watchSettings, webSettings } from '../../src/config.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
 
 const BASE_YML = `task-prefix: FAC
@@ -76,5 +76,25 @@ describe('factory.yml watch section (WATCH_SPEC §8)', () => {
 
   it('rejects an unknown key in the watch section, naming it', async () => {
     await assertInvalid('watch:\n  interval: 5\n', 'watch.interval');
+  });
+});
+
+describe('web section of factory.yml', () => {
+  it('defaults to 127.0.0.1:4280 without a web section', async () => {
+    assert.deepEqual(webSettings(await load('')), { host: '127.0.0.1', port: 4280 });
+  });
+
+  it('reads host and port, each defaulting alone', async () => {
+    assert.deepEqual(webSettings(await load('web:\n  host: 0.0.0.0\n  port: 8080\n')), { host: '0.0.0.0', port: 8080 });
+    assert.deepEqual(webSettings(await load('web:\n  port: 9000\n')), { host: '127.0.0.1', port: 9000 });
+    assert.deepEqual(webSettings(await load('web:\n  host: localhost\n')), { host: 'localhost', port: 4280 });
+  });
+
+  it('rejects a bad port, an empty host and unknown keys', async () => {
+    await assertInvalid('web:\n  port: 0\n', 'web.port');
+    await assertInvalid('web:\n  port: 70000\n', 'web.port');
+    await assertInvalid('web:\n  port: 1.5\n', 'web.port');
+    await assertInvalid('web:\n  host: ""\n', 'web.host');
+    await assertInvalid('web:\n  nope: 1\n', 'web.nope');
   });
 });

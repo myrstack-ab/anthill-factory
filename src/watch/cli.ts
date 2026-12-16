@@ -11,16 +11,18 @@ import { SLACK_BOT_TOKEN } from '../channel/slack.js';
 import { ConfigError, loadFactoryConfig, watchSettings } from '../config.js';
 import { exec } from '../exec.js';
 import { createNotifier } from './notify.js';
-import { createListenerSupervisor, realTimers, spawnListenerProcess } from './supervisor.js';
-import type { ListenerSupervisor, Timers } from './supervisor.js';
+import { createListenerSupervisor, realTimers, spawnListenerProcess, spawnWebProcess } from './supervisor.js';
+import type { ListenerSupervisor, SpawnListener, Timers } from './supervisor.js';
 import { createUpdater, runUpdateCycle, watchDir } from './updater.js';
+import type { Updater } from './updater.js';
 
 const USAGE = `Usage:
   npm run watch [-- --config <factory.yml>]
 
-  Runs "factory slack" as a child process and keeps it on the newest verified commit of the
-  checkout's upstream branch. Ctrl+C stops it after the listener has stopped; a second
-  Ctrl+C kills the listener.
+  Runs "factory slack" and the web server (web.host / web.port in factory.yml, default
+  127.0.0.1:4280) as child processes and keeps them on the newest verified commit of the
+  checkout's upstream branch. Ctrl+C stops it after both have stopped; a second Ctrl+C
+  kills them.
 `;
 
 /** The checkout root: the directory holding package.json, two levels above this file. */
@@ -161,13 +163,15 @@ export function createWatchLoop(deps: WatchLoopDeps): WatchLoop {
 export interface StopDeps {
   loop: WatchLoop;
   supervisor: ListenerSupervisor;
+  /** The web server's supervisor. */
+  web: ListenerSupervisor;
   log: (text: string) => void;
   /** Ends the watch with an exit code (called once). */
   finish: (code: number) => void;
 }
 
 export interface StopHandlers {
-  /** Ctrl+C: first waits for the listener (it got the Ctrl+C too) and exits 0; second kills it and exits 1. */
+  /** Ctrl+C: first waits for the listener (it got the Ctrl+C too) and the web server and exits 0; second kills both and exits 1. */
   onSigint(): void;
   /** SIGTERM to the watch alone: drain the listener, then exit 0. */
   onSigterm(): void;
@@ -185,8 +189,13 @@ export function createStopHandlers(deps: StopDeps): StopHandlers {
   const stopGently = (drain: boolean): void => {
     stopping = true;
     deps.loop.stop();
-    deps.log(drain ? 'stopping: draining the listener' : 'stopping: waiting for the listener to stop (Ctrl+C again to kill it)');
-    void Promise.all([deps.supervisor.stop({ drain }), deps.loop.idle()]).then(() => {
+    deps.log(
+      drain
+        ? 'stopping: draining the listener and the web server'
+        : 'stopping: waiting for the listener to stop (Ctrl+C again to kill it)',
+    );
+    // The web server is drained for SIGINT too: harmless when the terminal's Ctrl+C reached it already.
+    void Promise.all([deps.supervisor.stop({ drain }), deps.web.stop({ drain: true }), deps.loop.idle()]).then(() => {
       deps.log('stopped');
       finish(0);
     });
@@ -197,14 +206,65 @@ export function createStopHandlers(deps: StopDeps): StopHandlers {
         stopGently(false);
         return;
       }
-      deps.log('killing the listener');
+      deps.log('killing the listener and the web server');
       deps.supervisor.kill();
+      deps.web.kill();
       finish(1);
     },
     onSigterm() {
       if (!stopping) stopGently(true);
     },
   };
+}
+
+// ---- wiring ----
+
+export interface WatchDeps {
+  spawnListener: SpawnListener;
+  spawnWeb: SpawnListener;
+  updater: Updater;
+  notify: (text: string) => Promise<void>;
+  timers: Timers;
+  intervalMs: number;
+  log: (text: string) => void;
+  /** Ends the watch with an exit code. */
+  finish: (code: number) => void;
+}
+
+/** Drain timeout for the web server: after it the watch kills the server. */
+export const WEB_DRAIN_TIMEOUT_MS = 10_000;
+
+/** Builds both supervisors and the loop, starts the listener, the web server and the loop. */
+export function startWatch(deps: WatchDeps): StopHandlers {
+  const { log } = deps;
+  const web = createListenerSupervisor({
+    spawn: deps.spawnWeb,
+    timers: deps.timers,
+    log: (text) => log(text),
+    name: 'web server',
+    drainTimeoutMs: WEB_DRAIN_TIMEOUT_MS,
+  });
+  const supervisor = createListenerSupervisor({
+    spawn: deps.spawnListener,
+    timers: deps.timers,
+    log,
+    onFatal: (code) => {
+      loop.stop();
+      web.kill();
+      deps.finish(code);
+    },
+  });
+  const loop = createWatchLoop({
+    cycle: () => runUpdateCycle({ updater: deps.updater, listener: supervisor, web, log, notify: deps.notify }),
+    timers: deps.timers,
+    intervalMs: deps.intervalMs,
+    log,
+  });
+  const stop = createStopHandlers({ loop, supervisor, web, log, finish: deps.finish });
+  supervisor.start();
+  web.start();
+  loop.start();
+  return stop;
 }
 
 // ---- entry point ----
@@ -265,31 +325,22 @@ export async function main(argv: string[]): Promise<number> {
     const updater = createUpdater({ root: CHECKOUT_ROOT, home: factory.home, exec, log });
 
     return await new Promise<number>((finish) => {
-      const supervisor = createListenerSupervisor({
-        spawn: () => spawnListenerProcess(CHECKOUT_ROOT, configFile),
-        timers: realTimers,
-        log,
-        onFatal: (code) => {
-          loop.stop();
-          finish(code);
-        },
-      });
-      const loop = createWatchLoop({
-        cycle: () => runUpdateCycle({ updater, listener: supervisor, log, notify: (text) => notifier.notify(text) }),
-        timers: realTimers,
-        intervalMs: Math.round(settings.intervalMinutes * 60_000),
-        log,
-      });
-      const stop = createStopHandlers({ loop, supervisor, log, finish });
-      process.on('SIGINT', () => stop.onSigint());
-      process.on('SIGTERM', () => stop.onSigterm());
-
       log(
         `watching ${CHECKOUT_ROOT} every ${settings.intervalMinutes} min` +
           (settings.notify === undefined ? '' : `; notices to ${settings.notify}`),
       );
-      supervisor.start();
-      loop.start();
+      const stop = startWatch({
+        spawnListener: () => spawnListenerProcess(CHECKOUT_ROOT, configFile),
+        spawnWeb: () => spawnWebProcess(CHECKOUT_ROOT, configFile),
+        updater,
+        notify: (text) => notifier.notify(text),
+        timers: realTimers,
+        intervalMs: Math.round(settings.intervalMinutes * 60_000),
+        log,
+        finish,
+      });
+      process.on('SIGINT', () => stop.onSigint());
+      process.on('SIGTERM', () => stop.onSigterm());
     });
   } finally {
     releaseLock(lock, process.pid);
