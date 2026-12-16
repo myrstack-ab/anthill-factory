@@ -1,0 +1,20 @@
+name: anthill-factory
+repo: Dwight-D/anthill-factory   # GitHub owner/name
+base: main
+stack: >                          # free text handed to every agent step
+  Node.js 22 + TypeScript (ES modules, run with tsx) harness that turns Slack
+  threads into pull requests: Slack Bolt (Socket Mode), Claude Agent SDK, zod,
+  yaml. Tests use node:test (node --import tsx --test) and call no Slack,
+  GitHub or model. The contract is FACTORY_SPEC.md; a change to behaviour
+  updates the spec and README.md with it.
+commands:                         # each optional; an absent command is skipped
+  install: npm ci
+  build: npm run typecheck
+  test: npm test
+tests: ["test/**"]                # globs identifying test files
+protected: [".github/**", "**/.env*", "factory.yml", "projects/**"]
+limits:
+  files: 10
+  lines: 400
+  rewinds: 2
+  step-timeout-minutes: 20

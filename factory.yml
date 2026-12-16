@@ -1,8 +1,9 @@
-home: ./data
+﻿home: ./data
 task-prefix: FAC
 slack:
-  channels:            # channel id → project name
+  channels:            # channel id â†’ project name
     C0CSX82R12A: spark
+    C0CSXFQ7BPG: anthill-factory
     # C06RZRMSANB: portal    # enable once projects/portal.yml exists
 models:                # model per agent step
   extract: haiku

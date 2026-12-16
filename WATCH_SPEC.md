@@ -1,0 +1,144 @@
+# Anthill Factory — Watch (self-updating run) Specification
+
+`factory watch` runs the Slack listener as a child process and keeps it on the newest verified
+version of the factory's own checkout. When the checkout's upstream branch gains commits, the
+watch verifies them, lets the running work finish, updates the checkout, and starts the listener
+again. It is started and stopped by hand in a terminal: it needs no service manager, scheduler
+or OS setup, so a factory instance runs on whatever machine it is started on for as long as the
+terminal is open.
+
+This document is the contract for the watch. The rest of the factory is in
+[FACTORY_SPEC.md](FACTORY_SPEC.md).
+
+## 1. Processes
+
+```
+npm run watch [-- --config <factory.yml>]
+  └─ watch process  (src/watch/*.ts)     polls the remote, verifies, updates, restarts
+       └─ listener  (factory slack)      a child with an IPC channel to the watch
+```
+
+- The watch starts the listener with `child_process.spawn(process.execPath, ['--import', 'tsx',
+  'src/cli.ts', 'slack', '--config', <file>], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })`
+  from the checkout root. The listener's stdout and stderr are the terminal's.
+- The two processes talk over the Node IPC channel only. Signals are never used between them:
+  on Windows a signal to a child is a hard kill.
+- The watch writes its own lines to stdout as `<ISO time> watch: <text>`.
+
+## 2. Listener drain (the IPC contract)
+
+The `slack` command, when `process.send` exists (it was started with an IPC channel), accepts
+one message from its parent:
+
+| Message | Listener does |
+|---|---|
+| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
+
+While draining, the Slack connection stays open, so a mention posted during a long run is
+recorded instead of lost.
+
+The listener sends `{ type: 'ready' }` to the parent once it is listening.
+
+SIGINT / SIGTERM (Ctrl+C in the terminal reaches both processes) keeps its meaning for the
+listener: stop listening, finish the run in flight and the queued mentions, exit.
+
+## 3. Deferred mentions
+
+`<home>/deferred-mentions.jsonl`, one JSON `Mention` per line (`thread`, `messageTs`, `user`, as
+the listener receives it). The `slack` command, after it starts listening, reads the file, queues
+each mention in file order ahead of new arrivals, and removes the file. A line that does not parse
+is logged and skipped. The file is in the factory home, so git ignores it.
+
+## 4. Update cycle
+
+Every `watch.interval-minutes` (default 5) the watch checks for an update:
+
+1. `git fetch` the upstream of the checkout's current branch (`@{u}`). No upstream, a detached
+   HEAD, or a fetch failure → log one line, skip this cycle.
+2. Compare `HEAD` with `@{u}`. Equal, or `@{u}` is not a descendant of `HEAD` (diverged or
+   behind) → nothing to do; a diverged checkout is logged once per new `@{u}` sha.
+3. A working tree with uncommitted changes to tracked files → log once per `@{u}` sha, skip.
+4. A `@{u}` sha already refused (step 5) → skip.
+5. **Verify** the new sha before touching the running factory: a temporary detached worktree
+   of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
+   `npm run typecheck` and `npm test`. Any failure → the sha is refused: log the command and the
+   tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (§6), remove the
+   worktree. Success → remove the worktree, continue.
+6. **Drain**: send `{ type: 'drain' }`; wait for the listener to exit. There is no timeout:
+   a run ends within its own step time limits.
+7. **Update**: `git merge --ff-only @{u}`. If `package-lock.json` changed between the old and
+   new `HEAD`, run `npm ci`. Failure → log, notify, and start the listener on whatever the
+   checkout now holds (the next cycle retries).
+8. **Restart** the listener (§5) and notify `updated <old short sha> → <new short sha>`.
+
+If the update changed any file under `src/watch/`, the watch logs that the watch itself was
+updated and restarts on the new code only when it is started again; the listener always runs
+the new code.
+
+## 5. Listener lifecycle
+
+- An exit that the watch did not request (crash, non-zero code, or zero without a drain) →
+  restart after a backoff of 5 s, doubling per consecutive crash, at most 5 min; a listener
+  that stayed up 10 min resets the backoff. The same exit code 2 (configuration error) five
+  times in a row → the watch logs it and exits 2.
+- **Stopping the watch.** First Ctrl+C (SIGINT) or SIGTERM: the watch stops checking for
+  updates and waits for the listener to exit (the listener got the same Ctrl+C from the
+  terminal; on SIGTERM to the watch alone, the watch sends `drain`). Then it exits 0. A second
+  Ctrl+C kills the listener and exits 1.
+
+## 6. Notification
+
+When `watch.notify` names a Slack channel id and `SLACK_BOT_TOKEN` is set (environment or
+`.env`), the watch posts its notification lines there with `chat.postMessage` (plain `fetch`
+to `https://slack.com/api/chat.postMessage`, no Bolt): updated, refused (with the refused-log
+path), update failed. A failed post is logged and ignored. Without `watch.notify` nothing is
+posted.
+
+## 7. Single instance
+
+On start the watch creates `<home>/watch/watch.lock` holding its pid and start time. A lock
+whose pid is alive refuses the start with exit 2 and names the pid; a stale lock is replaced.
+The lock is removed on exit.
+
+## 8. Configuration
+
+`factory.yml` gains an optional section:
+
+```yaml
+watch:
+  interval-minutes: 5        # how often the upstream is checked
+  notify: C0CSXFQ7BPG        # Slack channel for update notices; omit for none
+```
+
+Validated with the rest of `factory.yml`; an invalid value stops the watch with exit 2 naming
+the key.
+
+## 9. Layout and testing
+
+```
+src/watch/
+  cli.ts        entry point (`npm run watch`): args, lock, signal handling, the loop
+  updater.ts    fetch, compare, verify-in-worktree, fast-forward, npm ci on lockfile change
+  supervisor.ts spawn, drain, restart and backoff of the listener (child process + IPC)
+  notify.ts     chat.postMessage over fetch
+src/channel/slack.ts   drain support on the listener and the queue
+src/cli.ts             the slack command's IPC handling and deferred-mention replay
+```
+
+`package.json` gains `"watch": "tsx src/watch/cli.ts"`.
+
+Each module takes its effects as dependencies (an `exec` for git and npm, a `spawn` for the
+child, a clock/timer), so tests drive the update cycle against a temporary git remote and a
+fake child without Slack, npm or real waiting. Tests cover: no update; an update verified and
+applied with drain before merge; a refused sha never retried; a dirty or diverged checkout
+skipped; `npm ci` only on a lockfile change; crash restart with backoff; drain deferring
+queued and newly arriving mentions to the file; replay of the file on start; the lock.
+
+## 10. Self-hosting
+
+The factory is one of its own projects: `projects/anthill-factory.yml` (repo
+`Dwight-D/anthill-factory`, commands `install: npm ci`, `build: npm run typecheck`,
+`test: npm test`), served on Slack channel `C0CSXFQ7BPG`. A pull request the factory opens on
+itself reaches the running factory only after a human merges it: the watch picks up the merge
+on the upstream branch, verifies it, and restarts on it. The factory works on its own clone in
+`<home>/repos/anthill-factory`, never on the checkout it runs from.
