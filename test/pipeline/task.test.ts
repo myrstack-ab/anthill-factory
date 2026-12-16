@@ -169,10 +169,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array (investigate last) judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'investigate'],
     );
   });
 });
@@ -198,8 +198,52 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
       'judge plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
-    assert.deepEqual([...FLOWS.solution], all);
+    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate'));
+    assert.equal(names('investigate'), 'judge investigate');
     assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);
+  });
+
+  it('inFlow: investigate runs only judge and investigate', () => {
+    for (const step of ['prepare', 'implement', 'gates', 'review', 'open-pr']) assert.equal(inFlow('investigate', step), false, step);
+    assert.equal(inFlow('investigate', 'judge'), true);
+    assert.equal(inFlow('investigate', 'investigate'), true);
+    assert.equal(inFlow('one-shot', 'investigate'), false);
+    assert.equal(inFlow('solution', 'investigate'), false);
+  });
+
+  it('an investigation answers in the thread and ends done with no branch or pull request', async () => {
+    const flow = await drive('flow-investigate', (agents) => {
+      agents
+        .queue('judge', okResult({
+          auto: true, reason: 'A question.', criteria: [],
+          plan: { sketch: 'none', reason: 'No change.' }, flow: { name: 'investigate', reason: 'Only information.' },
+        }))
+        .queue('investigate', okResult({ answer: 'It says hello.', sources: ['greet.js:2'] }));
+    });
+    assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    assert.deepEqual(flow.timeline.map((entry) => entry.step), ['judge', 'investigate']);
+    assert.deepEqual(flow.agents.order(), ['extract', 'judge', 'investigate']);
+    assert.equal(flow.task.status, 'done');
+    assert.equal(flow.task.log.at(-1)?.endsWith('run 1: question answered'), true, flow.task.log.join('\n'));
+    assert.equal(postTexts(flow.fx).filter((t) => t.includes('It says hello.')).length, 1);
+    assert.equal(gitOut(flow.fx.origin, ['branch', '--list', 'factory/*']), '');
+    const clone = join(flow.fx.home, 'repos', 'fake');
+    assert.equal(gitOut(clone, ['branch', '--list', 'factory/*']), '');
+    assert.equal(existsSync(join(flow.fx.home, 'worktrees', 'FAC-1')), false);
+    assert.equal(existsSync(join(flow.run.runDir ?? '', 'pr.json')), false);
+  });
+
+  it('a waiting task switched to investigate runs the step and ends done', async () => {
+    const fx = await fixture('flow-switch-investigate');
+    const task = await fx.tasks.create({ title: 'Q', type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: 'What?' });
+    await fx.tasks.update(task.id, { status: 'waiting', flow: 'investigate', auto: true });
+    const work = createWorkDir(fx.home, task.id);
+    await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'a person' });
+    const agents = scriptedAgents().queue('investigate', okResult({ answer: 'Answer.', sources: [] }));
+    const run = await createTaskPipeline(pipelineDeps(fx, agents)).run(task.id, THREAD);
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    assert.equal(run.status, 'done');
+    assert.deepEqual((await (await openRunDir(run.runDir ?? '')).timeline()).map((e) => e.step), ['investigate']);
   });
 
   it('inFlow: a step in no flow runs in every flow', () => {

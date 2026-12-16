@@ -29,7 +29,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -37,6 +37,7 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
     'judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement',
     'gates', 'prove', 'review', 'open-pr', 'report',
   ],
+  investigate: ['judge', 'investigate'],
 };
 /** The flow of a task with none recorded. */
 export const DEFAULT_FLOW: FlowName = 'solution';

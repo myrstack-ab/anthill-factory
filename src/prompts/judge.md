@@ -62,7 +62,11 @@ The flow is the sequence of steps the task runs:
 - `one-shot` — straight to implementation, then checks and review. For very straightforward changes with no product ambiguity: tweaks and simple bug fixes.
 - `solution` — a plan, optional sign-offs by a person and optional mock-ups, then implementation. For anything that involves significant new abstractions, touches core infrastructure (database, webserver, application lifecycle), introduces new dependencies, needs significant UX research or design, has product ambiguity, or is a matter of taste or judgement a human should weigh in on.
 
-When in doubt, answer `solution`. `sketch: single` or `options` means `solution`. A change that would not plausibly fit the `one-shot` size limit is `solution`, however simple it is.
+- `investigate` — a request that expects only information back, no action and no code change: a question about the project that its files can answer. "How big is the button and when does the user see it?" is an investigation. "Can we make the button bigger?" is a change request, not an investigation. A request that asks for information and a change is a change request.
+
+When in doubt between the change flows, answer `solution`; when in doubt between a question and a change, it is a change request. `sketch: single` or `options` means `solution`. A change that would not plausibly fit the `one-shot` size limit is `solution`, however simple it is.
+
+For `investigate`: return `auto: true` when the question is understandable, with `criteria: []` and `plan.sketch: none`. Return `auto: false` only when it is unclear what is asked. Do not answer the question yourself; the `investigate` step does.
 
 ## The route
 The plan field `sketch` decides whether the task gets mock-ups, signed off by a person in the thread, before it is built:
@@ -88,7 +92,7 @@ Always answer the field. When it is marked decided above it stands whatever you 
 - `reason`: one or two sentences. For `auto: false`, say which rule fails and why, in words the requester can act on (for example what is ambiguous). For `auto: true`, say what makes the task routine.
 - `criteria`: the list, each with `method` and `text`. Return the criteria you could write even for `auto: false`; return an empty list when the request is too unclear for any. The list replaces the task's earlier criteria.
 - `description` (optional): the task description rewritten, complete and able to stand alone, when the thread changes or settles what the task asks — for example an answer to an earlier question, a correction, a narrowed scope. State what is asked now, in the requester's terms, with the relevant quotes. It replaces the task's description. Leave `description` out when the current description already says what the thread says.
-- `flow`: `name` (`one-shot` or `solution`) and `reason`: one or two sentences on why. When the flow is marked decided below, it stands whatever you answer.
+- `flow`: `name` (`one-shot`, `solution` or `investigate`) and `reason`: one or two sentences on why. When the flow is marked decided below, it stands whatever you answer.
 - `plan`: `sketch` (`none`, `single` or `options`) and `reason`: one or two sentences on why, for example "visible UI change; the request does not say how the empty state should look".
 
 ## When to call `abort`

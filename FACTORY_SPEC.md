@@ -111,7 +111,7 @@ and writes `run.json`, a timeline of `{ step, result, startedAt, ms }`.
 
 **Flows.** A flow is a named, ordered list of step names (`FLOWS` in
 `src/types.ts`). `judge` picks the flow of a task (`flow: one-shot` or
-`flow: solution` in the task file, §5); the task pipeline runs only the steps
+`flow: solution` or `flow: investigate` in the task file, §5); the task pipeline runs only the steps
 the task's flow lists (`runPipeline` option `includes`, checked before each
 step; a skipped step has no timeline or metrics entry). A task with no flow
 runs every step. A step that no flow lists (one a test inserts) runs in every flow.
@@ -120,6 +120,7 @@ runs every step. A step that no flow lists (one a test inserts) runs in every fl
 |---|---|---|
 | `one-shot` | judge, prepare, implement, gates, prove, review, open-pr, report | the project's `limits` |
 | `solution` | judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report | at least 50 files and 5000 lines |
+| `investigate` | judge, investigate | none (no change is made) |
 
 `one-shot` is for very straightforward changes with no product ambiguity.
 `solution` is for significant new abstractions, core infrastructure (database,
@@ -128,12 +129,31 @@ or design, product ambiguity, or matters of taste a human should weigh in on.
 A one-shot answer becomes `solution` when mock-ups or a sign-off are due.
 A flow set in the task file stands.
 
+`investigate` is for a request that expects only information back, with no action
+and no code change: "How big is the button and when does the user see it?" is an
+investigation; "Can we make the button bigger?" is a change request. A request that
+asks for information and a change is a change request. `extract` lists a question
+about the project that its files could answer as a request (`type: tweak`; questions
+about the factory or a task's progress, and questions people ask each other, are
+not). For `investigate`, `judge` answers `auto: true` when the question is
+understandable, with no criteria; the harness's check that an `auto: true` has a
+`test` or `inspect` criterion (§7.1) does not apply to it. The `investigate` step
+(last in `taskSteps()`, run only by this flow) clones the project at `origin/<base>`
+and asks an agent (model `models.investigate`, access `read`: `Read`, `Glob`, `Grep`)
+for `{ answer, sources }`. The agent answers only from facts observed in the
+repository's source, docs, config or other files: no internet research, no
+speculation or theorizing; it says when the files do not hold the answer. The step
+writes the artifact `investigate` and posts `<ID>: <answer>` and `Sources: <path:line>, …`
+to the thread; an empty answer aborts. No branch, commit or pull request is made,
+and the run ends with status `done` and the log line `<run>: question answered`
+(also in dry-run).
+
 **Thread pipeline** — once per mention:
 
 | Step | Kind | Does |
 |---|---|---|
 | `read-thread` | harness | Fetches the thread messages; writes `thread`. |
-| `extract` | agent, no tools | Lists the change requests in the thread, each with its source message ts, a title, a `type` (§5) and a description. It receives the thread's existing tasks (id, title, status, source message ts, `auto`, and for a `waiting` task its `waitingFor` and `postedAt` from `suspended.json`) and lists only new change requests: a message that answers or gives feedback on an existing task (a sign-off answer, an answer after `auto: no`) is not a request. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
+| `extract` | agent, no tools | Lists the requests in the thread (change requests, and questions about the project that its files could answer), each with its source message ts, a title, a `type` (§5) and a description. It receives the thread's existing tasks (id, title, status, source message ts, `auto`, and for a `waiting` task its `waitingFor` and `postedAt` from `suspended.json`) and lists only new change requests: a message that answers or gives feedback on an existing task (a sign-off answer, an answer after `auto: no`) is not a request. Writes `requests`. An empty list → `stop` ("nothing to act on"). |
 | `file` | harness | Writes one task file per request whose `source` has no task (`status: new`); writes `filed`: the new task ids and `retry`, the ids of the thread's tasks to run again (`blocked`, `waiting`, or `triaged` with `auto: no`; §3). Neither → `stop` ("no new requests"). |
 
 After the thread pipeline the harness posts the filed tasks and the tasks it
@@ -498,7 +518,7 @@ title: Empty state on the projects page has no call to action
 type: tweak
 status: triaged
 auto: yes
-flow: solution                  # optional: one-shot or solution (§4.2); judge sets it when undecided
+flow: solution                  # optional: one-shot, solution or investigate (§4.2); judge sets it when undecided
 sketch: none
 signoff: no
 project: spark
@@ -537,7 +557,7 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
 
 Status meanings: `new` filed; `triaged` judged; `in-progress` a run holds it;
-`validation` a pull request is open; `done` the pull request merged;
+`validation` a pull request is open; `done` the pull request merged, or an `investigate` question answered;
 `blocked` a run aborted; `discarded` rejected by a human or PR closed
 unmerged; `waiting` a run is suspended at a step, waiting for a person. The
 reasons for `auto: no` and `blocked` are log lines.
@@ -745,6 +765,7 @@ models:                # model per agent step
   implement: sonnet    # optional, default sonnet
   plan: opus           # optional, default opus
   sketch: sonnet       # optional, default sonnet
+  investigate: sonnet  # optional, default sonnet
   sign-off: haiku      # optional, default haiku (both sign-off gates)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # optional: the self-updating run (§14)
@@ -779,7 +800,7 @@ limits:                       # files and lines are raised by the `solution` flo
 
 ## 9. Agents
 
-`judge` also returns `flow: { name: one-shot | solution, reason }` (§4.2); it is stored as the task's `flow`, logged as `judge: flow <name> — <reason>` and written to the `judge` artifact.
+`judge` also returns `flow: { name: one-shot | solution | investigate, reason }` (§4.2); it is stored as the task's `flow`, logged as `judge: flow <name> — <reason>` and written to the `judge` artifact.
 
 | Step | Access | Output |
 |---|---|---|
@@ -790,9 +811,10 @@ limits:                       # files and lines are raised by the `solution` flo
 | `sign-off` | none (runs inside `plan-sign-off` and `sketch-sign-off`) | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
 | `implement` | write (worktree; reads the work directory) | `{ summary: string }` |
 | `review` | read (worktree and the work directory) | §7.4 |
+| `investigate` | read (project clone) | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `plan`,
-`sketch` and `sign-off` default to `sonnet`, `opus`, `sonnet` and `haiku` when
+`sketch`, `investigate` and `sign-off` default to `sonnet`, `opus`, `sonnet`, `sonnet` and `haiku` when
 it names none.
 
 Access levels grant these built-in tools; every level but `none` needs `cwd`:
@@ -917,7 +939,7 @@ src/
   steps/<name>.ts       one file per step in §4.2
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review
-  prompts/<step>.md     extract, judge, plan, sketch, sign-off, implement, review
+  prompts/<step>.md     extract, judge, plan, sketch, sign-off, implement, review, investigate
   report.ts             render report.md
   metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task
