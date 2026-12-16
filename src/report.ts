@@ -4,6 +4,7 @@ import type { BaselineArtifact } from './steps/prepare.js';
 import { PROVE_TEST_ONLY } from './steps/prove.js';
 import type { ProveArtifact } from './steps/prove.js';
 import type { Task } from './types.js';
+import type { SignoffRecord } from './work/slots.js';
 
 /** The `review` artifact: what the reviewer agent returns. */
 export interface ReviewArtifact {
@@ -29,6 +30,22 @@ export interface ReportInput {
   threadLink: string;
   /** The run's `baseline` artifact; its flaky commands are named under the gate results. */
   baseline?: BaselineArtifact;
+  /** The task's sign-off (ROUTE_SPEC §6), when a person approved it before the build. */
+  signoff?: SignoffRecord;
+}
+
+/**
+ * The report's sign-off line (ROUTE_SPEC §6): who approved what, when, and a link to their message.
+ * `Approved by Slack user <id> on <when>: option <n> "<title>" of sketch round <k> — <link>`; for a
+ * plan `Approved by Slack user <id> on <when>: the plan — <link>`.
+ */
+export function signoffLine(record: SignoffRecord): string {
+  const what =
+    record.subject === 'sketches'
+      ? `option ${record.option ?? '?'}${record.title ? ` "${oneLine(record.title)}"` : ''} of sketch round ${record.round ?? '?'}`
+      : 'the plan';
+  const link = record.link === '' ? '' : ` — ${record.link}`;
+  return `Approved by Slack user ${record.by} on ${record.when}: ${what}${link}`;
 }
 
 /** The rewinds recorded in a run timeline (`run.json`), in order. */
@@ -50,6 +67,15 @@ export function slackThreadLink(source: string): string {
   const m = /^slack:([^/]+)\/(\d+)\.(\d+)(?:\/.*)?$/.exec(source);
   if (!m) return source;
   return `https://slack.com/archives/${m[1]}/p${m[2]}${m[3]}`;
+}
+
+/**
+ * A link to one Slack message: `https://slack.com/archives/<channel>/p<ts digits>`, with
+ * `?thread_ts=<thread-ts>&cid=<channel>` for a reply in a thread.
+ */
+export function slackMessageLink(channel: string, ts: string, threadTs?: string): string {
+  const link = `https://slack.com/archives/${channel}/p${ts.replace('.', '')}`;
+  return threadTs === undefined || threadTs === ts ? link : `${link}?thread_ts=${threadTs}&cid=${channel}`;
 }
 
 function oneLine(text: string): string {
@@ -89,6 +115,13 @@ export function renderReport(input: ReportInput): string {
   out.push(`- Type: ${task.type}`);
   out.push(`- Slack thread: ${threadLink}`);
   out.push('');
+
+  if (input.signoff !== undefined) {
+    out.push('## Sign-off', '', signoffLine(input.signoff));
+    const quote = oneLine(input.signoff.quote);
+    if (quote !== '') out.push('', `> ${quote}`);
+    out.push('');
+  }
 
   out.push('## Acceptance criteria', '');
   if (task.acceptance.length === 0) {

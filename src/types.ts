@@ -128,8 +128,15 @@ export interface RunContext {
  */
 export type AgentAccess = 'none' | 'read' | 'files' | 'write';
 
-/** An extra in-process tool for an agent, built with the SDK's `tool()` (the SDK's own tool-list element type). */
-export type SdkTool = SdkMcpToolDefinition<any>;
+/**
+ * An extra in-process tool for an agent, built with the SDK's `tool()`. Any input schema is
+ * accepted: the handler's argument is typed `any`, so a tool with required fields fits the list
+ * and the list still fits the SDK's `createSdkMcpServer({ tools })`.
+ */
+export type SdkTool = Omit<SdkMcpToolDefinition, 'handler'> & {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  handler: (args: any, extra: unknown) => ReturnType<SdkMcpToolDefinition['handler']>;
+};
 
 export interface AgentRequest<T> {
   step: string;

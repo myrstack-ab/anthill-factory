@@ -16,12 +16,21 @@ export interface ChannelFile {
   title: string;
 }
 
+/** Options of a posted message. */
+export interface PostOptions {
+  /**
+   * User ids the message pings: each `<@id>` of these ids in the text stays a live mention. Every
+   * other `<…>` in the text is neutralised (Slack).
+   */
+  mentions?: readonly string[];
+}
+
 export interface Channel {
   /** Acknowledges the mentioning message (a reaction in Slack). */
   ack(thread: ThreadRef, messageTs: string): Promise<void>;
   readThread(thread: ThreadRef): Promise<ThreadMessage[]>;
   /** Posts the text as a reply in the thread; resolves with the ts of the posted message. */
-  post(thread: ThreadRef, text: string): Promise<{ ts: string }>;
+  post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   /** Posts the text with the files attached as one reply in the thread; resolves with the ts of that message. */
-  postFiles(thread: ThreadRef, text: string, files: ChannelFile[]): Promise<{ ts: string }>;
+  postFiles(thread: ThreadRef, text: string, files: ChannelFile[], options?: PostOptions): Promise<{ ts: string }>;
 }

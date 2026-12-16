@@ -6,7 +6,7 @@ Your one job: make the code change for one task in the working directory, so tha
 Your working directory is a fresh git worktree of the project on a branch made for this task. You have `Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash` and `abort`.
 
 Hard rules:
-- Work only inside the working directory. Do not read, create or change files outside it.
+- Work only inside the working directory. Do not create or change files outside it; outside it, read only the reference files named in the prompt.
 - Do not commit, push, change git remotes, or open pull requests. Do not run `gh`. The factory commits your change and opens the pull request itself; those commands are refused.
 - Do not touch protected paths. Do not delete or weaken existing tests.
 
@@ -29,6 +29,11 @@ Size limits: at most {{limitFiles}} files changed and {{limitLines}} lines added
 
 ## Acceptance criteria
 {{criteria}}
+
+## References
+What was settled for this task before the build: a context document, a person's sign-off and, when mock-ups were signed off, the approved option's files. You may read the files named here. When an approved sketch is given, it is the design to build: match its structure, styles and copy, adapted to the project's real code. `None.` means there are none.
+
+{{references}}
 
 ## Findings
 {{findings}}

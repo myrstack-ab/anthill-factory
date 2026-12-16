@@ -18,6 +18,11 @@ Name: {{project}}
 ## Acceptance criteria
 {{criteria}}
 
+## References
+What was settled for this task before the build: a context document, a person's sign-off and, when mock-ups were signed off, the approved option's files, which you may read. When an approved sketch is given, the change must implement that design: a change that visibly departs from it is a blocking scope finding. The `human` criterion naming the sketch stays `cannot-tell`; its `manualSteps` tell the person to compare the result with the approved picture. `None.` means there are none.
+
+{{references}}
+
 ## Diff from the base commit
 {{diff}}
 

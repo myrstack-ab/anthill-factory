@@ -72,6 +72,20 @@ export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
 /** `home` is an absolute path once loaded with `loadFactoryConfig`. */
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
 
+/**
+ * The models of the route steps when `factory.yml` names none (ROUTE_SPEC §10): an existing
+ * factory.yml with the four original models still loads and runs.
+ */
+export const DEFAULT_ROUTE_MODELS = { sketch: 'sonnet', 'sign-off': 'haiku' } as const;
+
+/** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_ROUTE_MODELS`). */
+export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['models']): string {
+  const configured = config.models[step];
+  if (configured !== undefined) return configured;
+  if (step === 'sketch' || step === 'sign-off') return DEFAULT_ROUTE_MODELS[step];
+  throw new Error(`factory.yml: no model for step ${step}`);
+}
+
 /** The watch settings of a factory config, with the defaults for an absent `watch` section. */
 export function watchSettings(config: FactoryConfig): WatchConfig {
   return config.watch ?? { intervalMinutes: DEFAULT_WATCH_INTERVAL_MINUTES };

@@ -67,6 +67,7 @@ it needs no public URL.
 | `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.implement`, `.review` | The model of each agent step. |
+| `models.sketch`, `models.sign-off` | The model of the `sketch` and `sign-off` steps; optional, default `sonnet` and `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
@@ -88,6 +89,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. |
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
+| `limits.sketch-rounds` | How many rounds of mock-ups a task may get before the factory gives up waiting for a sign-off (default 3). |
 
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
 matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
@@ -117,12 +119,32 @@ Runs the same process without Slack on a JSON file of thread messages
 npm run factory -- retry <task-id> [--config <factory.yml>] [--dry-run]
 ```
 
-Starts a new run of one task whose status is `blocked` or `triaged`; a task with any other status
-is a usage error. The run gets the next run directory `runs/<ID>/<n>/` and its own branch. Replies
+Starts a new run of one task whose status is `blocked`, `triaged` or `waiting`; a task with any
+other status is a usage error. A `waiting` task resumes at the step it waits in. The run gets the next run directory `runs/<ID>/<n>/` and its own branch. Replies
 go to the task's source thread: the Slack thread (needs `SLACK_BOT_TOKEN`), or stdout for a task
 filed by `run`. Mentioning the bot again in a thread also starts a new run of every task from that
-thread that is `blocked`, or `triaged` with `auto: no`. Every run's `judge` reads the thread as it
-stands, so an answer given there is taken into account.
+thread that is `blocked`, `waiting`, or `triaged` with `auto: no`. Every run's `judge` reads the
+thread as it stands, so an answer given there is taken into account.
+
+```
+npm run factory -- attach <task-id> context <path> [--config <factory.yml>]
+```
+
+Attaches a document to the task as its `context`: the `sketch`, `implement` and `review` steps
+read it.
+
+## Sketches and sign-off
+
+`judge` decides each task's route: whether the factory first posts mock-ups (`sketch: single` for
+one, `sketch: options` for 2–4 numbered ones) and whether it waits for a person's approval in the
+thread before it builds (`signoff: yes`). A change to what users see gets mock-ups; mock-ups are
+always signed off. Setting `sketch:` or `signoff:` in a task file before a run decides it instead.
+
+The bot posts the mock-ups (rendered to pictures) or the plan in the thread, pings the requester
+and waits; the task's status is `waiting`. Anyone in the thread answers by mentioning the bot with
+*go*, the option number, *no-go*, or what to change. *go* starts the build, with the approved
+mock-up as the design; a change request makes a new round of mock-ups; *no-go* discards the task.
+The pull request's report names who approved what, with a link to their message.
 
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 

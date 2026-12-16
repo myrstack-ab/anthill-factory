@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, projectVars, taskBlock } from '../agents/prompt.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { requireTaskAndWorkspace } from './gates.js';
+import { buildReferences } from './references.js';
 
 export const implementSchema = z.object({ summary: z.string() });
 export type ImplementOutput = z.infer<typeof implementSchema>;
@@ -22,23 +23,28 @@ export const NO_FINDINGS = 'None. This is the first attempt.';
 
 /**
  * The `implement` step: an agent with write access makes the change in the
- * run's worktree. It leaves the change uncommitted; `gates` commits it.
+ * run's worktree. It leaves the change uncommitted; `gates` commits it. The
+ * prompt carries the task's references (ROUTE_SPEC §6: context, sign-off, the
+ * approved sketch), with the work directory as a read root when there are any.
  */
 export const implementStep: Step = {
   name: 'implement',
   async run(ctx: RunContext): Promise<StepResult> {
     const { task, workspace } = await requireTaskAndWorkspace(ctx, 'implement');
     const findings = ctx.findings;
+    const references = await buildReferences(ctx);
 
     const called = await callAgent(ctx, {
       step: 'implement',
       access: 'write',
       cwd: workspace.path,
+      ...(references.readRoots.length > 0 ? { readRoots: references.readRoots } : {}),
       schema: implementSchema,
       vars: {
         ...projectVars(ctx.project),
         task: taskBlock(task),
         criteria: criteriaBlock(task),
+        references: references.text,
         findings:
           findings === undefined
             ? NO_FINDINGS

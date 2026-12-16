@@ -92,8 +92,8 @@ export async function runRetry(taskId: string, deps: RetryDeps): Promise<RetryRe
     source.thread.channel === CONSOLE_CHANNEL_ID
       ? {
           ack: (thread, messageTs) => given.ack(thread, messageTs),
-          post: (thread, text) => given.post(thread, text),
-          postFiles: (thread, text, files) => given.postFiles(thread, text, files),
+          post: (thread, text, options) => given.post(thread, text, options),
+          postFiles: (thread, text, files, options) => given.postFiles(thread, text, files, options),
           readThread: async (thread) => {
             try {
               return await given.readThread(thread);

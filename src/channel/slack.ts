@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
-import type { Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
+import type { Channel, ChannelFile, PostOptions, ThreadMessage, ThreadRef } from './channel.js';
 
 /** The reaction `ack` adds to the mentioning message. */
 export const ACK_REACTION = 'eyes';
@@ -86,6 +86,22 @@ function neutraliseProse(text: string, linkPrefixes: readonly string[]): string 
   return out + escapeControl(text.slice(last));
 }
 
+/** A Slack user id as it appears in a mention `<@id>`. */
+const USER_ID = /^[UW][A-Z0-9]+$/;
+
+/**
+ * Restores the live mentions `<@id>` of `mentions` in text that `neutraliseSlackText` escaped.
+ * Ids that are not Slack user ids are ignored. Pure.
+ */
+export function restoreMentions(neutralised: string, mentions: readonly string[] = []): string {
+  let out = neutralised;
+  for (const id of mentions) {
+    if (!USER_ID.test(id)) continue;
+    out = out.replaceAll(`&lt;@${id}&gt;`, `<@${id}>`);
+  }
+  return out;
+}
+
 // ---- channel ----
 
 /** The part of the Slack Web API client the channel uses. A Bolt `app.client` satisfies it. */
@@ -155,7 +171,7 @@ function platformError(err: unknown): string | undefined {
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
  *   the client is authenticated as are never among them: its identity is resolved with
  *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
- * - `post` sends the text, neutralised, as a reply in the thread, and resolves with the ts
+ * - `post` sends the text, neutralised (the `<@id>` of `options.mentions` stay live mentions), as a reply in the thread, and resolves with the ts
  *   `chat.postMessage` returns (the local clock before the call, as a ts, if Slack returns none).
  * - `postFiles` uploads the files with `files.uploadV2` into the thread, the neutralised text as
  *   the initial comment, so text and files arrive as one message (needs the `files:write` scope).
@@ -208,12 +224,15 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     return self;
   };
 
-  async function post(thread: ThreadRef, text: string): Promise<{ ts: string }> {
+  const outgoing = (text: string, options: PostOptions): string =>
+    restoreMentions(neutraliseSlackText(text, linkPrefixes), options.mentions);
+
+  async function post(thread: ThreadRef, text: string, options: PostOptions = {}): Promise<{ ts: string }> {
     const before = clockTs();
     const result = await client.chat.postMessage({
       channel: thread.channel,
       thread_ts: thread.threadTs,
-      text: neutraliseSlackText(text, linkPrefixes),
+      text: outgoing(text, options),
       link_names: false,
       unfurl_links: false,
       unfurl_media: false,
@@ -261,13 +280,13 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
 
     post,
 
-    async postFiles(thread: ThreadRef, text: string, files: ChannelFile[]): Promise<{ ts: string }> {
-      if (files.length === 0) return post(thread, text);
+    async postFiles(thread: ThreadRef, text: string, files: ChannelFile[], options: PostOptions = {}): Promise<{ ts: string }> {
+      if (files.length === 0) return post(thread, text, options);
       const before = clockTs();
       const result = await client.files.uploadV2({
         channel_id: thread.channel,
         thread_ts: thread.threadTs,
-        initial_comment: neutraliseSlackText(text, linkPrefixes),
+        initial_comment: outgoing(text, options),
         file_uploads: files.map((file) => ({ file: file.path, filename: basename(file.path), title: file.title })),
       });
       const ids = new Set(uploadedFileIds(result));

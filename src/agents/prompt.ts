@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
+import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'implement', 'review'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'sketch', 'sign-off', 'implement', 'review'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** A prompt file split into its two parts, placeholders not yet filled. */
@@ -119,7 +120,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.readRoots !== undefined ? { readRoots: call.readRoots } : {}),
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     schema: call.schema,
-    model: ctx.factory.models[call.step],
+    model: stepModel(ctx.factory, call.step),
     transcriptPath: ctx.run.transcriptPath(call.step),
     onAttempt: (usage) => ctx.metrics?.recordAgent(call.step, usage),
   });

@@ -97,7 +97,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
 
   it('each prompt renders completely from the project values and its step values', async () => {
     const project = projectVars(fakeProject());
-    const stepVars: Record<(typeof AGENT_STEPS)[number], Record<string, string>> = {
+    const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]') },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.' },
