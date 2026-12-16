@@ -210,7 +210,8 @@ describe('plan — round 1 (FACTORY_SPEC §4.5)', () => {
     const criteria = dataBlocks(req.prompt, 'criteria')[0] ?? '';
     for (const c of DEFAULT_CRITERIA) assert.ok(criteria.includes(c.text), criteria);
     assert.deepEqual(dataBlocks(req.prompt, 'context'), ['CONTEXT-SLOT-MARKER-71c4']);
-    assert.ok(normPath(req.prompt).includes(normPath(run.ctx.work!.path)), 'the prompt names the work directory');
+    assert.ok(normPath(req.system + '
+' + req.prompt).includes(normPath(run.ctx.work!.path)), 'the prompt names the work directory');
   });
 
   it('the first round says so: no previous spec, no feedback', () => {
