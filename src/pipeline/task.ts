@@ -21,8 +21,9 @@ import { createSketchStep } from '../steps/sketch.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
 import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
-import type { AgentRunner, FlowName, RunContext, RunEnding, Step, TaskStatus } from '../types.js';
-import { createWorkDir, readSuspended } from '../work/workdir.js';
+import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
+import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
+import type { SlotName, WorkDir } from '../work/workdir.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -73,6 +74,40 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
 export function inFlow(flow: FlowName, step: string): boolean {
   const all = Object.values(FLOWS);
   return FLOWS[flow].includes(step) || !all.some((names) => names.includes(step));
+}
+
+/** The work slot each step produces; a run that starts at the step sets the slot aside. */
+const STEP_SLOTS: Readonly<Record<string, SlotName>> = {
+  plan: 'spec',
+  'plan-sign-off': 'signoff-plan',
+  sketch: 'sketches',
+  'sketch-sign-off': 'signoff-sketches',
+};
+
+/** Matches `approvedSketchCriterion(option, round)` for any option and round. */
+const APPROVED_SKETCH_CRITERION = /^The result matches the approved sketch, option \d+ \(round \d+\)$/;
+
+/**
+ * Makes `startAt` really run again (FACTORY_SPEC §4.2): clears `suspended.json`, sets aside the slots
+ * of `startAt` and the later steps of the task's flow (`<slot>.md` → `<slot>.previous.md`; an
+ * attachment stays) and, when the sketch sign-off is set aside, removes its approved-sketch
+ * criterion from the acceptance list. Returns the slots set aside.
+ */
+export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, startAt: string): Promise<SlotName[]> {
+  await clearSuspended(work);
+  const steps = FLOWS[task.flow ?? DEFAULT_FLOW];
+  const from = steps.indexOf(startAt);
+  const discarded: SlotName[] = [];
+  if (from < 0) return discarded;
+  for (const step of steps.slice(from)) {
+    const slot = STEP_SLOTS[step];
+    if (slot !== undefined && (await work.discard(slot))) discarded.push(slot);
+  }
+  if (steps.slice(from).includes('sketch-sign-off')) {
+    const kept = task.acceptance.filter((c) => !APPROVED_SKETCH_CRITERION.test(c.text));
+    if (kept.length !== task.acceptance.length) await tasks.setAcceptance(task.id, kept);
+  }
+  return discarded;
 }
 
 /** How one task run went. */
@@ -252,8 +287,10 @@ export interface TaskPipeline {
   /**
    * Runs one task through the steps and the exit routine. It never throws. A task with status
    * `waiting` and a `suspended.json` in its work directory starts at the suspended step.
+   * `options.startAt` starts at that step instead, after `resetFrom` has set aside the results of
+   * that step and the later ones, so the step runs again.
    */
-  run(taskId: string, thread: ThreadRef): Promise<TaskRunResult>;
+  run(taskId: string, thread: ThreadRef, options?: { startAt?: string }): Promise<TaskRunResult>;
 }
 
 /**
@@ -266,17 +303,21 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
   const tasks = tasksOf(deps);
   return {
     steps,
-    async run(taskId: string, thread: ThreadRef): Promise<TaskRunResult> {
+    async run(taskId: string, thread: ThreadRef, options: { startAt?: string } = {}): Promise<TaskRunResult> {
       let run: (RunDir & { n: number }) | undefined;
       let ctx: RunContext | undefined;
       let ending: RunEnding;
       let logStart: number | undefined;
       try {
-        const task = await tasks.read(taskId);
+        let task = await tasks.read(taskId);
         logStart = task.log.length;
         const work = createWorkDir(deps.factory.home, taskId);
-        // A waiting task resumes at the step it suspended at (ROUTE_SPEC §7).
-        const suspended = task.status === 'waiting' ? await readSuspended(work) : undefined;
+        if (options.startAt !== undefined) {
+          await resetFrom(tasks, work, task, options.startAt);
+          task = await tasks.read(taskId);
+        }
+        // A waiting task resumes at the step it suspended at (ROUTE_SPEC §7); an explicit start wins.
+        const suspended = options.startAt === undefined && task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
         const context: RunContext = {
           factory: deps.factory,
@@ -295,7 +336,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         };
         ctx = context;
         ending = await runPipeline(steps, context, {
-          ...(suspended === undefined ? {} : { startAt: suspended.step }),
+          ...(options.startAt !== undefined ? { startAt: options.startAt } : suspended === undefined ? {} : { startAt: suspended.step }),
           includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name),
         });
       } catch (err) {

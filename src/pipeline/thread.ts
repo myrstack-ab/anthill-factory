@@ -1,18 +1,26 @@
 import type { ThreadRef } from '../channel/channel.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
+import { classifyStep } from '../steps/classify.js';
+import { controllerMessage, controllerStep } from '../steps/controller.js';
+import type { ControllerArtifact } from '../steps/controller.js';
 import { extractStep } from '../steps/extract.js';
 import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
+import { REQUEST_STEPS } from '../types.js';
 import type { RunContext, RunEnding, Step, Task } from '../types.js';
 import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
 import type { PipelineDeps, TaskPipeline, TaskRunResult } from './task.js';
 
-/** The thread pipeline as an ordered array (spec §4.2): read-thread, extract, file. */
+/**
+ * The thread pipeline as an ordered array (spec §4.2): read-thread, classify, extract, file,
+ * controller. `REQUEST_STEPS` picks which of them a request runs: `change` the first four,
+ * `controller` read-thread, classify and controller.
+ */
 export function threadSteps(): Step[] {
-  return [readThreadStep, extractStep, fileStep];
+  return [readThreadStep, classifyStep, extractStep, fileStep, controllerStep];
 }
 
 export const NOTHING_TO_ACT_ON_MESSAGE = 'Nothing to act on in this thread.';
@@ -124,6 +132,7 @@ export function createThreadPipeline(
       let filedTasks: Task[] = [];
       let retried: string[] = [];
       let retriedTasks: Task[] = [];
+      let controller: ControllerArtifact | undefined;
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
         const ctx: RunContext = {
@@ -135,9 +144,19 @@ export function createThreadPipeline(
           agents: deps.agents,
           run,
           rewinds: 0,
+          mentionTs: options.runTs ?? thread.threadTs,
         };
-        ending = await runPipeline(steps, ctx);
-        if (ending.kind === 'completed') {
+        ending = await runPipeline(steps, ctx, {
+          includes: (step) => {
+            const all = Object.values(REQUEST_STEPS);
+            if (!all.some((names) => names.includes(step.name))) return true;
+            return REQUEST_STEPS[ctx.requestType ?? 'change'].includes(step.name);
+          },
+        });
+        if (ending.kind === 'completed' && ctx.requestType === 'controller') {
+          controller = await run.read<ControllerArtifact>('controller');
+          retried = controller.resumes.map((r) => r.taskId);
+        } else if (ending.kind === 'completed') {
           const artifact = await run.read<FiledArtifact>('filed');
           filed = artifact.taskIds;
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
@@ -158,6 +177,7 @@ export function createThreadPipeline(
         filedTasks = [];
         retried = [];
         retriedTasks = [];
+        controller = undefined;
         ending = {
           kind: 'aborted',
           step: 'thread-pipeline',
@@ -176,14 +196,23 @@ export function createThreadPipeline(
 
       const note = threadEndingMessage(ending);
       if (note !== undefined) await post(note);
-      else {
+      else if (controller !== undefined) {
+        await post(controllerMessage(controller, thread));
+      } else {
         if (filedTasks.length > 0) await post(filedMessage(filedTasks));
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
       }
 
       const results: TaskRunResult[] = [];
-      for (const taskId of [...filed, ...retried]) {
-        results.push(await taskPipeline.run(taskId, thread));
+      if (controller !== undefined) {
+        // Each run starts at the step the controller recorded, in the thread the task was filed from.
+        for (const resume of controller.resumes) {
+          results.push(await taskPipeline.run(resume.taskId, resume.thread, { startAt: resume.startAt }));
+        }
+      } else {
+        for (const taskId of [...filed, ...retried]) {
+          results.push(await taskPipeline.run(taskId, thread));
+        }
       }
 
       return {

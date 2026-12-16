@@ -288,6 +288,14 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel(configured, 'sign-off'), 'sonnet');
   });
 
+  it('classify defaults to haiku and controller to sonnet; both can be configured', () => {
+    assert.equal(stepModel(base, 'classify'), 'haiku');
+    assert.equal(stepModel(base, 'controller'), 'sonnet');
+    const configured = { ...base, models: { ...base.models, classify: 'sonnet', controller: 'opus' } };
+    assert.equal(stepModel(configured, 'classify'), 'sonnet');
+    assert.equal(stepModel(configured, 'controller'), 'opus');
+  });
+
   it('investigate defaults to sonnet and uses a configured model', () => {
     assert.equal(DEFAULT_MODELS.investigate, 'sonnet');
     assert.equal(stepModel(base, 'investigate'), 'sonnet');
@@ -295,7 +303,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', classify: 'haiku', controller: 'sonnet' });
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');

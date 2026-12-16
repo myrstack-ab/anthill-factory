@@ -33,6 +33,11 @@ export interface WorkDir {
    * existing file. Replaces an earlier attachment of the slot.
    */
   attach(slot: SlotName, target: string): Promise<void>;
+  /**
+   * Sets the slot's own file aside: renames `<slot>.md` to `<slot>.previous.md` (replacing an earlier
+   * one). An attachment stays. Returns true when a file was renamed.
+   */
+  discard(slot: SlotName): Promise<boolean>;
 }
 
 /** Where a suspended run of a task waits (FACTORY_SPEC §4.1): `<work>/suspended.json`. */
@@ -120,6 +125,11 @@ export function createWorkDir(home: string, taskId: string): WorkDir {
       }
       await mkdir(path, { recursive: true });
       await writeAtomic(slotFile(slot), text);
+    },
+    async discard(slot) {
+      if ((await readIfExists(slotFile(slot))) === undefined) return false;
+      await rename(slotFile(slot), join(path, `${slot}.previous.md`));
+      return true;
     },
     async attach(slot, target) {
       if (!ATTACHABLE_SLOTS.includes(slot)) {

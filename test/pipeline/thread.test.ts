@@ -111,10 +111,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, extract, file', () => {
+  it('is the ordered array read-thread, classify, extract, file, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'extract', 'file'],
+      ['read-thread', 'classify', 'extract', 'file', 'controller'],
     );
   });
 });
@@ -173,7 +173,7 @@ describe('thread pipeline — nothing to act on (spec §4.2 extract, §4.3)', ()
     assert.deepEqual(await run.read('ending'), result.ending);
     assert.deepEqual(
       (await run.timeline()).map((entry) => entry.step),
-      ['read-thread', 'extract'],
+      ['read-thread', 'classify', 'extract'],
     );
   });
 });
@@ -853,7 +853,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const timeline = await run.timeline();
     assert.deepEqual(
       timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['read-thread:continue', 'extract:stop'],
+      ['read-thread:continue', 'classify:continue', 'extract:stop'],
     );
     assert.equal(existsSync(join(second.runDir ?? '', 'filed.json')), false);
     assert.equal((await fx.tasks.list()).length, 2);
