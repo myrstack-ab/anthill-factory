@@ -67,7 +67,7 @@ it needs no public URL.
 | `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
-| `models.implement`, `.plan`, `.sketch`, `.sign-off` | The model of the `implement`, `plan` and `sketch` steps and of the agent that reads sign-off answers; optional, default `sonnet`, `opus`, `sonnet` and `haiku`. |
+| `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off` | The model of the `implement`, `plan`, `sketch` and `investigate` steps and of the agent that reads sign-off answers; optional, default `sonnet`, `opus`, `sonnet`, `sonnet` and `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
@@ -142,6 +142,13 @@ ambiguity, or `solution` (adds the plan, sign-offs and mock-ups below) for new a
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
 larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
+
+A third flow, `investigate` (judge, then one step), answers a question about the project. Mention the
+bot with a question such as "How big is the button and when does the user see it?" (not "Can we make
+the button bigger?", which is a change request). A read-only Sonnet agent reads the repository's
+files and posts the answer with `path:line` sources in the thread. It answers only from what the files
+show: no internet research, no speculation, and it says when the files do not hold the answer. No
+branch, commit or pull request is made, and the task ends `done`.
 
 ## Plan, sketches and sign-off
 

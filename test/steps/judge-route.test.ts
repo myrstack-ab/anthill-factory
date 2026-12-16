@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
+import { judgeSchema, createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { TaskUpdate } from '../../src/tasks/store.js';
 import type { StepResult } from '../../src/types.js';
@@ -337,5 +337,55 @@ describe('judge — the flow is stored, logged and recorded', () => {
     assert.doesNotMatch(decided, /solution: at most/);
     const run = await runJudge(flowAnswer('solution'));
     assert.match(run.agents.calls[0]?.prompt ?? '', /solution: at most 50 files/);
+  });
+});
+
+describe('judge — the investigate flow', () => {
+  const investigateAnswer = (auto = true): AgentScript =>
+    okResult({
+      auto,
+      reason: 'A question about the project.',
+      criteria: [],
+      plan: { sketch: 'none', reason: 'No change.' },
+      flow: { name: 'investigate', reason: 'Only information is asked.' },
+    });
+
+  it('judgeSchema accepts investigate', () => {
+    const parsed = judgeSchema.safeParse({
+      auto: true, reason: 'r', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'investigate', reason: 'r' },
+    });
+    assert.equal(parsed.success, true);
+  });
+
+  it('stores the flow, logs it and continues with auto yes on an empty criteria list', async () => {
+    const run = await runJudge(investigateAnswer());
+    assert.deepEqual(run.result, { kind: 'continue' });
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.flow, 'investigate');
+    assert.equal(stored.auto, true);
+    assert.ok(stored.log.some((l) => l.endsWith('judge: flow investigate — Only information is asked.')));
+    assert.equal((await run.ctx.run.read<JudgeArtifact>('judge')).flow.name, 'investigate');
+  });
+
+  it('a flow a person set to investigate also needs no criteria', async () => {
+    const run = await runJudge(
+      okResult({ auto: true, reason: 'ok', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'solution', reason: 'r' } }),
+      { flow: 'investigate' },
+    );
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal((await fx.tasks.read(run.ctx.task.id)).auto, true);
+  });
+
+  it('an empty criteria list still stops a one-shot task', async () => {
+    const run = await runJudge(
+      okResult({ auto: true, reason: 'ok', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'one-shot', reason: 'r' } }),
+    );
+    assert.equal(run.result.kind, 'stop');
+  });
+
+  it('planFieldsText lists no size limit for investigate', () => {
+    const limits = { files: 10, lines: 400 };
+    assert.doesNotMatch(planFieldsText({}, limits), /investigate: at most/);
+    assert.doesNotMatch(planFieldsText({ flow: 'investigate' }, limits), /Size limits/);
   });
 });

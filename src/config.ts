@@ -25,6 +25,8 @@ export const factoryConfigSchema = z
       plan: z.string().min(1).optional(),
       /** The `sketch` step's model; default `DEFAULT_MODELS.sketch`. */
       sketch: z.string().min(1).optional(),
+      /** The `investigate` step's model; default `DEFAULT_MODELS.investigate`. */
+      investigate: z.string().min(1).optional(),
       /** The model that classifies sign-off answers (both gates); default `DEFAULT_MODELS['sign-off']`. */
       'sign-off': z.string().min(1).optional(),
     }),
@@ -76,7 +78,7 @@ export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
 
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
-export const DEFAULT_MODELS = { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', 'sign-off': 'haiku' } as const;
+export const DEFAULT_MODELS = { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku' } as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */
 export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['models']): string {

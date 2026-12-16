@@ -21,7 +21,7 @@ export type ExtractOutput = z.infer<typeof extractSchema>;
 export type ExtractedRequest = ExtractOutput['requests'][number];
 
 /**
- * The `requests` artifact: the change requests found in the thread, and the
+ * The `requests` artifact: the requests found in the thread, and the
  * ones dropped because their `sourceTs` is not a message of the thread or
  * their title is empty.
  */
@@ -78,7 +78,7 @@ export async function existingTasksOf(
 }
 
 /**
- * The `extract` step: an agent without tools lists the new change requests in the thread. It sees
+ * The `extract` step: an agent without tools lists the new requests (change requests and project questions) in the thread. It sees
  * the thread's existing tasks (`existingTasksOf`), so a message answering one of them is not listed.
  */
 export const extractStep: Step = {

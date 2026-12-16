@@ -7,6 +7,7 @@ import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { gatesStep } from '../steps/gates.js';
 import { implementStep } from '../steps/implement.js';
+import { createInvestigateStep } from '../steps/investigate.js';
 import { createJudgeStep } from '../steps/judge.js';
 import { openPrStep } from '../steps/open-pr.js';
 import type { PrArtifact } from '../steps/open-pr.js';
@@ -63,6 +64,8 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
     reviewStep,
     openPrStep,
     reportStep,
+    // Last: FLOWS decides what runs, and a waiting task switched to `investigate` resumes past `judge` into it.
+    createInvestigateStep(remote),
   ];
 }
 
@@ -153,6 +156,7 @@ function flat(text: string): string {
  */
 export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolean, pr?: PrArtifact): string {
   if (ending.kind === 'completed') {
+    if (ending.step === 'investigate') return `${run}: question answered`;
     if (pr !== undefined && pr.url === null) return `${run}: dry run completed, no pull request`;
     return `${run}: pull request opened${pr ? ` — ${pr.url}` : ''}`;
   }
@@ -163,6 +167,7 @@ export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolea
 function exitStatus(ending: RunEnding, pr: PrArtifact | undefined): TaskStatus {
   switch (ending.kind) {
     case 'completed':
+      if (ending.step === 'investigate') return 'done';
       return pr !== undefined && pr.url === null ? 'triaged' : 'validation';
     case 'stopped':
       return ending.status ?? 'triaged';

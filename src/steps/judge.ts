@@ -120,8 +120,8 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
       : `- \`sketch\`: ${task.sketch} — decided; it stands whatever you answer.`,
   ];
   if (limits !== undefined) {
-    const flows = task.flow === undefined ? FLOW_NAMES : [task.flow];
-    lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
+    const flows = (task.flow === undefined ? FLOW_NAMES : [task.flow]).filter((f) => f !== 'investigate');
+    if (flows.length > 0) lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
   }
   if (task.plan !== undefined && task.plan.length > 0) {
     lines.push('', 'Earlier Plan entries:', ...task.plan.map((entry) => `- ${entry}`));
@@ -200,7 +200,13 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       }
       // The reason is kept whole (spec §4.3); only its whitespace is collapsed to one line.
       const agentReason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
-      const override = output.auto ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
+      // The flow is decided first: an investigation has no change to verify, so it needs no criteria.
+      const flowAnswer = (output as Partial<JudgeOutput>).flow;
+      const answer = (output as Partial<JudgeOutput>).plan;
+      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch);
+      const chosen = task.flow ?? flow?.flow;
+      const override =
+        output.auto && chosen !== 'investigate' ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
       const auto = output.auto && override === undefined;
       const reason = override ?? agentReason;
 
@@ -208,11 +214,8 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const description = revised !== '' && revised !== task.description.trim() ? revised : undefined;
 
       // The fake agents of older callers may answer without a plan; that decides no field.
-      const answer = (output as Partial<JudgeOutput>).plan;
       const plan = planDecision(task, answer);
       const planUpdate: TaskUpdate = plan !== undefined ? { sketch: plan.sketch } : {};
-      const flowAnswer = (output as Partial<JudgeOutput>).flow;
-      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch);
       const flowUpdate: TaskUpdate = flow !== undefined ? { flow: flow.flow } : {};
 
       await ctx.tasks.setAcceptance(task.id, criteria);

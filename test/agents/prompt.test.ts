@@ -73,8 +73,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, plan, sketch, sign-off, implement and review (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review']);
+  it('the agent steps are extract, judge, plan, sketch, sign-off, implement, review and investigate (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -100,6 +100,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      investigate: { task: taskBlock(TASK) },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
