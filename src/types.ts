@@ -28,6 +28,33 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
+/** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
+export const FLOW_NAMES = ['one-shot', 'solution'] as const;
+export type FlowName = (typeof FLOW_NAMES)[number];
+export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
+  'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+  solution: [
+    'judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement',
+    'gates', 'prove', 'review', 'open-pr', 'report',
+  ],
+};
+/** The flow of a task with none recorded. */
+export const DEFAULT_FLOW: FlowName = 'solution';
+
+export interface SizeLimits {
+  files: number;
+  lines: number;
+}
+/** Size limits a flow raises the project's to; a flow not listed keeps the project's. */
+export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { solution: { files: 50, lines: 5000 } };
+
+/** The size limits of a flow: the larger of the project's and the flow's, files and lines separately. */
+export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): SizeLimits {
+  const raised = flow === undefined ? undefined : FLOW_LIMITS[flow];
+  if (raised === undefined) return { files: limits.files, lines: limits.lines };
+  return { files: Math.max(limits.files, raised.files), lines: Math.max(limits.lines, raised.lines) };
+}
+
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
 export type CriterionMethod = (typeof CRITERION_METHODS)[number];
 
@@ -47,6 +74,8 @@ export interface Task {
   auto?: boolean;
   /** Plan field `sketch` (ROUTE_SPEC §2); undefined while undecided. */
   sketch?: SketchPlan;
+  /** The flow `judge` chose, or a person set; undefined while undecided. */
+  flow?: FlowName;
   /** Plan field `signoff: yes` / `signoff: no` in the file (ROUTE_SPEC §2); undefined while undecided. */
   signoff?: boolean;
   project: string;

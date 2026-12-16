@@ -13,6 +13,8 @@ export const SUSPEND_AFTER_PREPARE = 'suspend after prepare';
 export interface RunPipelineOptions {
   /** The name of the step to start at; the steps before it are skipped. Default: the first step. */
   startAt?: string;
+  /** Whether a step runs; evaluated just before each step. Default: every step. A step it excludes is not run and gets no timeline entry. */
+  includes?: (step: Step) => boolean;
 }
 
 /**
@@ -22,6 +24,8 @@ export interface RunPipelineOptions {
  * - `options.startAt` names the first step to run; the steps before it are
  *   skipped. A name that matches no step ends the run as aborted at that name
  *   with reason `unknown start step: <name>`, no step run.
+ * - `options.includes` is asked before each step; an excluded step is skipped, and a `suspended.json`
+ *   naming it is deleted.
  * - `continue` moves to the next step; after the last step the run is `completed`.
  * - `stop`, `abort` and `suspend` end the run. A `stop` carrying `status` ends
  *   the run with that `status` on the ending.
@@ -64,6 +68,17 @@ async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics, opt
 
   while (index < steps.length) {
     const step = steps[index]!;
+    if (options.includes !== undefined && !options.includes(step)) {
+      if (ctx.work !== undefined) {
+        try {
+          if ((await readSuspended(ctx.work))?.step === step.name) await clearSuspended(ctx.work);
+        } catch (err) {
+          return { kind: 'aborted', step: step.name, reason: `harness error in ${step.name}`, detail: errorText(err) };
+        }
+      }
+      index += 1;
+      continue;
+    }
     last = step.name;
     const startedAt = new Date().toISOString();
     const t0 = performance.now();

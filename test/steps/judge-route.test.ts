@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { createJudgeStep, planDecision, planFieldsText } from '../../src/steps/judge.js';
+import { createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { TaskUpdate } from '../../src/tasks/store.js';
 import type { StepResult } from '../../src/types.js';
@@ -13,6 +13,7 @@ import {
   DEFAULT_CRITERIA,
   factoryConfig,
   judged,
+  okResult,
   judgedRoute,
   makeFixture,
   newRun,
@@ -265,5 +266,76 @@ describe('judge — an approved sketch\'s criterion is kept on a later run (FACT
     });
     const stored = await fx.tasks.read(run.ctx.task.id);
     assert.equal(stored.acceptance.length, DEFAULT_CRITERIA.length);
+  });
+});
+
+// FACTORY_SPEC §4.2 "Flows": judge picks the flow and records it on the task.
+
+const flowAnswer = (name: 'one-shot' | 'solution', sketch: 'none' | 'single' | 'options' = 'none') =>
+  okResult({
+    auto: true,
+    reason: 'A routine change.',
+    criteria: DEFAULT_CRITERIA,
+    plan: { sketch, reason: ROUTE_REASON },
+    flow: { name, reason: `Because ${name}.` },
+  });
+
+describe('flowDecision', () => {
+  const answer = { name: 'one-shot', reason: ' Simple\n fix. ' } as const;
+
+  it('writes the answer with its reason folded; a blank reason reads "no reason given"', () => {
+    assert.deepEqual(flowDecision({}, answer, 'none'), { flow: 'one-shot', reason: 'Simple fix.' });
+    assert.deepEqual(flowDecision({}, { name: 'solution', reason: ' ' }, 'none'), { flow: 'solution', reason: 'no reason given' });
+  });
+
+  it('a decided flow stands and no answer writes nothing', () => {
+    assert.equal(flowDecision({ flow: 'solution' }, answer, 'none'), undefined);
+    assert.equal(flowDecision({}, undefined, 'none'), undefined);
+  });
+
+  it('one-shot becomes solution when mock-ups or a sign-off are due', () => {
+    assert.equal(flowDecision({}, answer, 'single')?.flow, 'solution');
+    assert.equal(flowDecision({}, answer, 'options')?.flow, 'solution');
+    assert.equal(flowDecision({ signoff: true }, answer, 'none')?.flow, 'solution');
+    assert.equal(flowDecision({}, { name: 'solution', reason: 'x' }, 'options')?.flow, 'solution');
+  });
+});
+
+describe('judge — the flow is stored, logged and recorded', () => {
+  for (const name of ['one-shot', 'solution'] as const) {
+    it(`${name}: in the file, the log and the artifact`, async () => {
+      const run = await runJudge(flowAnswer(name));
+      assert.match(run.file, new RegExp(`^flow: ${name}$`, 'm'));
+      const stored = await fx.tasks.read(run.ctx.task.id);
+      assert.equal(stored.flow, name);
+      assert.ok(stored.log.some((l) => l.endsWith(`judge: flow ${name} — Because ${name}.`)), stored.log.join('\n'));
+      const artifact = await run.ctx.run.read<JudgeArtifact>('judge');
+      assert.deepEqual(artifact.flow, {
+        name,
+        written: { flow: name, reason: `Because ${name}.` },
+        agent: { name, reason: `Because ${name}.` },
+      });
+    });
+  }
+
+  it('a flow a person set stands; one-shot with a sketch becomes solution', async () => {
+    const decided = await runJudge(flowAnswer('one-shot'), { flow: 'solution' });
+    assert.equal((await fx.tasks.read(decided.ctx.task.id)).flow, 'solution');
+    assert.equal((await decided.ctx.run.read<JudgeArtifact>('judge')).flow.written, null);
+    const forced = await runJudge(flowAnswer('one-shot', 'options'));
+    assert.equal((await fx.tasks.read(forced.ctx.task.id)).flow, 'solution');
+  });
+
+  it('the prompt shows both flows\' limits while undecided, only the decided flow\'s otherwise', async () => {
+    const limits = { files: 10, lines: 400 };
+    const undecided = planFieldsText({}, limits);
+    assert.match(undecided, /`flow`: undecided/);
+    assert.match(undecided, /one-shot: at most 10 files and 400 lines/);
+    assert.match(undecided, /solution: at most 50 files and 5000 lines/);
+    const decided = planFieldsText({ flow: 'one-shot' }, limits);
+    assert.match(decided, /`flow`: one-shot — decided/);
+    assert.doesNotMatch(decided, /solution: at most/);
+    const run = await runJudge(flowAnswer('solution'));
+    assert.match(run.agents.calls[0]?.prompt ?? '', /solution: at most 50 files/);
   });
 });

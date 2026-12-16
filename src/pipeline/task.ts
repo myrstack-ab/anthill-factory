@@ -19,7 +19,8 @@ import { planSignOffStep, sketchSignOffStep } from '../steps/sign-off.js';
 import { createSketchStep } from '../steps/sketch.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
-import type { AgentRunner, RunContext, RunEnding, Step, TaskStatus } from '../types.js';
+import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
+import type { AgentRunner, FlowName, RunContext, RunEnding, Step, TaskStatus } from '../types.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
 import { runPipeline } from './runner.js';
 
@@ -63,6 +64,12 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
     openPrStep,
     reportStep,
   ];
+}
+
+/** True when the flow lists the step, or when no flow lists it (a step inserted by a test or a caller). */
+export function inFlow(flow: FlowName, step: string): boolean {
+  const all = Object.values(FLOWS);
+  return FLOWS[flow].includes(step) || !all.some((names) => names.includes(step));
 }
 
 /** How one task run went. */
@@ -266,9 +273,12 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         // A waiting task resumes at the step it suspended at (ROUTE_SPEC §7).
         const suspended = task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
-        ctx = {
+        const context: RunContext = {
           factory: deps.factory,
-          project: deps.project,
+          // The size limits follow the task's flow once `judge` has recorded it (FACTORY_SPEC §4.2).
+          get project() {
+            return { ...deps.project, limits: { ...deps.project.limits, ...flowLimits(context.task?.flow, deps.project.limits) } };
+          },
           channel: deps.channel,
           thread: { channel: thread.channel, threadTs: thread.threadTs },
           tasks,
@@ -278,7 +288,11 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           work,
           rewinds: 0,
         };
-        ending = await runPipeline(steps, ctx, suspended === undefined ? {} : { startAt: suspended.step });
+        ctx = context;
+        ending = await runPipeline(steps, context, {
+          ...(suspended === undefined ? {} : { startAt: suspended.step }),
+          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name),
+        });
       } catch (err) {
         ending = {
           kind: 'aborted',
