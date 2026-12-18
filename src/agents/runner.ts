@@ -1,10 +1,15 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
-import type { HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentDefinition, HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type { CacheTtl } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
+import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
+import { loadSystemPrompt } from './prompt.js';
 import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, SdkTool } from '../types.js';
+
+export { AGENT_TOOL, bashReadPaths, collectActivity, emptyActivity } from './activity.js';
 
 /** The name of the in-process MCP server that carries `abort` and a request's extra tools. */
 export const FACTORY_SERVER = 'factory';
@@ -74,29 +79,53 @@ export function isInside(cwd: string, target: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
-/** True when `target` (absolute, or relative to `cwd`) is inside `cwd` or inside one of `roots` (relative roots resolve against `cwd`). */
+/** True when `target` (absolute, or relative to `cwd`) is inside one of `roots` (relative roots resolve against `cwd`). */
 function isInsideAny(cwd: string, roots: readonly string[], target: string): boolean {
   const absolute = resolve(cwd, target);
-  return [cwd, ...roots].some((root) => isInside(resolve(cwd, root), absolute));
+  return roots.some((root) => isInside(resolve(cwd, root), absolute));
 }
+
+/** The built-in tools that write files; with `writeRoots` the guard keeps them inside those. */
+export const WRITE_FILE_TOOLS: readonly string[] = ['Write', 'Edit', 'NotebookEdit'];
 
 /**
  * Why a tool call is refused, or undefined when it may proceed. Shell commands
  * are checked with `deniedShellCommand`. File-tool paths (`file_path`, `path`,
  * `notebook_path`, a rooted `Glob` pattern) must stay inside `cwd`; for the
- * read tools (`Read`, `Glob`, `Grep`) inside `cwd` or inside one of
- * `readRoots`. A `Glob` pattern that climbs with `..` is refused.
+ * read tools (`Read`, `Glob`, `Grep`) inside `cwd`, one of `readRoots` or one of
+ * `writeRoots`. With `writeRoots`, the write tools (`Write`, `Edit`,
+ * `NotebookEdit`) must stay inside one of them instead of `cwd`. A `Glob`
+ * pattern that climbs with `..` is refused.
  */
-export function deniedToolCall(cwd: string, toolName: string, input: unknown, readRoots: readonly string[] = []): string | undefined {
+export function deniedToolCall(
+  cwd: string,
+  toolName: string,
+  input: unknown,
+  readRoots: readonly string[] = [],
+  writeRoots: readonly string[] = [],
+): string | undefined {
   if (typeof input !== 'object' || input === null) return undefined;
   const fields = input as Record<string, unknown>;
   if (typeof fields.command === 'string') {
     const reason = deniedShellCommand(fields.command);
     if (reason !== undefined) return reason;
   }
-  const roots = READ_TOOLS.includes(toolName) ? readRoots : [];
-  const where = roots.length === 0 ? `this step works only inside ${cwd}` : `this step reads only inside ${[cwd, ...roots].join(', ')}`;
-  const what = roots.length === 0 ? 'the working directory' : 'the working directory and the read roots';
+  let roots: string[];
+  let where: string;
+  let what: string;
+  if (READ_TOOLS.includes(toolName) && readRoots.length + writeRoots.length > 0) {
+    roots = [cwd, ...readRoots, ...writeRoots];
+    where = `this step reads only inside ${roots.join(', ')}`;
+    what = 'the working directory and the read roots';
+  } else if (WRITE_FILE_TOOLS.includes(toolName) && writeRoots.length > 0) {
+    roots = [...writeRoots];
+    where = `this step writes only inside ${roots.join(', ')}`;
+    what = 'the write roots';
+  } else {
+    roots = [cwd];
+    where = `this step works only inside ${cwd}`;
+    what = 'the working directory';
+  }
   for (const key of ['file_path', 'path', 'notebook_path']) {
     const value = fields[key];
     if (typeof value === 'string' && !isInsideAny(cwd, roots, value)) {
@@ -114,6 +143,44 @@ export function deniedToolCall(cwd: string, toolName: string, input: unknown, re
   return undefined;
 }
 
+/** The name of the reader subagent definition (SURVEY_SPEC.md §2.2). */
+export const READER_AGENT = 'reader';
+
+/** The first paragraph of a text, on one line. */
+function firstParagraph(text: string): string {
+  return (text.trim().split(/\n\s*\n/)[0] ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The reader subagent (SURVEY_SPEC.md §2.2): its description is the first paragraph of
+ * `src/prompts/reader.md`, its system prompt that file's system text, its tools the read tools, its
+ * model `model`.
+ */
+export async function readerAgent(model: string): Promise<AgentDefinition> {
+  const prompt = await loadSystemPrompt('reader');
+  return { description: firstParagraph(prompt), prompt, tools: [...READ_TOOLS], model };
+}
+
+/** The `Agent` tool input fields the hook removes: a reader runs on the configured model, in place, unnamed. */
+const DROPPED_AGENT_FIELDS: readonly string[] = ['model', 'isolation', 'name'];
+
+/**
+ * What the hook does with an `Agent` tool call (SURVEY_SPEC.md §2.2): refuses a `subagent_type` other
+ * than `reader` (`deny` with the reason), otherwise runs it in the foreground — `run_in_background:
+ * false`, without `model`, `isolation` and `name` — so the call reports one result per attempt.
+ */
+export function agentToolDecision(input: unknown): { deny: string } | { input: Record<string, unknown> } {
+  const fields = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
+  if (fields.subagent_type !== READER_AGENT) {
+    const asked = typeof fields.subagent_type === 'string' ? `\`${fields.subagent_type}\`` : 'no agent type';
+    return { deny: `the only agent available is \`${READER_AGENT}\` (subagent_type "${READER_AGENT}"), not ${asked}` };
+  }
+  const updated: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) if (!DROPPED_AGENT_FIELDS.includes(key)) updated[key] = value;
+  updated.run_in_background = false;
+  return { input: updated };
+}
+
 function denyOutput(reason: string): HookJSONOutput {
   return {
     hookSpecificOutput: {
@@ -124,12 +191,26 @@ function denyOutput(reason: string): HookJSONOutput {
   };
 }
 
-/** A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. */
-export function createGuardHook(cwd: string, readRoots: readonly string[] = []): HookCallback {
+/**
+ * A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. It fires for
+ * the tool calls of reader agents too, which get the same rules. With `readers`, an `Agent` call is
+ * decided by `agentToolDecision`.
+ */
+export function createGuardHook(
+  cwd: string,
+  readRoots: readonly string[] = [],
+  writeRoots: readonly string[] = [],
+  options: { readers?: boolean } = {},
+): HookCallback {
   return async (input) => {
     try {
       if (input.hook_event_name !== 'PreToolUse') return {};
-      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots);
+      if (options.readers === true && input.tool_name === AGENT_TOOL) {
+        const decision = agentToolDecision(input.tool_input);
+        if ('deny' in decision) return denyOutput(decision.deny);
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: decision.input } };
+      }
+      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots, writeRoots);
       return reason === undefined ? {} : denyOutput(reason);
     } catch (err) {
       return denyOutput(`the tool call could not be checked (${err instanceof Error ? err.message : String(err)})`);
@@ -144,6 +225,8 @@ export interface SdkAgentRunnerOptions {
   env?: Readonly<Record<string, string | undefined>>;
   /** The SDK entry point. Default the real `query`. */
   query?: typeof query;
+  /** The prompt cache lifetime of every call (`agents.cache-ttl`), SDK `settings.promptCacheTtl`. Default `5m`. */
+  cacheTtl?: CacheTtl;
 }
 
 type Attempt =
@@ -156,46 +239,107 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+interface InputSplit {
+  uncached: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+}
+
+const inputOf = (split: InputSplit): number => split.uncached + split.cacheRead + split.cacheWrite;
+
+/**
+ * True when a `modelUsage` key names the request's model: the same name, or the full id of an alias
+ * (`claude-opus-5-5` for `opus`).
+ */
+export function isModel(key: string, model: string): boolean {
+  return key === model || key.startsWith(`${model}-`) || key.includes(`-${model}-`) || key.endsWith(`-${model}`);
+}
+
+/**
+ * The readers' cost in a result's `modelUsage` (SURVEY_SPEC.md §2.3): the `costUSD` of every model
+ * other than `model`; null when there is no entry.
+ */
+export function readerCost(modelUsage: Readonly<Record<string, { costUSD?: number }>> | undefined, model: string): number | null {
+  const entries = Object.entries(modelUsage ?? {});
+  if (entries.length === 0) return null;
+  return entries.filter(([key]) => !isModel(key, model)).reduce((sum, [, usage]) => sum + (typeof usage.costUSD === 'number' ? usage.costUSD : 0), 0);
+}
+
 /**
  * Reads token usage and cost off the SDK messages of one attempt. The result message carries the
- * totals; an attempt that ends without one is counted from its assistant messages. It never throws.
+ * totals, readers included; an attempt that ends without one is counted from its assistant messages.
+ * `startTokens` and `endTokens` are the main agent's context: messages with a `parent_tool_use_id`
+ * (a reader's) are left out of them. It never throws.
  */
-function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt: number): AgentUsage } {
+function createUsageMeter(model: string): {
+  observe(message: SDKMessage): void;
+  usage(attempt: number, activity: { toolCalls: number; readCalls: number; readerCalls: number; resumed: boolean }): AgentUsage;
+} {
   // Keyed by message id: the SDK repeats a model call's usage on every content block it delivers.
-  const calls = new Map<string, { input: number; output: number }>();
-  let totals: { input: number; output: number }[] = [];
+  const calls = new Map<string, InputSplit>();
+  const mainCalls = new Map<string, InputSplit>();
+  let totals: InputSplit[] = [];
   let costUsd: number | null = null;
+  let readerCostUsd: number | null = null;
   return {
     observe(message) {
       try {
         if (message.type === 'assistant') {
           const { id, usage } = message.message;
-          const input = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+          const split = {
+            uncached: usage.input_tokens,
+            cacheRead: usage.cache_read_input_tokens ?? 0,
+            cacheWrite: usage.cache_creation_input_tokens ?? 0,
+            output: usage.output_tokens,
+          };
           // A message the SDK made up itself (an API error) reports zero usage.
-          if (input > 0) calls.set(id, { input, output: usage.output_tokens });
+          if (inputOf(split) > 0) {
+            calls.set(id, split);
+            if (typeof message.parent_tool_use_id !== 'string' || message.parent_tool_use_id === '') mainCalls.set(id, split);
+          }
         } else if (message.type === 'result') {
           costUsd = message.total_cost_usd;
           const models = Object.values(message.modelUsage);
-          totals = models.map((m) => ({ input: m.inputTokens + m.cacheReadInputTokens + m.cacheCreationInputTokens, output: m.outputTokens }));
+          totals = models.map((m) => ({ uncached: m.inputTokens, cacheRead: m.cacheReadInputTokens, cacheWrite: m.cacheCreationInputTokens, output: m.outputTokens }));
+          readerCostUsd = readerCost(message.modelUsage, model);
         }
       } catch {
         // A message without the expected usage fields goes unmeasured.
       }
     },
-    usage(attempt) {
-      const seen = [...calls.values()];
+    usage(attempt, activity) {
+      const all = [...calls.values()];
+      const seen = [...mainCalls.values()];
       const last = seen.at(-1);
-      const counted = totals.some((t) => t.input > 0) ? totals : seen;
+      const counted = totals.some((t) => inputOf(t) > 0) ? totals : all;
+      const total = (value: (split: InputSplit) => number): number => counted.reduce((sum, split) => sum + value(split), 0);
       return {
         attempt,
-        startTokens: seen[0]?.input ?? null,
-        endTokens: last === undefined ? null : last.input + last.output,
-        tokensIn: counted.reduce((sum, call) => sum + call.input, 0),
-        tokensOut: counted.reduce((sum, call) => sum + call.output, 0),
+        startTokens: seen[0] === undefined ? null : inputOf(seen[0]),
+        endTokens: last === undefined ? null : inputOf(last) + last.output,
+        tokensIn: total(inputOf),
+        uncachedIn: total((split) => split.uncached),
+        cacheReadIn: total((split) => split.cacheRead),
+        cacheWriteIn: total((split) => split.cacheWrite),
+        tokensOut: total((split) => split.output),
         costUsd,
+        ...activity,
+        readerCostUsd,
       };
     },
   };
+}
+
+/** The `session_id` an SDK message carries, or undefined. */
+function sessionIdOf(message: unknown): string | undefined {
+  const id = (message as { session_id?: unknown } | null)?.session_id;
+  return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
+/** The prompt of a schema retry that resumes the session of the rejected attempt (spec §9.1). */
+export function sessionRetryPrompt(invalid: string): string {
+  return `Your output was rejected because it did not match the required schema:\n${invalid}\nReturn an output that matches the schema.`;
 }
 
 /**
@@ -204,19 +348,36 @@ function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt
  * - Built-in tools follow the access level. The in-process `factory` server
  *   carries `abort` and the request's extra `tools`, all allowed.
  * - `read`, `files` and `write` access need `cwd`. A PreToolUse hook keeps
- *   file tools inside it — the read tools may also reach `readRoots`, which
- *   are passed to the SDK as additional directories — and, for the shell,
+ *   file tools inside it — the read tools may also reach `readRoots` and
+ *   `writeRoots`; with `writeRoots` the write tools reach only those; both are
+ *   passed to the SDK as additional directories — and, for the shell,
  *   refuses `gh`, `git push` and `git remote`. This is a rule, not a sandbox.
  * - The agent's environment has no `GH_TOKEN` / `GITHUB_TOKEN`.
+ * - Every call runs with `settings: { promptCacheTtl }` from `cacheTtl`.
+ * - With `readers` (SURVEY_SPEC.md §2.2) the agent also gets the `Agent` tool and the SDK option
+ *   `agents: { reader }` (`readerAgent`); the hook runs `reader` calls in the foreground and refuses
+ *   other agent types, and applies its path rules to the readers' tool calls too. Readers need `cwd`.
  * - Every SDK message is appended to `transcriptPath` as one JSON line.
  * - A call to `abort` wins over any output. An output that fails the schema is
  *   retried once, then is an error. Exceeding the timeout is an error.
  * - `onAttempt` gets the tokens and cost of every attempt, failed ones included.
+ * - Without `session` the SDK keeps no session (`persistSession: false`). With `session` it does;
+ *   `resume: false` starts session `id` (SDK `sessionId`), `resume: true` continues it (SDK
+ *   `resume`). A schema retry of a request with `session` resumes the session the first attempt
+ *   reported with only the retry text; when it reported none, the retry runs as a new unnamed
+ *   session with the full prompt plus the retry text, as without `session`.
+ * - An `ok` result carries the `session_id` the SDK reported and the call's tool activity.
  */
 export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunner {
   const runQuery = options.query ?? query;
 
-  async function attempt<T>(req: AgentRequest<T>, prompt: string, deadline: number, observe: (message: SDKMessage) => void): Promise<Attempt> {
+  async function attempt<T>(
+    req: AgentRequest<T>,
+    prompt: string,
+    session: AgentRequest<T>['session'],
+    deadline: number,
+    observe: (message: SDKMessage) => void,
+  ): Promise<Attempt> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
 
@@ -247,7 +408,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }, remaining);
 
     let stderrTail = '';
-    const tools = toolsFor(req.access);
+    const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
     const sdkOptions: Options = {
       abortController: controller,
       tools,
@@ -255,7 +416,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       mcpServers: { [FACTORY_SERVER]: factory },
       permissionMode: 'dontAsk',
       settingSources: [],
-      persistSession: false,
+      settings: { promptCacheTtl: options.cacheTtl ?? '5m' },
+      persistSession: session !== undefined,
       systemPrompt: req.system,
       model: req.model,
       env: agentEnv(options.env),
@@ -264,11 +426,18 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         stderrTail = (stderrTail + data).slice(-2000);
       },
     };
+    if (req.readers !== undefined) sdkOptions.agents = { [READER_AGENT]: await readerAgent(req.readers.model) };
+    if (session !== undefined) {
+      if (session.resume) sdkOptions.resume = session.id;
+      else sdkOptions.sessionId = session.id;
+    }
     if (req.cwd !== undefined) {
       const readRoots = (req.readRoots ?? []).map((root) => resolve(req.cwd!, root));
+      const writeRoots = (req.writeRoots ?? []).map((root) => resolve(req.cwd!, root));
       sdkOptions.cwd = req.cwd;
-      if (readRoots.length > 0) sdkOptions.additionalDirectories = readRoots;
-      sdkOptions.hooks = { PreToolUse: [{ hooks: [createGuardHook(req.cwd, readRoots)] }] };
+      if (readRoots.length + writeRoots.length > 0) sdkOptions.additionalDirectories = [...readRoots, ...writeRoots];
+      const guard = createGuardHook(req.cwd, readRoots, writeRoots, { readers: req.readers !== undefined });
+      sdkOptions.hooks = { PreToolUse: [{ hooks: [guard] }] };
     }
 
     let outcome: Attempt | undefined;
@@ -304,6 +473,9 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       if (req.access !== 'none' && req.cwd === undefined) {
         return { kind: 'error', message: `agent step ${req.step}: ${req.access} access needs a working directory` };
       }
+      if (req.readers !== undefined && req.cwd === undefined) {
+        return { kind: 'error', message: `agent step ${req.step}: reader agents need a working directory` };
+      }
       const extraNames = (req.tools ?? []).map((extra) => extra.name);
       const clash = extraNames.find((name, index) => name === 'abort' || extraNames.indexOf(name) !== index);
       if (clash !== undefined) {
@@ -318,22 +490,42 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       const deadline = Date.now() + (req.timeoutMs ?? options.stepTimeoutMs);
       let costUsd = 0;
       let prompt = req.prompt;
+      let session = req.session;
       let invalid = '';
+      let sessionId: string | undefined;
+      const activity = emptyActivity();
 
       for (let n = 1; n <= 2; n++) {
-        const meter = createUsageMeter();
-        const result = await attempt(req, prompt, deadline, meter.observe);
-        req.onAttempt?.(meter.usage(n));
+        const meter = createUsageMeter(req.model);
+        let reported: string | undefined;
+        const counts = { toolCalls: 0, readCalls: 0, readerCalls: 0 };
+        const observe = (message: SDKMessage): void => {
+          meter.observe(message);
+          reported = sessionIdOf(message) ?? reported;
+          const added = collectActivity(activity, message);
+          counts.toolCalls += added.toolCalls;
+          counts.readCalls += added.readCalls;
+          counts.readerCalls += added.readerCalls;
+        };
+        const result = await attempt(req, prompt, session, deadline, observe);
+        if (reported !== undefined) sessionId = reported;
+        req.onAttempt?.(meter.usage(n, { ...counts, resumed: session?.resume === true }));
         if (result.kind === 'abort' || result.kind === 'error') return result;
         costUsd += result.costUsd;
         if (result.kind === 'output') {
           const parsed = req.schema.safeParse(result.value);
-          if (parsed.success) return { kind: 'ok', output: parsed.data, costUsd };
+          if (parsed.success) return { kind: 'ok', output: parsed.data, costUsd, ...(sessionId !== undefined ? { sessionId } : {}), activity };
           invalid = z.prettifyError(parsed.error);
         } else {
           invalid = result.message;
         }
-        prompt = `${req.prompt}\n\nA previous answer to this request was rejected because its output did not match the required schema:\n${invalid}\nReturn an output that matches the schema.`;
+        if (session !== undefined && reported !== undefined) {
+          session = { id: reported, resume: true };
+          prompt = sessionRetryPrompt(invalid);
+        } else {
+          session = undefined;
+          prompt = `${req.prompt}\n\nA previous answer to this request was rejected because its output did not match the required schema:\n${invalid}\nReturn an output that matches the schema.`;
+        }
       }
       return { kind: 'error', message: `agent output failed validation twice: ${invalid}` };
     },

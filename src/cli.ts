@@ -18,7 +18,7 @@ import {
 } from './channel/slack.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
-import { ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
+import { cacheTtlOf, ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
@@ -123,7 +123,7 @@ async function retryCommand(args: string[]): Promise<number> {
       });
     },
     agents: (project) =>
-      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000) }),
+      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000), cacheTtl: cacheTtlOf(factory) }),
   });
   if (result.error !== undefined) throw new UsageError(result.error);
   for (const line of result.lines) console.log(line);
@@ -199,6 +199,7 @@ async function runCommand(args: string[]): Promise<number> {
 
   const agents = createSdkAgentRunner({
     stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+    cacheTtl: cacheTtlOf(factory),
   });
 
   const pipeline = createThreadPipeline({ factory, project, channel, agents });
@@ -260,6 +261,7 @@ async function slackCommand(args: string[]): Promise<number> {
   for (const [name, project] of projects) {
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+      cacheTtl: cacheTtlOf(factory),
     });
     pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents }));
   }

@@ -7,6 +7,7 @@ import type { TaskUpdate } from '../tasks/store.js';
 import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { stepTimeoutMs } from './gates.js';
+import { recordSession } from './session.js';
 import type { ThreadArtifact } from './read-thread.js';
 
 export const judgeSchema = z.object({
@@ -167,7 +168,8 @@ export async function keepApprovedSketch(work: WorkDir, criteria: { method: Crit
  * stops the run with the reason. It also decides the plan field `sketch` when it
  * is undecided (`planDecision`, FACTORY_SPEC §4.5) and appends a dated Plan entry
  * when it wrote it. When the `signoff-sketches` slot holds an approved sketch, its
- * `[human]` criterion is kept in the criteria.
+ * `[human]` criterion is kept in the criteria. After an `ok` call it writes the `judge` session
+ * record (not resumable), whose reads and searches `survey` starts from (SURVEY_SPEC.md §6).
  */
 export function createJudgeStep(options: JudgeOptions = {}): Step {
   return {
@@ -196,6 +198,8 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         },
       });
       if (!called.ok) return called.result;
+      // What the judge examined seeds the `survey` step (SURVEY_SPEC.md §6).
+      await recordSession(ctx, 'judge', called, { cwd: repo, session: undefined });
 
       const output = called.output;
       const criteria = output.criteria

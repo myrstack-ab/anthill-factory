@@ -1200,7 +1200,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     const timeline = await (await openRunDir(rerun.runDir ?? '')).timeline();
     assert.deepEqual(
       timeline.map((entry) => entry.step),
-      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(rerun.runDir ?? '', 'report.md')));
 
@@ -1243,6 +1243,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     assert.deepEqual(logTexts(task), [
       'filed by extract',
       'judge: auto yes',
+      'survey',
       'plan: round 1',
       `run 1: aborted at implement — implement gave up: ${FIRST_GIVE_UP}`,
       'judge: auto yes',
@@ -1347,6 +1348,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
     assert.deepEqual(logTexts(task), [
       'filed by extract',
       'judge: auto yes',
+      'survey',
       'plan: round 1',
       `run 1: aborted at implement — implement gave up: ${FIRST_GIVE_UP}`,
       'judge: auto yes',

@@ -1,0 +1,26 @@
+Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
+
+## 14. Watch
+
+`npm run watch [-- --config <factory.yml>]` runs `factory slack` as a child
+process with an IPC channel and keeps it on the newest verified commit of the
+checkout's upstream branch: it fetches every `watch.interval-minutes`,
+verifies a new upstream sha (`npm ci`, `npm run typecheck`, `npm test`) in a
+temporary worktree, drains the listener (the run in flight finishes, queued
+mentions go to `<home>/deferred-mentions.jsonl` and are replayed on the next
+start), fast-forwards the checkout and starts the listener again. A sha that
+fails verification is refused and never retried. The watch restarts a crashed
+listener with backoff, holds a single-instance lock in `<home>/watch/`, and
+posts update notices to `watch.notify`. It also runs a Fastify web server
+(`src/web/`, dependency `fastify`) as a second child process on
+`web.host`:`web.port` (default `127.0.0.1:4280`). It answers `GET /hello`,
+`GET /api/v1/overview` (JSON: `ongoing` and `completed` tasks, read-only, from `tasks/` and `runs/`) and, at `/`,
+a React single-page dashboard that fetches the overview every 15 seconds. Stuck tasks (blocked, waiting,
+refused, crashed, dry run, inconsistent, unreadable) come first in Ongoing with the reason and the action;
+tasks with an open pull request are listed under Completed, because merges are not tracked. The UI
+(dependencies `react`, `react-dom`, `esbuild`) is bundled in memory at server start. There is no
+authentication, no HTTPS and no CORS: these must exist before the server is exposed beyond loopback;
+a non-loopback `web.host` logs a warning. The server is drained and started again with the listener on every
+update, restarted with backoff after a crash without affecting the listener,
+and stopped with the watch. The contract is
+[WATCH_SPEC.md](../../WATCH_SPEC.md).

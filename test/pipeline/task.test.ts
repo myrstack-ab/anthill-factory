@@ -169,10 +169,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array (investigate last) judge, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'investigate'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'investigate'],
     );
   });
 });
@@ -195,7 +195,7 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(names('one-shot'), 'judge prepare implement gates prove review open-pr report');
     assert.equal(
       names('solution'),
-      'judge plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
+      'judge survey plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
     assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate'));
@@ -207,6 +207,9 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     for (const step of ['prepare', 'implement', 'gates', 'review', 'open-pr']) assert.equal(inFlow('investigate', step), false, step);
     assert.equal(inFlow('investigate', 'judge'), true);
     assert.equal(inFlow('investigate', 'investigate'), true);
+    assert.equal(inFlow('one-shot', 'survey'), false);
+    assert.equal(inFlow('investigate', 'survey'), false);
+    assert.equal(inFlow('solution', 'survey'), true);
     assert.equal(inFlow('one-shot', 'investigate'), false);
     assert.equal(inFlow('solution', 'investigate'), false);
   });
@@ -349,7 +352,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('runs every step once, in order', () => {
     assert.deepEqual(
       flow.timeline.map((entry) => entry.step),
-      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
   });
@@ -405,8 +408,8 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     assert.ok(index(/run 1.*dry run/i) > index(/plan: round 1/), log.join('\n'));
   });
 
-  it('logs each of them once: four entries, the last one the exit routine\'s (spec §4.3)', () => {
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', 'run 1: dry run completed, no pull request']);
+  it('logs each of them once: five entries, the last one the exit routine\'s (spec §4.3)', () => {
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'survey', 'plan: round 1', 'run 1: dry run completed, no pull request']);
   });
 
   it('writes the criteria from the judge into the task file', () => {
@@ -449,7 +452,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     const expected = [
       { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
       // `models.plan` is not configured: the default (FACTORY_SPEC §8).
-      { step: 'plan', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
+      { step: 'plan', access: 'files', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
       { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
       { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
     ];
@@ -698,6 +701,7 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'survey:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -791,6 +795,7 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'survey:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -924,6 +929,7 @@ describe('red/green in the pipeline (spec §7.3)', () => {
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
       [
         'judge:continue',
+        'survey:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -1324,7 +1330,7 @@ describe('reasons are never shortened (spec §4.3)', () => {
 
     const entry = wholeAndLoggedOnce(flow, flow.run.ending.reason, 'BASELINE', 'detail');
     assert.equal(entry, `run 1: aborted at prepare — baseline failed: ${command}`);
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', entry]);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'survey', 'plan: round 1', entry]);
     assert.ok(lastPost(flow.fx).includes('prepare'), lastPost(flow.fx));
   });
 
@@ -1516,7 +1522,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
   });
@@ -1545,7 +1551,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
   it('the task ends like any completed dry run, with the report as evidence', () => {
     assert.equal(flow.task.status, 'triaged');
     assert.ok(flow.task.evidence.includes('runs/FAC-1/1/report.md'), flow.task.evidence);
-    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'plan: round 1', 'run 1: dry run completed, no pull request']);
+    assert.deepEqual(logTexts(flow.task), ['filed by extract', 'judge: auto yes', 'survey', 'plan: round 1', 'run 1: dry run completed, no pull request']);
   });
 });
 
@@ -1566,7 +1572,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.agents.callsTo('implement').length, 1);
   });
@@ -1677,7 +1683,10 @@ describe('run metrics (spec §4.4)', () => {
   it('computes per-step values and totals, and words them for the thread', () => {
     let now = 0;
     const metrics = createRunMetrics(() => now);
-    const usage = { attempt: 1, startTokens: 100, endTokens: 900, tokensIn: 1500, tokensOut: 50, costUsd: 0.5 };
+    const usage = {
+      attempt: 1, startTokens: 100, endTokens: 900, tokensIn: 1500, uncachedIn: 500, cacheReadIn: 900, cacheWriteIn: 100, tokensOut: 50, costUsd: 0.5,
+      toolCalls: 4, readCalls: 2, resumed: false, readerCalls: 3, readerCostUsd: 0.125,
+    };
     const run = (step: string, ms: number): void => {
       metrics.startStep(step);
       now += ms;
@@ -1693,7 +1702,8 @@ describe('run metrics (spec §4.4)', () => {
     const { agentRuns: _runs, ...implement } = at(steps, 0);
     assert.deepEqual(implement, {
       step: 'implement', startedAt: '1970-01-01T00:00:00.000Z', endedAt: '1970-01-01T00:01:35.000Z', durationMs: 90_000, executions: 2,
-      retries: 1, startTokens: 100, endTokens: 950, tokensIn: 3000, tokensOut: 100, costUsd: 0.75,
+      retries: 1, startTokens: 100, endTokens: 950, tokensIn: 3000, uncachedIn: 1000, cacheReadIn: 1800, cacheWriteIn: 200, tokensOut: 100, costUsd: 0.75,
+      toolCalls: 8, readCalls: 4, readerCalls: 6, readerCostUsd: 0.25,
     });
     assert.deepEqual([totals.durationMs, totals.retries, totals.tokensIn, totals.tokensOut, totals.costUsd], [95_000, 1, 3000, 100, 0.75]);
     const text = '\nRun metrics: 1m 35s, 3,100 tokens (3,000 in, 100 out), approx. $0.75, 1 retry\nSteps: implement 1m 30s (1 retry), gates 5s';

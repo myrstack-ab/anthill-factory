@@ -11,10 +11,30 @@ export interface AgentUsage {
   startTokens: number | null;
   /** The context after the last model call: its input plus its output; null as above. */
   endTokens: number | null;
+  /** All input tokens: `uncachedIn + cacheReadIn + cacheWriteIn`. */
   tokensIn: number;
+  /** Input tokens neither read from nor written to the prompt cache (`input_tokens`). */
+  uncachedIn: number;
+  /** Input tokens read from the prompt cache (`cache_read_input_tokens`). */
+  cacheReadIn: number;
+  /** Input tokens written to the prompt cache (`cache_creation_input_tokens`). */
+  cacheWriteIn: number;
   tokensOut: number;
   /** The SDK's cost estimate; null when the agent run ended without reporting one (a timeout, a crash). */
   costUsd: number | null;
+  /** Tool calls the agent made in this attempt, every tool counted. */
+  toolCalls: number;
+  /** `Read` calls the agent made in this attempt. */
+  readCalls: number;
+  /** True when the attempt continued an earlier agent session (SDK `resume`). */
+  resumed: boolean;
+  /** Reader agents the main agent started in this attempt: its `Agent` tool calls (SURVEY_SPEC.md §2.3). */
+  readerCalls: number;
+  /**
+   * The readers' share of `costUsd`: the SDK's cost of every model other than the request's; null
+   * when the attempt reported no per-model usage.
+   */
+  readerCostUsd: number | null;
 }
 
 /** One step of a run, all its executions together. */
@@ -33,8 +53,17 @@ export interface StepMetrics {
   startTokens: number | null;
   endTokens: number | null;
   tokensIn: number;
+  uncachedIn: number;
+  cacheReadIn: number;
+  cacheWriteIn: number;
   tokensOut: number;
   costUsd: number;
+  toolCalls: number;
+  readCalls: number;
+  /** Reader agents started, summed over the agent runs. */
+  readerCalls: number;
+  /** The readers' cost, summed over the agent runs (a run without one counts 0). */
+  readerCostUsd: number;
   agentRuns: AgentUsage[];
 }
 
@@ -97,8 +126,15 @@ export function createRunMetrics(now: () => number = Date.now): RunMetrics {
         startTokens: e.agentRuns[0]?.startTokens ?? null,
         endTokens: e.agentRuns.at(-1)?.endTokens ?? null,
         tokensIn: sum(e.agentRuns, (run) => run.tokensIn),
+        uncachedIn: sum(e.agentRuns, (run) => run.uncachedIn),
+        cacheReadIn: sum(e.agentRuns, (run) => run.cacheReadIn),
+        cacheWriteIn: sum(e.agentRuns, (run) => run.cacheWriteIn),
         tokensOut: sum(e.agentRuns, (run) => run.tokensOut),
         costUsd: sum(e.agentRuns, (run) => run.costUsd ?? 0),
+        toolCalls: sum(e.agentRuns, (run) => run.toolCalls),
+        readCalls: sum(e.agentRuns, (run) => run.readCalls),
+        readerCalls: sum(e.agentRuns, (run) => run.readerCalls ?? 0),
+        readerCostUsd: sum(e.agentRuns, (run) => run.readerCostUsd ?? 0),
         agentRuns: [...e.agentRuns],
       }));
       const totals = {

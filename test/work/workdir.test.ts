@@ -47,7 +47,7 @@ describe('work directory — path and slot names (ROUTE_SPEC §3)', () => {
   });
 
   it('the slots are context, spec, sketches, signoff-plan and signoff-sketches; context and spec are attachable', () => {
-    assert.deepEqual([...SLOT_NAMES], ['context', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches']);
+    assert.deepEqual([...SLOT_NAMES], ['context', 'brief', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches']);
     assert.deepEqual([...ATTACHABLE_SLOTS], ['context', 'spec']);
     for (const name of SLOT_NAMES) assert.equal(isSlotName(name), true, name);
     for (const name of ['', 'Context', 'sketch', 'suspended', 'context.md']) assert.equal(isSlotName(name), false, name);
@@ -175,7 +175,7 @@ describe('work directory — a slot filled by an attachment (ROUTE_SPEC §3)', (
     assert.equal(await work.location('spec'), doc);
   });
 
-  for (const slot of ['sketches', 'signoff-plan', 'signoff-sketches'] as const) {
+  for (const slot of ['brief', 'sketches', 'signoff-plan', 'signoff-sketches'] as const) {
     it(`attach refuses the slot ${slot}: it is not attachable`, async () => {
       const doc = await document('docs/brief.md', 'Attached.');
       const work = createWorkDir(home, 'FAC-1');

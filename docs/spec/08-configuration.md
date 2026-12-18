@@ -1,0 +1,98 @@
+Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
+
+## 8. Configuration
+
+Two YAML files, validated on load; an invalid file stops the process with the
+offending key.
+
+**`factory.yml`** — the installation:
+
+```yaml
+home: ./data
+task-prefix: FAC
+slack:
+  channels:            # channel id → project name
+    C0123ABCD: spark
+models:                # model per agent step
+  extract: haiku
+  judge: sonnet
+  review: sonnet
+  implement: sonnet    # optional, default sonnet
+  survey: haiku        # optional, default haiku (the survey before plan, §4.5)
+  plan: opus           # optional, default opus
+  sketch: sonnet       # optional, default sonnet
+  investigate: sonnet  # optional, default sonnet
+  sign-off: haiku      # optional, default haiku (both sign-off gates)
+  router: haiku        # optional, default haiku (the request router, §4.2)
+  controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
+  reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
+dry-run: false         # true: open-pr writes the report and skips push and PR
+agents:                # optional
+  session: cold        # cold | warm | notes | auto; default cold (below)
+  cache-ttl: 5m        # 5m | 1h: the prompt cache lifetime of every agent call; default 5m (below)
+  warm-minutes: 4      # auto: the longest gap after which a session is resumed; below cache-ttl, default 4 (5m) or 55 (1h)
+watch:                 # optional: the self-updating run (§14)
+  interval-minutes: 5  # how often the upstream is checked (default 5)
+  notify: C0123ABCD    # Slack channel for update notices; omit for none
+web:                   # optional: the watch's web server (§14)
+  host: 127.0.0.1      # address it listens on (default 127.0.0.1)
+  port: 4280           # integer 1-65535 (default 4280)
+```
+
+`agents.session` is the session strategy of a loop-back call of `plan` (a
+revision round) or `implement` (a call with findings from `gates`, `prove`,
+`review`, or an earlier run). The first call of either step and every other
+agent step start a new session in every strategy.
+
+| Strategy | A loop-back call |
+|---|---|
+| `cold` | A new agent session with the step's full prompt, which carries the previous result and the findings or feedback. |
+| `warm` | Resumes the step's previous agent session with a short follow-up prompt (`plan-followup.md`, `implement-followup.md`) that carries only the findings or feedback. When there is no resumable session — no record, a record that is not `resumable`, a record of another cwd, or for `implement` of another run — the call starts a new session with the full prompt and logs `<step>: warm session unavailable, started cold`. Every non-resumed call in `warm` starts a new named session, so a later loop-back can resume it. |
+| `notes` | A new agent session with the full prompt plus a notes block: the files the previous call read and the searches it ran (at most 200 entries), with the instruction to re-read only what the findings or feedback touch. |
+| `auto` | As `warm` when the step's previous call ended less than `agents.warm-minutes` ago, else as `notes`: a new session with the full prompt and the notes block, logging `<step>: previous session idle <n> min, started fresh with notes` (or `<step>: warm session unavailable, started fresh with notes` when there is no resumable session). Every `plan` and `implement` call runs in a named session, so it stays resumable. The prompt cache keeps a session's history for `agents.cache-ttl`; past that, resuming writes the whole history to the cache again. |
+
+`models.reader` is the model of the reader agents of `survey`, `plan`,
+`investigate` and `implement` without a brief (§9). A reader is not a step: it
+has no prompt of its own in a run, no transcript and no metrics entry; its
+usage is part of its parent's agent run (§4.4). There is no switch to turn
+the survey off: a flow without it is `one-shot`.
+
+`agents.cache-ttl` is the prompt cache lifetime of every agent call, `5m`
+(default) or `1h`, passed to the SDK as `settings: { promptCacheTtl }` (§9.1).
+A cache write costs 1.25x the base input price with `5m` and 2x with `1h`; a
+cache read costs the same either way. The requests of one agent call follow
+each other within seconds, so `5m` keeps every cache hit inside a call; `1h`
+pays off only when a session is resumed 5-60 minutes after its previous call
+(`warm`, `auto`). `agents.warm-minutes` defaults to 4 with `5m` and 55 with
+`1h`, and must be below the lifetime: 1-4 with `5m`, 1-59 with `1h`.
+
+An unknown value of `agents.session` or `agents.cache-ttl` is a config error
+naming it; an `agents.warm-minutes` outside its range is a config error naming
+it. Details: [EVAL_SPEC.md](../../EVAL_SPEC.md) Part A.
+
+Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
+`SLACK_APP_TOKEN`.
+
+**`projects/<name>.yml`** — one per project; everything project-specific:
+
+```yaml
+name: spark
+repo: Dwight-D/spark         # GitHub owner/name
+base: main
+stack: >                      # free text handed to every agent step
+  Go CLI and MCP server for a personal knowledge graph.
+commands:                     # each optional; an absent command is skipped
+  build: go build ./...
+  lint: go vet ./...
+  test: go test ./...
+tests: ["**/*_test.go"]       # globs identifying test files
+protected: [".github/**", "**/.env*", "go.sum"]
+limits:                       # files and lines are raised by the `solution` flow (§4.2)
+  files: 10
+  lines: 400
+  rewinds: 2
+  step-timeout-minutes: 20
+  revision-rounds: 3          # optional, default 3: rounds per sign-off gate
+```
+
+A run order can change the limits and the models for one task (§4.2).

@@ -1,0 +1,17 @@
+{
+  "name": "notes",
+  "version": "0.3.0",
+  "description": "A small notes library and command-line tool.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "notes": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "notes": "node src/cli.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

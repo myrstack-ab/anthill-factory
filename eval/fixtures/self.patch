@@ -1,0 +1,18 @@
+diff --git a/src/web/overview.ts b/src/web/overview.ts
+index 52dbff2..e9fb576 100644
+--- a/src/web/overview.ts
++++ b/src/web/overview.ts
+@@ -57,12 +57,11 @@ function reasonOf(ended: LastRun | undefined, refusal: string | undefined, task:
+ 
+ function unreadable(id: string, home: string, err: unknown): TaskOverview {
+   const message = err instanceof Error ? err.message : String(err);
+-  const file = join(home, 'tasks', `${id}.md`);
+   return {
+     id,
+     title: id,
+     state: 'unreadable',
+-    attention: { reason: message, action: `fix the file ${file.slice(home.length + 1)}` },
++    attention: { reason: message, action: `fix the file tasks/${id}.md` },
+   };
+ }
+ 

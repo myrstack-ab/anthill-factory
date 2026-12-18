@@ -3,11 +3,22 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, RunContext, SdkTool, StepResult, Task } from '../types.js';
+import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
+
+/**
+ * The follow-up prompt files: the prompt of a call that resumes a step's earlier agent session
+ * (FACTORY_SPEC §9.1). Each is `src/prompts/<name>.md`; its `# System` section is not sent, since
+ * the call keeps the step's own system prompt.
+ */
+export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup'] as const;
+export type FollowupPromptName = (typeof FOLLOWUP_PROMPTS)[number];
+
+/** The name of a prompt file under `src/prompts/`. */
+export type PromptName = AgentStepName | FollowupPromptName;
 
 /** A prompt file split into its two parts, placeholders not yet filled. */
 export interface PromptTemplate {
@@ -41,9 +52,31 @@ export function parsePromptFile(text: string, name: string): PromptTemplate {
 }
 
 /** Reads `src/prompts/<name>.md`, located relative to this module. */
-export async function loadPrompt(name: AgentStepName): Promise<PromptTemplate> {
+export async function loadPrompt(name: PromptName): Promise<PromptTemplate> {
   const url = new URL(`../prompts/${name}.md`, import.meta.url);
   return parsePromptFile(await readFile(url, 'utf8'), name);
+}
+
+/**
+ * The system-only prompt files: the system prompt of a subagent, which gets its task from the
+ * parent agent's tool call (SURVEY_SPEC.md §2.4). Each is `src/prompts/<name>.md` with a `# System`
+ * section and no `# Prompt` section.
+ */
+export const SYSTEM_PROMPTS = ['reader'] as const;
+export type SystemPromptName = (typeof SYSTEM_PROMPTS)[number];
+
+/** The text under the `# System` heading of a system-only prompt file; the file has no `# Prompt` section. */
+export function parseSystemPromptFile(text: string, name: string): string {
+  const normalised = text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  const match = /^# System[ \t]*\n([\s\S]*)$/.exec(normalised);
+  if (!match || /^# Prompt[ \t]*$/m.test(match[1]!)) throw new Error(`prompt file ${name}.md: expected a "# System" section and nothing else`);
+  return match[1]!.trim();
+}
+
+/** Reads the system text of `src/prompts/<name>.md`, a system-only prompt file. */
+export async function loadSystemPrompt(name: SystemPromptName): Promise<string> {
+  const url = new URL(`../prompts/${name}.md`, import.meta.url);
+  return parseSystemPromptFile(await readFile(url, 'utf8'), name);
 }
 
 /**
@@ -88,7 +121,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'plan', 'sketch', 'implement', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the
@@ -120,42 +153,67 @@ export interface AgentCall<T> {
   cwd?: string;
   /** Extra directories the read tools may reach (`AgentRequest.readRoots`). */
   readRoots?: string[];
+  /** The directories the write tools may reach instead of `cwd` (`AgentRequest.writeRoots`). */
+  writeRoots?: string[];
   /** Extra in-process tools (`AgentRequest.tools`). */
   tools?: SdkTool[];
+  /** Read-only reader subagents the agent may delegate reading to (`AgentRequest.readers`, SURVEY_SPEC.md §2). */
+  readers?: { model: string };
   schema: z.ZodType<T>;
-  /** Values for the `{{name}}` placeholders of the step's prompt file. */
+  /** Values for the `{{name}}` placeholders of the step's prompt file (and of `followup`'s prompt). */
   vars: Readonly<Record<string, string>>;
+  /** Run in a named agent session (`AgentRequest.session`). */
+  session?: { id: string; resume: boolean };
+  /** Send this follow-up prompt file's `# Prompt` instead of the step's; the system prompt stays the step's. */
+  followup?: FollowupPromptName;
+  /**
+   * A retry of a call whose output the step rejected: with a resumed `session` the prompt is this
+   * text alone; otherwise the rendered prompt followed by this text.
+   */
+  retry?: string;
 }
 
 export type AgentCallResult<T> =
-  | { ok: true; output: T; costUsd: number }
+  | { ok: true; output: T; costUsd: number; sessionId?: string; activity: AgentActivity }
   | { ok: false; result: StepResult };
 
 /**
- * Runs one agent step: renders the step's prompt file, calls `ctx.agents` with
- * the model configured for the step, and maps an agent `abort` or `error` to
- * an `abort` step result.
+ * Runs one agent step: renders the step's prompt file (or, with `followup`, the step's system
+ * prompt and the follow-up file's prompt), calls `ctx.agents` with the model configured for the
+ * step, and maps an agent `abort` or `error` to an `abort` step result.
  */
 export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise<AgentCallResult<T>> {
   const template = await loadPrompt(call.step);
+  const promptText = call.followup === undefined ? template.prompt : (await loadPrompt(call.followup)).prompt;
   const overrides = ctx.order?.overrides;
+  const rendered = renderTemplate(promptText, call.vars) + (GUIDED_STEPS.includes(call.step) ? orderSection(ctx.order) : '');
+  const prompt = call.retry === undefined ? rendered : call.session?.resume === true ? call.retry : `${rendered}\n\n${call.retry}`;
   const result = await ctx.agents.run<T>({
     step: call.step,
     system: renderTemplate(template.system, call.vars),
-    prompt: renderTemplate(template.prompt, call.vars) + (GUIDED_STEPS.includes(call.step) ? orderSection(ctx.order) : ''),
+    prompt,
     access: call.access,
     ...(call.cwd !== undefined ? { cwd: call.cwd } : {}),
     ...(call.readRoots !== undefined ? { readRoots: call.readRoots } : {}),
+    ...(call.writeRoots !== undefined ? { writeRoots: call.writeRoots } : {}),
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
+    ...(call.readers !== undefined ? { readers: call.readers } : {}),
     schema: call.schema,
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? stepModel(ctx.factory, call.step),
     ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),
     transcriptPath: ctx.run.transcriptPath(call.as ?? call.step),
     onAttempt: (usage) => ctx.metrics?.recordAgent(call.as ?? call.step, usage),
+    ...(call.session !== undefined ? { session: call.session } : {}),
   });
   switch (result.kind) {
     case 'ok':
-      return { ok: true, output: result.output, costUsd: result.costUsd };
+      return {
+        ok: true,
+        output: result.output,
+        costUsd: result.costUsd,
+        ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
+        activity: result.activity ?? { tools: {}, reads: [], searches: [] },
+      };
     case 'abort':
       return { ok: false, result: { kind: 'abort', reason: `${call.step} gave up: ${result.reason.replace(/\s+/g, ' ').trim()}` } };
     case 'error':

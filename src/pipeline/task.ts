@@ -20,6 +20,7 @@ import { reviewStep } from '../steps/review.js';
 import { createPlanStep } from '../steps/plan.js';
 import { planSignOffStep, sketchSignOffStep } from '../steps/sign-off.js';
 import { createSketchStep } from '../steps/sketch.js';
+import { createSurveyStep } from '../steps/survey.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
 import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
@@ -27,6 +28,7 @@ import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStat
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
 import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
+import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -47,9 +49,9 @@ export function tasksOf(deps: PipelineDeps): TaskStore {
 }
 
 /**
- * The task pipeline as an ordered array (FACTORY_SPEC §4.2): judge, plan,
+ * The task pipeline as an ordered array (FACTORY_SPEC §4.2): judge, survey, plan,
  * plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove,
- * review, open-pr, report. `plan`, `sketch` and the gates continue at once when
+ * review, open-pr, report. `survey`, `plan`, `sketch` and the gates continue at once when
  * the task's route does not include them (FACTORY_SPEC §4.5). Adding a step to
  * the process is inserting an element.
  */
@@ -57,6 +59,7 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [
     createJudgeStep(remote),
+    createSurveyStep(remote),
     createPlanStep(remote),
     planSignOffStep,
     createSketchStep(remote),
@@ -88,6 +91,7 @@ function codeStands(ctx: RunContext): boolean {
 
 /** The work slot each step produces; a run that starts at the step sets the slot aside. */
 const STEP_SLOTS: Readonly<Record<string, SlotName>> = {
+  survey: 'brief',
   plan: 'spec',
   'plan-sign-off': 'signoff-plan',
   sketch: 'sketches',
@@ -101,7 +105,8 @@ const APPROVED_SKETCH_CRITERION = /^The result matches the approved sketch, opti
  * Makes `startAt` really run again (FACTORY_SPEC §4.2): clears `suspended.json`, sets aside the slots
  * of `startAt` and the later steps of the task's flow (`<slot>.md` → `<slot>.previous.md`; an
  * attachment stays) and, when the sketch sign-off is set aside, removes its approved-sketch
- * criterion from the acceptance list. Returns the slots set aside.
+ * criterion from the acceptance list. It removes the session record (`sessions.json`) of `judge`,
+ * `plan` and `implement` when they are `startAt` or later in the flow. Returns the slots set aside.
  */
 export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, startAt: string): Promise<SlotName[]> {
   await clearSuspended(work);
@@ -113,6 +118,7 @@ export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, sta
     const slot = STEP_SLOTS[step];
     if (slot !== undefined && (await work.discard(slot))) discarded.push(slot);
   }
+  await removeSessions(work, SESSION_STEPS.filter((step) => steps.slice(from).includes(step)));
   if (steps.slice(from).includes('sketch-sign-off')) {
     const kept = task.acceptance.filter((c) => !APPROVED_SKETCH_CRITERION.test(c.text));
     if (kept.length !== task.acceptance.length) await tasks.setAcceptance(task.id, kept);
@@ -281,7 +287,10 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
   if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message + metricsSummary(input.metrics)));
 
   const home = deps.factory.home;
-  if (ending.kind === 'completed' || status === 'discarded') await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
+  if (ending.kind === 'completed' || status === 'discarded') {
+    await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
+    await attempt('clear sessions', () => clearSessions(createWorkDir(home, taskId)));
+  }
   // What an aborted attempt left uncommitted is kept on its branch: a later run can continue from it.
   if (input.workspacePath !== undefined && ending.kind === 'aborted' && ending.step !== 'prepare') {
     const path = input.workspacePath;

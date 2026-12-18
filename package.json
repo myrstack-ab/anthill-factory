@@ -10,7 +10,8 @@
     "factory": "tsx src/cli.ts",
     "watch": "tsx src/watch/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test \"test/**/*.test.ts\""
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "eval": "tsx eval/cli.ts"
   },
   "keywords": [],
   "author": "",

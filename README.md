@@ -69,7 +69,11 @@ it needs no public URL.
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
+| `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
+| `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
+| `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |
+| `agents.cache-ttl` | The prompt cache lifetime of every agent call: `5m` (default) or `1h`. `agents.warm-minutes` defaults to 4 with `5m` and 55 with `1h`, and must be below the lifetime. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
@@ -133,15 +137,15 @@ stands, so an answer given there is taken into account. To say how a task should
 npm run factory -- attach <task-id> context|spec <path> [--config <factory.yml>]
 ```
 
-Attaches a document to the task. As its `context`, the `plan`, `sketch`, `implement` and `review`
-steps read it. As its `spec`, it is the solution design the build follows, and the `plan` step
-does not run.
+Attaches a document to the task. As its `context`, the `survey`, `plan`, `sketch`, `implement` and
+`review` steps read it. As its `spec`, it is the solution design the build follows, and the `survey`
+and `plan` steps do not run.
 
 ## Flows
 
 A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judge, prepare,
 implement, then the checks and the pull request) for very straightforward changes with no product
-ambiguity, or `solution` (adds the plan, sign-offs and mock-ups below) for new abstractions, core
+ambiguity, or `solution` (adds the survey, plan, sign-offs and mock-ups below) for new abstractions, core
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
 larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
@@ -193,6 +197,11 @@ What to know:
 - Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
 
 ## Plan, sketches and sign-off
+
+Before the plan, the `survey` step maps the code the task touches — files, interfaces, data, tests,
+conventions and docs, with `path:line` references — into the task's brief, delegating the reading to
+cheap read-only reader agents (`models.reader`). `plan`, `sketch` and `implement` start from the
+brief; it is made once per task and reused by revision rounds, rewinds and later runs.
 
 Before the build, the `plan` step researches the code and writes the solution design (the
 task's spec): the approach, the files to change, the effects on the rest of the system, the risks,
@@ -272,7 +281,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   runs/threads/<ts>/     one directory per thread run
   repos/<project>/       the factory's own clone of each project
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
-  work/<ID>/             plan, mock-ups, sign-offs and the standing order of a task, kept across runs
+  work/<ID>/             brief, plan, mock-ups, sign-offs and the standing order of a task, kept across runs
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   watch/                 the watch's lock, verify worktrees and refused-sha logs
@@ -292,6 +301,8 @@ stand-in for OpenTelemetry.
 npm run typecheck
 npm test
 ```
+
+`npm run eval` runs the loop-back eval by hand, with real agents: it compares the session strategies on scripted tasks (see [EVAL_SPEC.md](EVAL_SPEC.md) Part B).
 
 Tests call no Slack, GitHub or model. The design, the verification rules and the known limits are
 in [FACTORY_SPEC.md](FACTORY_SPEC.md) (§7 Verification, §13 Known limits).

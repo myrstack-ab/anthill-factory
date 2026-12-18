@@ -1,0 +1,32 @@
+Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
+
+## 13. Known limits
+
+- **No sandbox.** The implementer's shell is kept from pushing by a rule
+  (§9.1) and runs with the rights of the factory process. It can read any file
+  that process can, including the factory's `.env`.
+- **Proof and build output.** The red/green proof runs `install` and `test` in
+  the base-commit worktree. A project whose tests need `build` output first
+  can show red for that reason alone.
+- **Flaky tests in gates.** Only the baseline is run a second time. A project
+  test that fails intermittently during `gates` sends the change back to the
+  implementer.
+- **Every build starts at `prepare`.** No worktree outlives a run, so a run from
+  `gates` or `review` continues from the earlier run's branch and repeats the
+  baseline and all checks. Code that conflicts with the current base branch
+  cannot be continued from.
+- **An overruled judge stays overruled.** While an order that started after
+  `judge` stands, `judge` in a plain re-run still updates the description and
+  the criteria (unusable criteria leave the recorded ones), but a refusal is
+  only logged (`judge: overruled by the order of <user> — <reason>`).
+- **A plain re-run starts over.** A later mention or `factory retry` of a
+  `blocked` task judges it again, also when it was forced, and builds from the
+  base branch. To continue from the last run's code, ask the Controller again.
+- **Slack message length.** A message over Slack's limit is not split.
+- **Queue persistence.** Mentions queued during a run are lost when the
+  process stops on a signal. A drain requested by the watch (§14) records
+  them in the deferred-mentions file instead.
+- **Pull request follow-up.** Nothing watches CI or the merge: a task stays
+  `validation` until a person changes it.
+- **Detail lines.** Each line of an abort detail in a thread message is cut at
+  300 characters; the `ending` artifact holds the full text.

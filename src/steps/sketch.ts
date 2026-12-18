@@ -11,6 +11,7 @@ import type { RunContext, SdkTool, Step, StepResult, Task } from '../types.js';
 import { readSketchesSlot, renderSketchesSlot, roundDir, slotFile, slotPath } from '../work/slots.js';
 import type { SketchOption, SketchesSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
+import { briefBlock } from './brief.js';
 import { cloneAtBase } from './judge.js';
 import { noSignoffReason } from './sign-off.js';
 
@@ -238,6 +239,7 @@ export function createSketchStep(options: SketchOptions = {}): Step {
         criteria: criteriaBlock(task),
         context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
         spec: spec === undefined ? 'None.' : dataBlock('spec', spec.trim()),
+        brief: await briefBlock(work, clone),
         previous: await previousText(work, previous, feedback),
         optionsRule: optionsRule(task.sketch),
         roundDir: dir,

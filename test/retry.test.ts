@@ -146,7 +146,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
     assert.deepEqual(
       (await (await openRunDir(second.runDir ?? '')).timeline()).map((entry) => entry.step),
-      ['judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(second.runDir ?? '', 'report.md')));
     assert.equal((await (await openRunDir(join(fx.home, 'runs', taskId, '1'))).read<RunEnding>('ending')).kind, 'aborted', 'run 1 keeps its ending');
@@ -163,6 +163,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(second.status, 'triaged');
     assert.deepEqual(logTexts(task), [
       'judge: auto yes',
+      'survey',
       'plan: round 1',
       'run 1: aborted at implement — implement gave up: cannot find the greeting RUN-1-GIVE-UP',
       'judge: auto yes',
@@ -223,6 +224,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
       'judge: auto no — The request does not say which greeting is meant.',
       'run 1: stopped at judge',
       'judge: auto yes',
+      'survey',
       'plan: round 1',
       'run 2: dry run completed, no pull request',
     ]);

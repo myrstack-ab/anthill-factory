@@ -1,0 +1,65 @@
+Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
+
+## 5. Task model
+
+One markdown file per task, `tasks/<ID>.md`, in the factory home (§6).
+
+```markdown
+---
+id: FAC-12
+title: Empty state on the projects page has no call to action
+type: tweak
+status: triaged
+auto: yes
+flow: solution                  # optional: one-shot, solution or investigate (§4.2); judge sets it when undecided
+sketch: none
+signoff: no
+project: spark
+source: slack:C0123ABCD/1734251000.001200/1734251033.004500
+---
+
+## Description
+What was asked, in the requester's terms, with the relevant quotes.
+
+## Plan
+- 2026-12-15 sketch: none — a copy fix with no visible design choice.
+- 2026-12-15 signoff: no — a routine change whose design follows from the request.
+
+## Acceptance
+1. [test] Visiting /projects with no projects shows a "Create project" button.
+2. [human] The button matches the primary button style used elsewhere.
+
+## Evidence
+https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
+
+## Log
+- 2026-12-15T10:02:11Z filed by extract
+- 2026-12-15T10:02:40Z judge: auto yes
+```
+
+| Field | Values |
+|---|---|
+| `id` | `<prefix>-<n>`; `n` allocated from the counter file `tasks/sequence` |
+| `title` | one line |
+| `type` | `bug`, `feature`, `tweak` — a closed set |
+| `status` | `new`, `triaged`, `in-progress`, `validation`, `done`, `blocked`, `discarded`, `waiting` |
+| `auto` | `yes`, `no`; absent until `judge` has run |
+| `sketch` | plan field: `none`, `single`, `options`; absent until `judge` decides it (§4.5) |
+| `signoff` | plan field: `yes`, `no`; absent until `plan` decides it (§4.5) |
+| `project` | the project config name |
+| `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
+
+Status meanings: `new` filed; `triaged` judged; `in-progress` a run holds it;
+`validation` a pull request is open; `done` the pull request merged, or an `investigate` question answered;
+`blocked` a run aborted; `discarded` rejected by a human or PR closed
+unmerged; `waiting` a run is suspended at a step, waiting for a person. The
+reasons for `auto: no` and `blocked` are log lines.
+
+The body has these `## ` sections in this order: Description, Plan,
+Acceptance, Evidence, Log. Plan is optional: a file without it is valid, and
+the store writes it only when it has entries. Plan entries are dated lines
+`- <YYYY-MM-DD> <text>`, one per step run that decided a plan field (`judge`
+for `sketch`, `plan` for `signoff`), giving the value it wrote and the reason
+(§4.5). A person may set `sketch` or `signoff` in the file; no step changes a
+field that holds a value.
+Acceptance lines have the form `<n>. [<method>] <text>`.
