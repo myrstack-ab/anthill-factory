@@ -70,6 +70,8 @@ it needs no public URL.
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
+| `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |
+| `agents.cache-ttl` | The prompt cache lifetime of every agent call: `5m` (default) or `1h`. `agents.warm-minutes` defaults to 4 with `5m` and 55 with `1h`, and must be below the lifetime. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
@@ -292,6 +294,8 @@ stand-in for OpenTelemetry.
 npm run typecheck
 npm test
 ```
+
+`npm run eval` runs the loop-back eval by hand, with real agents: it compares the session strategies on scripted tasks (see [EVAL_SPEC.md](EVAL_SPEC.md) Part B).
 
 Tests call no Slack, GitHub or model. The design, the verification rules and the known limits are
 in [FACTORY_SPEC.md](FACTORY_SPEC.md) (§7 Verification, §13 Known limits).

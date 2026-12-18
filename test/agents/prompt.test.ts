@@ -5,6 +5,7 @@ import {
   AGENT_STEPS,
   criteriaBlock,
   dataBlock,
+  FOLLOWUP_PROMPTS,
   loadPrompt,
   parsePromptFile,
   projectVars,
@@ -105,12 +106,14 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
+        specFile: '/work/FAC-7/plan-draft/spec.md',
         task: taskBlock(TASK),
         planEntries: dataBlock('plan', 'sketch: none\nsignoff: undecided'),
         criteria: criteriaBlock(TASK),
         context: 'None.',
         previous: 'None. This is the first round.',
         signoffRule: 'The plan field `signoff` is undecided.',
+        notes: 'None.',
       },
       sketch: {
         task: taskBlock(TASK),
@@ -133,7 +136,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         messages: dataBlock('messages', '[]'),
       },
       controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan' },
-      implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.' },
+      implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', notes: 'None.' },
       review: {
         task: taskBlock(TASK),
         criteria: criteriaBlock(TASK),
@@ -152,6 +155,25 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       assert.equal(hasPlaceholder(prompt), false, `${step}: prompt has no placeholder left`);
       // `sign-off` classifies thread answers; it is told nothing about the project.
       if (step !== 'sign-off') assert.ok(prompt.includes('fake'), `${step}: the prompt names the project`);
+    }
+  });
+});
+
+describe('follow-up prompt files (EVAL_SPEC.md A4, A5)', () => {
+  it('are plan-followup and implement-followup', () => {
+    assert.deepEqual([...FOLLOWUP_PROMPTS], ['plan-followup', 'implement-followup']);
+  });
+
+  it('each loads, its system section says it is not sent, and its prompt renders completely', async () => {
+    const vars: Record<(typeof FOLLOWUP_PROMPTS)[number], Record<string, string>> = {
+      'plan-followup': { previousRound: '1', round: '2', feedback: dataBlock('feedback', 'x'), baseSha: 'abc123', specFile: '/work/plan-draft/spec.md' },
+      'implement-followup': { from: 'gates', findingsBlock: dataBlock('findings', 'x') },
+    };
+    for (const name of FOLLOWUP_PROMPTS) {
+      const template = await loadPrompt(name);
+      assert.match(template.system, /not sent/);
+      assert.equal(hasPlaceholder(renderTemplate(template.prompt, vars[name])), false, name);
+      assert.match(template.prompt, /`abort`/);
     }
   });
 });

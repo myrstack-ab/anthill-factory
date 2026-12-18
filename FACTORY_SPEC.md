@@ -359,8 +359,13 @@ directory, next to `run.json`, however the run ends:
     durationMs; executions;       // time summed over the executions
     retries;                      // rewinds into the step + schema retries of its agent
     startTokens; endTokens;       // first and last agent run; null without an agent
-    tokensIn; tokensOut; costUsd;
-    agentRuns: { attempt; startTokens; endTokens; tokensIn; tokensOut; costUsd }[];
+    tokensIn; uncachedIn; cacheReadIn; cacheWriteIn; tokensOut; costUsd;
+    toolCalls; readCalls;         // summed over the agent runs
+    agentRuns: {
+      attempt; startTokens; endTokens;
+      tokensIn; uncachedIn; cacheReadIn; cacheWriteIn; tokensOut; costUsd;
+      toolCalls; readCalls; resumed;
+    }[];
   }[];
   totals: { startedAt; endedAt; durationMs; retries; tokensIn; tokensOut; costUsd; costComplete };
 }
@@ -369,6 +374,13 @@ directory, next to `run.json`, however the run ends:
 - `startTokens` is the input context in the first usage the model reports,
   about a second into the agent run. `endTokens` is the last model call's
   input plus output. Input counts include cached tokens.
+- `tokensIn` is the sum of `uncachedIn` (`input_tokens`), `cacheReadIn`
+  (`cache_read_input_tokens`) and `cacheWriteIn` (`cache_creation_input_tokens`),
+  taken from the result message's `modelUsage` when it has them, otherwise
+  from the assistant messages.
+- `toolCalls` counts the agent run's tool calls, `readCalls` its `Read` calls;
+  `resumed` is true when the agent run continued an earlier agent session
+  (§9.1).
 - `costUsd` is the SDK's estimate, not a bill. An agent run that ends without
   a result message (a timeout, a crash) has `costUsd: null` and counts as 0 in
   the sums; `costComplete` is then false and the total is a lower bound.
@@ -402,6 +414,14 @@ later steps and later runs.
 | 6 | `prepare` | always |
 | 7 | `implement` | always; builds according to the `spec` slot and the approved sketch |
 
+**Revision rounds and session strategies.** How a `plan` revision round and an
+`implement` call with findings get their agent's context — a new session with
+the full prompt (`cold`), the step's previous session resumed with a short
+follow-up (`warm`), a new session told which files the previous call read
+(`notes`), or `warm` while the previous call is recent and `notes` after
+(`auto`) — follows `agents.session` (§8) and is specified in
+[EVAL_SPEC.md](EVAL_SPEC.md) Part A.
+
 A significant change with UI is signed off twice: first the plan and its
 solution design, then the sketches, which are drawn from the approved plan.
 
@@ -434,35 +454,48 @@ solution design, then the sketches, which are drawn from the approved plan.
 
 **`plan`.** Runs when the `spec` slot is empty, or the run carries findings
 from `plan-sign-off` (a revision round). An attached spec (§6) fills the slot,
-so `plan` does not run for it. An agent (model `models.plan`; access `read`,
-`cwd` the project clone fetched and checked out at `origin/<base>`, the work
-directory as a read root) researches the code and proposes the overall
-solution. Input: the task (description, plan fields and Plan entries,
-criteria), the project's `stack`, commands, globs and limits, the `context`
-slot, and on a revision round the previous `spec` slot and the person's
-feedback.
+so `plan` does not run for it. Round `k` is 1, or the previous `spec` round +
+1. A round beyond `limits.revision-rounds` aborts with reason `no sign-off
+after <n> plan rounds`; a revision of an attached spec aborts with reason `the
+spec is an attached document: revise it and retry the task`.
+
+The agent writes the design into a Markdown file. The draft directory
+`<work>/plan-draft/` holds one file, `spec.md`; before each call the harness
+writes it: round 1 a skeleton (the title, `- Round: 1`, every section below
+with the body `(none)`), round `k > 1` the current `spec` slot with the round
+line set to `k`. An agent (model `models.plan`; access `files`, `cwd` the
+project clone fetched and checked out at `origin/<base>`, the work directory a
+read root, the draft directory its only write root — §9) researches the code
+and edits the draft file in place. Input: the task (description, plan fields
+and Plan entries, criteria), the project's `stack`, commands, globs and
+limits, the `context` slot, the draft file's path, and on a revision round the
+person's feedback; the previous round is in the draft file. On a revision the
+agent edits only what the feedback changes and keeps the design consistent.
 
 Output:
 
 ```ts
 {
-  summary: string;              // the solution in two or three sentences
-  design: string;               // the approach: components, data shapes, flows, signatures to add or change
-  changes: { path: string; intent: string }[];  // files to create or modify, one line of intent each
-  implications: string;         // effects on the rest of the system: behaviour, data, interfaces, users, operations
-  risks: string;                // what could go wrong and how the design limits it
-  alternatives: string;         // designs considered and why not chosen; "none" when there was one obvious design
-  testing: string;              // how the acceptance criteria will be shown (which tests)
   signoff: { needed: boolean; reason: string };
+  note: string;                 // one or two sentences: round 1 the approach, later rounds what changed
 }
 ```
 
-Round `k` is 1, or the previous `spec` round + 1. A round beyond
-`limits.revision-rounds` aborts with reason `no sign-off after <n> plan
-rounds`; a revision of an attached spec aborts with reason `the spec is an
-attached document: revise it and retry the task`. The harness writes the
-`spec` slot, writes `signoff` from `signoff.needed` when undecided (with a
-Plan entry), logs `plan: round <k>` and writes the artifact `plan`.
+After the call the harness reads the draft file and checks it: the title
+`# Spec — <id>`; every section of the slot (below) exactly once and no other
+`## ` section; `Summary` and `Design` not `(none)`; the round line equal to
+`k`; every `Changes` line of the form ``- `<path>` — <intent>`` (an en dash, a
+hyphen or a colon also read as the dash). A failed check is retried once, as a
+schema failure is (§9.1): the call's session resumed with the problems when the
+call ran in a named session and reported it, else a new call with the full
+prompt followed by the problems. A second failure aborts with reason `plan
+wrote an invalid spec: <problems>`. A revision whose document equals round
+`k-1` apart from the round line aborts with reason `plan revision changed
+nothing`. Otherwise the harness writes the parsed document to the `spec` slot
+in the slot's own form, writes `signoff` from `signoff.needed` when undecided
+(with a Plan entry), logs `plan: round <k> — <note>` (`plan: round <k>` for a
+blank note) and writes the artifact `plan` (round, the parsed document, the
+sign-off answer, what it wrote, the cost of both calls).
 
 The `spec` slot:
 
@@ -739,8 +772,34 @@ Steps read and write slots through `src/work/workdir.ts`; the `spec`,
 
 Beside the slots it holds `spec/<ID>-spec-round-<k>.md` (the spec as posted
 for each plan round), `sketches/round-<k>/` (one directory per sketch round:
-the option files and their pictures), `suspended.json` while a run of the
-task waits (§4.1) and `order.json` while a run order stands (§4.2).
+the option files and their pictures), `plan-draft/spec.md` (the file the
+`plan` agent writes the design into, §4.5), `suspended.json` while a run of the
+task waits (§4.1), `order.json` while a run order stands (§4.2) and
+`sessions.json`, the last agent call of `plan` and of `implement`:
+
+```ts
+{
+  plan?: SessionRecord; implement?: SessionRecord;
+}
+interface SessionRecord {
+  id: string;          // the SDK session id; a record is written only when the SDK reported one
+  cwd: string;         // the cwd of the call
+  resumable: boolean;  // the call ran in a named session the SDK kept, under the id it reported
+  run: number;         // the run number
+  round?: number;      // plan: the spec round the call wrote
+  attempt?: number;    // implement: 1 + rewinds
+  reads: string[];     // the files the call read, de-duplicated, in order of first read
+  searches: string[];  // its Grep and Glob calls
+  at: string;          // ISO time the call ended
+}
+```
+
+Every `ok` call of `plan` or `implement` writes its step's record
+(`src/work/sessions.ts`); the `warm` and `notes` strategies (§8) read it, and
+`warm` resumes only a `resumable` record.
+`resetFrom` (§4.2) removes the record of `plan` and of `implement` when the
+step is the start step or later in the task's flow, and the exit routine
+deletes the file together with `order.json`.
 
 The branch of a task run is `factory/<ID>-<slug>` for run 1 and
 `factory/<ID>-<slug>-<n>` for run `n` > 1, so a later run never collides with
@@ -908,6 +967,10 @@ models:                # model per agent step
   router: haiku        # optional, default haiku (the request router, §4.2)
   controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
 dry-run: false         # true: open-pr writes the report and skips push and PR
+agents:                # optional
+  session: cold        # cold | warm | notes | auto; default cold (below)
+  cache-ttl: 5m        # 5m | 1h: the prompt cache lifetime of every agent call; default 5m (below)
+  warm-minutes: 4      # auto: the longest gap after which a session is resumed; below cache-ttl, default 4 (5m) or 55 (1h)
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
   notify: C0123ABCD    # Slack channel for update notices; omit for none
@@ -915,6 +978,31 @@ web:                   # optional: the watch's web server (§14)
   host: 127.0.0.1      # address it listens on (default 127.0.0.1)
   port: 4280           # integer 1-65535 (default 4280)
 ```
+
+`agents.session` is the session strategy of a loop-back call of `plan` (a
+revision round) or `implement` (a call with findings from `gates`, `prove`,
+`review`, or an earlier run). The first call of either step and every other
+agent step start a new session in every strategy.
+
+| Strategy | A loop-back call |
+|---|---|
+| `cold` | A new agent session with the step's full prompt, which carries the previous result and the findings or feedback. |
+| `warm` | Resumes the step's previous agent session with a short follow-up prompt (`plan-followup.md`, `implement-followup.md`) that carries only the findings or feedback. When there is no resumable session — no record, a record that is not `resumable`, a record of another cwd, or for `implement` of another run — the call starts a new session with the full prompt and logs `<step>: warm session unavailable, started cold`. Every non-resumed call in `warm` starts a new named session, so a later loop-back can resume it. |
+| `notes` | A new agent session with the full prompt plus a notes block: the files the previous call read and the searches it ran (at most 200 entries), with the instruction to re-read only what the findings or feedback touch. |
+| `auto` | As `warm` when the step's previous call ended less than `agents.warm-minutes` ago, else as `notes`: a new session with the full prompt and the notes block, logging `<step>: previous session idle <n> min, started fresh with notes` (or `<step>: warm session unavailable, started fresh with notes` when there is no resumable session). Every `plan` and `implement` call runs in a named session, so it stays resumable. The prompt cache keeps a session's history for `agents.cache-ttl`; past that, resuming writes the whole history to the cache again. |
+
+`agents.cache-ttl` is the prompt cache lifetime of every agent call, `5m`
+(default) or `1h`, passed to the SDK as `settings: { promptCacheTtl }` (§9.1).
+A cache write costs 1.25x the base input price with `5m` and 2x with `1h`; a
+cache read costs the same either way. The requests of one agent call follow
+each other within seconds, so `5m` keeps every cache hit inside a call; `1h`
+pays off only when a session is resumed 5-60 minutes after its previous call
+(`warm`, `auto`). `agents.warm-minutes` defaults to 4 with `5m` and 55 with
+`1h`, and must be below the lifetime: 1-4 with `5m`, 1-59 with `1h`.
+
+An unknown value of `agents.session` or `agents.cache-ttl` is a config error
+naming it; an `agents.warm-minutes` outside its range is a config error naming
+it. Details: [EVAL_SPEC.md](EVAL_SPEC.md) Part A.
 
 Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
 `SLACK_APP_TOKEN`.
@@ -953,7 +1041,7 @@ A run order can change the limits and the models for one task (§4.2).
 | `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
-| `plan` | read (project clone; reads the work directory) | `{ summary; design; changes: { path; intent }[]; implications; risks; alternatives; testing; signoff: { needed: boolean; reason: string } }` (§4.5) |
+| `plan` | files (project clone; reads the work directory; writes only the draft directory) | `{ signoff: { needed: boolean; reason: string }; note: string }`; the design is the draft file `spec.md` (§4.5) |
 | `sketch` | files (round directory; reads the project clone), extra tool `preview` | `{ options: { n; file; title; summary; viewport? }[] }` (§4.5) |
 | `sign-off` | none (runs inside `plan-sign-off` and `sketch-sign-off`) | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
 | `implement` | write (worktree; reads the work directory) | `{ summary: string }` |
@@ -983,15 +1071,23 @@ interface AgentRequest<T> {
   access: 'none' | 'read' | 'files' | 'write';
   cwd?: string;
   readRoots?: string[];                           // extra directories the read tools may reach
+  writeRoots?: string[];                          // the directories the write tools may reach, instead of cwd
   tools?: SdkTool[];                              // extra in-process tools (SDK `tool()` definitions)
   schema: z.ZodType<T>;
   model: string;
   transcriptPath: string;
   timeoutMs?: number;                             // default: the project's step timeout
   onAttempt?: (usage: AgentUsage) => void;       // tokens and cost of each attempt (§4.4)
+  session?: { id: string; resume: boolean };     // a named agent session (§9.1)
+}
+interface AgentActivity {
+  tools: Record<string, number>;                 // tool_use blocks per tool name, all attempts
+  reads: string[];                               // files read, in call order, duplicates kept: Read file_path
+                                                 // values and the files of reading shell commands (§9.1)
+  searches: string[];                            // `Grep <pattern> [in <path>]` / `Glob <pattern> [in <path>]`
 }
 type AgentResult<T> =
-  | { kind: 'ok'; output: T; costUsd: number }
+  | { kind: 'ok'; output: T; costUsd: number; sessionId?: string; activity: AgentActivity }
   | { kind: 'abort'; reason: string }
   | { kind: 'error'; message: string };
 interface AgentRunner { run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>; }
@@ -999,7 +1095,8 @@ interface AgentRunner { run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>; }
 
 A step maps `abort` and `error` to an `abort` step result. Prompts are
 markdown files under `src/prompts/`, one per step, with `{{name}}`
-placeholders.
+placeholders; `plan-followup.md` and `implement-followup.md` hold the prompts
+of a resumed `plan` and `implement` call (§8 `agents.session`).
 
 ### 9.1 Claude Agent SDK binding
 
@@ -1009,10 +1106,11 @@ Confirmed against version 0.3.348 (`scratch/slice.ts`):
 - Built-in tools are limited with `options.tools` to the access level's
   tools (§9). `allowedTools` lists the same names, `mcp__factory__abort`, and
   `mcp__factory__<name>` for each of the request's extra `tools`.
-- `permissionMode: 'dontAsk'`, `settingSources: []`, `persistSession: false`,
-  `cwd` set to the clone, worktree or other working directory;
-  `additionalDirectories` set to the request's `readRoots` (resolved against
-  `cwd`) when there are any.
+- `permissionMode: 'dontAsk'`, `settingSources: []`, `settings: { promptCacheTtl }`
+  from `agents.cache-ttl` (the runner option `cacheTtl`, default `5m`), `cwd`
+  set to the clone, worktree or other working directory;
+  `additionalDirectories` set to the request's `readRoots` followed by its
+  `writeRoots` (each resolved against `cwd`) when there are any.
 - The `abort` tool is an in-process tool: `createSdkMcpServer({ name: 'factory', tools: [...extraTools, tool('abort', …, { reason: z.string() }, handler)] })`
   passed as `mcpServers: { factory }`. An extra tool named `abort`, or two
   extra tools with one name, make the run an `error`.
@@ -1023,11 +1121,37 @@ Confirmed against version 0.3.348 (`scratch/slice.ts`):
 - An agent that called `abort` still returns a structured output afterwards.
   The runner checks the abort flag first and discards that output.
 - Without `ANTHROPIC_API_KEY` the SDK uses the machine's Claude Code login.
-- An output that fails validation is retried once, then is an `error`.
+- Sessions: a request without `session` runs with `persistSession: false`. A
+  request with `session` runs with `persistSession: true`; `resume: false`
+  sets `sessionId: id` (a new session with that id), `resume: true` sets
+  `resume: id` (continues it). `systemPrompt` is passed in both cases. A
+  session is stored under the Claude config directory keyed by `cwd`, so a
+  resume needs the `cwd` of the call that created it.
+- An output that fails validation is retried once, then is an `error`. The
+  retry of a request with `session` resumes the session the first attempt
+  reported (`resume: <session_id>`) with only the prompt
+  `Your output was rejected because it did not match the required schema:\n<error>\nReturn an output that matches the schema.`
+  When the first attempt reported no `session_id`, and for a request without
+  `session`, the retry is a new session without a name whose prompt is the
+  full prompt followed by the rejection and the error. A step that rejects an
+  output by its own check (`plan`'s draft file, §4.5) retries by the same rule
+  through `callAgent`'s `retry` text.
+- An `ok` result carries `sessionId`, the `session_id` the SDK reported on
+  any message, and `activity`, collected from the `tool_use` content blocks of
+  the `assistant` messages of all attempts. Collection never throws. A `Bash`
+  or `PowerShell` call adds to `reads` the files its command reads, by the
+  heuristic `bashReadPaths` (`src/agents/activity.ts`): the command split on
+  `&&`, `||`, `;`, `|` and newlines; in each part run by `cat`, `head`,
+  `tail`, `sed`, `nl`, `less`, `wc`, `grep`, `rg`, `Get-Content`, `gc` or
+  `type`, the arguments that are not options, not the `sed` script or
+  `grep`/`rg` pattern, and not numbers. Such a call counts once in
+  `readCalls` when it yields a file.
 - A `PreToolUse` hook on every agent run with a `cwd` checks file-tool paths
   (`file_path`, `path`, `notebook_path`, a rooted `Glob` pattern): the read
-  tools (`Read`, `Glob`, `Grep`) may reach `cwd` and any of `readRoots`; every
-  other tool, `Write` and `Edit` included, only `cwd`. A `Glob` pattern that
+  tools (`Read`, `Glob`, `Grep`) may reach `cwd`, any of `readRoots` and any
+  of `writeRoots`; the write tools (`Write`, `Edit`, `NotebookEdit`) only
+  `writeRoots` when the request has any, else only `cwd`; every other tool
+  only `cwd`. A `Glob` pattern that
   climbs with `..` is refused. For the shell it refuses `gh` and any `git`
   command carrying `push` or `remote`. The runner removes `GH_TOKEN` / `GITHUB_TOKEN`
   from the agent's environment. This is a rule, not a sandbox: the

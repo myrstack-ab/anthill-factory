@@ -14,5 +14,6 @@
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "eval/**/*.ts"],
+  "exclude": ["eval/fixtures/**", "eval/dry/**", "eval/checks/**/*.contract.ts", "eval/results/**"]
 }

@@ -449,7 +449,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     const expected = [
       { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
       // `models.plan` is not configured: the default (FACTORY_SPEC §8).
-      { step: 'plan', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
+      { step: 'plan', access: 'files', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
       { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
       { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
     ];
@@ -1677,7 +1677,10 @@ describe('run metrics (spec §4.4)', () => {
   it('computes per-step values and totals, and words them for the thread', () => {
     let now = 0;
     const metrics = createRunMetrics(() => now);
-    const usage = { attempt: 1, startTokens: 100, endTokens: 900, tokensIn: 1500, tokensOut: 50, costUsd: 0.5 };
+    const usage = {
+      attempt: 1, startTokens: 100, endTokens: 900, tokensIn: 1500, uncachedIn: 500, cacheReadIn: 900, cacheWriteIn: 100, tokensOut: 50, costUsd: 0.5,
+      toolCalls: 4, readCalls: 2, resumed: false,
+    };
     const run = (step: string, ms: number): void => {
       metrics.startStep(step);
       now += ms;
@@ -1693,7 +1696,8 @@ describe('run metrics (spec §4.4)', () => {
     const { agentRuns: _runs, ...implement } = at(steps, 0);
     assert.deepEqual(implement, {
       step: 'implement', startedAt: '1970-01-01T00:00:00.000Z', endedAt: '1970-01-01T00:01:35.000Z', durationMs: 90_000, executions: 2,
-      retries: 1, startTokens: 100, endTokens: 950, tokensIn: 3000, tokensOut: 100, costUsd: 0.75,
+      retries: 1, startTokens: 100, endTokens: 950, tokensIn: 3000, uncachedIn: 1000, cacheReadIn: 1800, cacheWriteIn: 200, tokensOut: 100, costUsd: 0.75,
+      toolCalls: 8, readCalls: 4,
     });
     assert.deepEqual([totals.durationMs, totals.retries, totals.tokensIn, totals.tokensOut, totals.costUsd], [95_000, 1, 3000, 100, 0.75]);
     const text = '\nRun metrics: 1m 35s, 3,100 tokens (3,000 in, 100 out), approx. $0.75, 1 retry\nSteps: implement 1m 30s (1 retry), gates 5s';

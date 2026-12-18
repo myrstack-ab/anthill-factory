@@ -41,6 +41,9 @@ What was settled for this task before the build: a context document, the spec (t
 ## Findings
 {{findings}}
 
+## What you already examined
+{{notes}}
+
 ## How to work
 1. Read the code the task touches before changing anything.
 2. Make the smallest change that meets the acceptance criteria. No refactoring, renaming, reformatting or dependency changes the criteria do not need.

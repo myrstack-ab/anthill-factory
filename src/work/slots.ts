@@ -93,6 +93,50 @@ export function renderSpecSlot(doc: SpecDocument): string {
   return `${out.join('\n')}\n`;
 }
 
+/**
+ * One `## Changes` line read back: `- \`<path>\` — <intent>`, the dash also an en dash, a hyphen or
+ * a colon, the bullet also `*`. Undefined when the line has no backquoted path or no intent.
+ */
+export function parseChangeLine(line: string): SpecChange | undefined {
+  const match = /^[-*]\s+`([^`]+)`\s*(?:—|–|-|:)\s*(\S.*)$/.exec(line.trim());
+  if (!match || match[1]!.trim() === '') return undefined;
+  return { path: match[1]!.trim(), intent: match[2]!.trim() };
+}
+
+/** The non-empty lines of a `## Changes` body; none for `(none)` or an empty body. */
+export function changeBodyLines(body: string): string[] {
+  const text = body.trim();
+  if (text === '' || text === '(none)') return [];
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+}
+
+/** The `## Changes` lines read back; a line `parseChangeLine` cannot read is kept whole as the path. */
+export function parseChangeLines(body: string): SpecChange[] {
+  return changeBodyLines(body).map((line) => parseChangeLine(line) ?? { path: line.replace(/^[-*]\s+/, ''), intent: '' });
+}
+
+/**
+ * The document of a `spec` slot: each section's text, the changes parsed back. Rendering it with
+ * `renderSpecSlot` (same id and round) gives the text of a slot the harness wrote again.
+ */
+export function specDocumentOf(slot: SpecSlot, id: string, round: number): SpecDocument {
+  const text = (heading: string): string => slot.sections.get(heading) ?? '';
+  return {
+    id,
+    round,
+    summary: text('Summary'),
+    design: text('Design'),
+    changes: parseChangeLines(text('Changes')),
+    implications: text('Implications'),
+    risks: text('Risks'),
+    alternatives: text('Alternatives'),
+    testing: text('Testing'),
+  };
+}
+
 /** A `spec` slot read back: its round (absent for an attached document without one) and its `## ` sections by heading. */
 export interface SpecSlot {
   round?: number;

@@ -5,6 +5,33 @@ import { z } from 'zod';
 
 // ---- factory.yml ----
 
+/**
+ * How a loop-back call of `plan` or `implement` gets its context (EVAL_SPEC.md Part A): `cold` a new
+ * session with the full prompt, `warm` the step's previous session resumed with a short follow-up,
+ * `notes` a new session with the full prompt plus the files and searches of the previous call,
+ * `auto` `warm` while the previous call is less than `agents.warm-minutes` old, else `notes`.
+ */
+export const SESSION_STRATEGIES = ['cold', 'warm', 'notes', 'auto'] as const;
+export type SessionStrategy = (typeof SESSION_STRATEGIES)[number];
+export const DEFAULT_SESSION_STRATEGY: SessionStrategy = 'cold';
+
+/**
+ * The prompt cache lifetime of agent calls (`agents.cache-ttl`, EVAL_SPEC.md A1b), passed to the SDK
+ * as `settings.promptCacheTtl`. A cache write costs 1.25x the base input price with `5m`, 2x with `1h`.
+ */
+export const CACHE_TTLS = ['5m', '1h'] as const;
+export type CacheTtl = (typeof CACHE_TTLS)[number];
+export const DEFAULT_CACHE_TTL: CacheTtl = '5m';
+
+/**
+ * `agents.warm-minutes` per cache lifetime: the default, and the largest value allowed (below the
+ * lifetime, so a resumed session still finds its history in the cache).
+ */
+export const WARM_MINUTES: Readonly<Record<CacheTtl, { default: number; max: number }>> = {
+  '5m': { default: 4, max: 4 },
+  '1h': { default: 55, max: 59 },
+};
+
 export const factoryConfigSchema = z
   .strictObject({
     home: z.string().min(1).default('./data'),
@@ -35,6 +62,23 @@ export const factoryConfigSchema = z
       controller: z.string().min(1).optional(),
     }),
     'dry-run': z.boolean().default(false),
+    agents: z
+      .strictObject({
+        /** The session strategy of loop-back calls of `plan` and `implement`. */
+        session: z.enum(SESSION_STRATEGIES).default(DEFAULT_SESSION_STRATEGY),
+        /** The prompt cache lifetime of every agent call. */
+        'cache-ttl': z.enum(CACHE_TTLS).default(DEFAULT_CACHE_TTL),
+        /** `auto`: the longest gap, in minutes, after which the previous session is resumed; below the cache lifetime. */
+        'warm-minutes': z.number().int().min(1).max(59).optional(),
+      })
+      .superRefine((agents, ctx) => {
+        const { max } = WARM_MINUTES[agents['cache-ttl']];
+        const minutes = agents['warm-minutes'];
+        if (minutes !== undefined && minutes > max) {
+          ctx.addIssue({ code: 'custom', path: ['warm-minutes'], message: `must be 1-${max} with cache-ttl ${agents['cache-ttl']}` });
+        }
+      })
+      .default({ session: DEFAULT_SESSION_STRATEGY, 'cache-ttl': DEFAULT_CACHE_TTL }),
     watch: z
       .strictObject({
         /** How often `factory watch` checks the upstream branch. */
@@ -59,6 +103,7 @@ export const factoryConfigSchema = z
       slack: typeof c.slack;
       models: typeof c.models;
       dryRun: boolean;
+      agents?: AgentsConfig;
       watch?: WatchConfig;
       web?: WebConfig;
     } = {
@@ -67,6 +112,11 @@ export const factoryConfigSchema = z
       slack: c.slack,
       models: c.models,
       dryRun: c['dry-run'],
+      agents: {
+        session: c.agents.session,
+        cacheTtl: c.agents['cache-ttl'],
+        warmMinutes: c.agents['warm-minutes'] ?? WARM_MINUTES[c.agents['cache-ttl']].default,
+      },
     };
     if (c.watch !== undefined) {
       config.watch = {
@@ -77,6 +127,34 @@ export const factoryConfigSchema = z
     if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
     return config;
   });
+
+/**
+ * The `agents` section of factory.yml. Always set on a loaded config (`session` default
+ * `DEFAULT_SESSION_STRATEGY`); the type admits its absence for configs built in code — read it
+ * through `sessionStrategyOf`.
+ */
+export interface AgentsConfig {
+  session: SessionStrategy;
+  /** `agents.cache-ttl`; read it through `cacheTtlOf`. */
+  cacheTtl?: CacheTtl;
+  /** `agents.warm-minutes`; read it through `warmMinutesOf`. */
+  warmMinutes?: number;
+}
+
+/** The session strategy of a factory config: `agents.session`, default `DEFAULT_SESSION_STRATEGY`. */
+export function sessionStrategyOf(config: Pick<FactoryConfig, 'agents'>): SessionStrategy {
+  return config.agents?.session ?? DEFAULT_SESSION_STRATEGY;
+}
+
+/** `agents.cache-ttl` of a factory config, default `DEFAULT_CACHE_TTL`. */
+export function cacheTtlOf(config: Pick<FactoryConfig, 'agents'>): CacheTtl {
+  return config.agents?.cacheTtl ?? DEFAULT_CACHE_TTL;
+}
+
+/** `agents.warm-minutes` of a factory config, default the `WARM_MINUTES` default of its cache lifetime. */
+export function warmMinutesOf(config: Pick<FactoryConfig, 'agents'>): number {
+  return config.agents?.warmMinutes ?? WARM_MINUTES[cacheTtlOf(config)].default;
+}
 
 /** The `web` section of factory.yml (see WATCH_SPEC.md). */
 export interface WebConfig {

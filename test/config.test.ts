@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, revisionRoundsOf, stepModel } from '../src/config.js';
+import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -310,5 +310,80 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');
     assert.equal(stepModel(base, 'sign-off'), 'haiku');
+  });
+});
+
+describe('agents.session — the session strategy (EVAL_SPEC.md A1)', () => {
+  it('defaults to cold when the agents section is absent', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+    assert.deepEqual(config.agents, { session: 'cold', cacheTtl: '5m', warmMinutes: 4 });
+    assert.equal(sessionStrategyOf(config), 'cold');
+  });
+
+  it('defaults to cold when agents has no session', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents: {}\n`));
+    assert.equal(sessionStrategyOf(config), 'cold');
+  });
+
+  for (const session of ['cold', 'warm', 'notes', 'auto'] as const) {
+    it(`reads ${session}`, async () => {
+      const config = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  session: ${session}\n`));
+      assert.deepEqual(config.agents, { session, cacheTtl: '5m', warmMinutes: 4 });
+      assert.equal(sessionStrategyOf(config), session);
+    });
+  }
+
+  it('fails naming agents.session for an unknown value', async () => {
+    await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  session: hot\n`)), 'agents.session');
+  });
+
+  it('sessionStrategyOf a config built in code without agents is cold', () => {
+    assert.equal(sessionStrategyOf({}), 'cold');
+  });
+
+  it('reads agents.warm-minutes', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  session: auto\n  cache-ttl: 1h\n  warm-minutes: 30\n`));
+    assert.deepEqual(config.agents, { session: 'auto', cacheTtl: '1h', warmMinutes: 30 });
+    assert.equal(warmMinutesOf(config), 30);
+  });
+
+  it('warm-minutes defaults by the cache lifetime: 4 with 5m, 55 with 1h; also for a config built in code', async () => {
+    const hour = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: 1h\n`));
+    assert.deepEqual(hour.agents, { session: 'cold', cacheTtl: '1h', warmMinutes: 55 });
+    assert.equal(warmMinutesOf({}), 4);
+    assert.equal(warmMinutesOf({ agents: { session: 'auto' } }), 4);
+    assert.equal(warmMinutesOf({ agents: { session: 'auto', cacheTtl: '1h' } }), 55);
+  });
+
+  for (const bad of ['0', '60', '12.5', 'soon']) {
+    it(`fails naming agents.warm-minutes when it is ${bad}`, async () => {
+      await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: 1h\n  warm-minutes: ${bad}\n`)), 'agents.warm-minutes');
+    });
+  }
+
+  it('warm-minutes must be below the cache lifetime: 5 fails with 5m (the default), 4 passes', async () => {
+    await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  warm-minutes: 5\n`)), 'agents.warm-minutes');
+    await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: 5m\n  warm-minutes: 30\n`)), 'agents.warm-minutes');
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  warm-minutes: 4\n`));
+    assert.equal(warmMinutesOf(config), 4);
+  });
+});
+
+describe('agents.cache-ttl — the prompt cache lifetime (EVAL_SPEC.md A1b)', () => {
+  it('defaults to 5m, also for a config built in code', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+    assert.equal(cacheTtlOf(config), '5m');
+    assert.equal(cacheTtlOf({}), '5m');
+  });
+
+  for (const ttl of ['5m', '1h'] as const) {
+    it(`reads ${ttl}`, async () => {
+      const config = await loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: ${ttl}\n`));
+      assert.equal(cacheTtlOf(config), ttl);
+    });
+  }
+
+  it('fails naming agents.cache-ttl for another value', async () => {
+    await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: 10m\n`)), 'agents.cache-ttl');
   });
 });

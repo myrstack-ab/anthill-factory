@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import type { ChannelFile, PostOptions, ThreadMessage, ThreadRef } from '../src/channel/channel.js';
@@ -15,7 +15,8 @@ import type { TaskStore } from '../src/tasks/store.js';
 import type { PipelineDeps } from '../src/pipeline/task.js';
 import type { ReviewArtifact } from '../src/report.js';
 import type { ExtractedRequest } from '../src/steps/extract.js';
-import type { AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, SketchPlan, Task } from '../src/types.js';
+import type { AgentActivity, AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, SketchPlan, Task } from '../src/types.js';
+import { parseSpecSlot, renderSpecSlot } from '../src/work/slots.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
 // Git configuration for every git process this test process starts, directly or
@@ -431,9 +432,9 @@ export function routed(type: string, reason = 'test'): AnyAgentResult {
   return okResult({ type, reason });
 }
 
-/** An agent `ok` result. */
+/** An agent `ok` result, with no tool activity and no session id. */
 export function okResult(output: unknown, costUsd = 0.01): AnyAgentResult {
-  return { kind: 'ok', output, costUsd };
+  return { kind: 'ok', output, costUsd, activity: { tools: {}, reads: [], searches: [] } };
 }
 
 export const DEFAULT_TITLE = 'Greet the whole world';
@@ -482,7 +483,19 @@ export const SIGNOFF_REASON = 'The change is routine. SIGNOFF-REASON-MARKER-9b17
 /** A marker only the spec's summary carries. */
 export const SPEC_SUMMARY = 'Return the whole-world greeting from greet(). SPEC-SUMMARY-MARKER-3e8d';
 
-/** The `plan` agent's answer (FACTORY_SPEC §4.5): a spec for the default change; whole fields replaced by `overrides`. */
+/** What `planned` writes besides the spec fields, and what its result carries. */
+export interface PlannedExtra {
+  /** The `note` it returns; default empty (the log line then reads `plan: round <k>`). */
+  note?: string;
+  sessionId?: string;
+  activity?: AgentActivity;
+}
+
+/**
+ * The `plan` agent's answer (FACTORY_SPEC §4.5, EVAL_SPEC.md A6b): writes a spec for the default
+ * change into the draft file (the request's first write root, `spec.md`), keeping its title and
+ * round line, whole fields replaced by `overrides`; returns `{ signoff, note }`.
+ */
 export function planned(
   signoff: { needed: boolean; reason?: string } = { needed: false },
   overrides: Partial<{
@@ -494,21 +507,40 @@ export function planned(
     alternatives: string;
     testing: string;
   }> = {},
-): AnyAgentResult {
-  return okResult({
-    summary: SPEC_SUMMARY,
-    design: 'Change the string literal in src/greet.js.',
-    changes: [
-      { path: 'src/greet.js', intent: 'return the new greeting' },
-      { path: 'tests/world.test.js', intent: 'assert the new greeting' },
-    ],
-    implications: 'Every caller of greet() sees the new text.',
-    risks: 'A caller comparing the old text breaks; none found.',
-    alternatives: 'none',
-    testing: 'tests/world.test.js asserts the exact greeting.',
-    ...overrides,
-    signoff: { needed: signoff.needed, reason: signoff.reason ?? SIGNOFF_REASON },
-  });
+  extra: PlannedExtra = {},
+): AgentScript {
+  return async (req) => {
+    const root = req.writeRoots?.[0];
+    if (root === undefined) throw new Error('planned: the plan request has no write root');
+    const file = join(root, 'spec.md');
+    const draft = parseSpecSlot(await readFile(file, 'utf8'));
+    const id = /^# Spec — (.+)$/m.exec(draft.text)?.[1] ?? '';
+    await writeFile(
+      file,
+      renderSpecSlot({
+        id,
+        round: draft.round ?? 1,
+        summary: SPEC_SUMMARY,
+        design: 'Change the string literal in src/greet.js.',
+        changes: [
+          { path: 'src/greet.js', intent: 'return the new greeting' },
+          { path: 'tests/world.test.js', intent: 'assert the new greeting' },
+        ],
+        implications: 'Every caller of greet() sees the new text.',
+        risks: 'A caller comparing the old text breaks; none found.',
+        alternatives: 'none',
+        testing: 'tests/world.test.js asserts the exact greeting.',
+        ...overrides,
+      }),
+      'utf8',
+    );
+    const result = okResult({ signoff: { needed: signoff.needed, reason: signoff.reason ?? SIGNOFF_REASON }, note: extra.note ?? '' });
+    return {
+      ...result,
+      ...(extra.sessionId !== undefined ? { sessionId: extra.sessionId } : {}),
+      ...(extra.activity !== undefined ? { activity: extra.activity } : {}),
+    } as AnyAgentResult;
+  };
 }
 
 /**

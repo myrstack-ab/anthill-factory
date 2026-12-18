@@ -203,6 +203,11 @@ export interface AgentRequest<T> {
   cwd?: string;
   /** Extra directories the read tools (Read, Glob, Grep) may reach besides `cwd`; write tools stay inside `cwd`. */
   readRoots?: string[];
+  /**
+   * The directories the write tools (Write, Edit, NotebookEdit) may reach, instead of `cwd`; the read
+   * tools may reach them too.
+   */
+  writeRoots?: string[];
   /** Extra in-process tools, registered on the `factory` MCP server next to `abort` and allowed. */
   tools?: SdkTool[];
   schema: z.ZodType<T>;
@@ -212,10 +217,32 @@ export interface AgentRequest<T> {
   timeoutMs?: number;
   /** Called after each attempt with what it used, however it ended. */
   onAttempt?: (usage: AgentUsage) => void;
+  /** Run in a named session. `resume: false` starts session `id`; `resume: true` continues it. */
+  session?: { id: string; resume: boolean };
+}
+
+/** The tool calls of one agent call, collected from its `tool_use` blocks over all attempts (spec §9.1). */
+export interface AgentActivity {
+  /** Count of tool_use blocks per tool name, over all attempts. */
+  tools: Record<string, number>;
+  /**
+   * Files the agent read, in call order, duplicates kept, as the agent passed them: `Read`
+   * file_path values, plus the file arguments of shell commands that read files (`bashReadPaths`).
+   */
+  reads: string[];
+  /** `Grep` and `Glob` calls as `Grep <pattern> [in <path>]` / `Glob <pattern> [in <path>]`, in order. */
+  searches: string[];
 }
 
 export type AgentResult<T> =
-  | { kind: 'ok'; output: T; costUsd: number }
+  | {
+      kind: 'ok';
+      output: T;
+      costUsd: number;
+      /** The `session_id` the SDK reported; absent when it reported none. */
+      sessionId?: string;
+      activity: AgentActivity;
+    }
   | { kind: 'abort'; reason: string }
   | { kind: 'error'; message: string };
 

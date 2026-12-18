@@ -16,6 +16,7 @@ import {
   toolsFor,
 } from '../../src/agents/runner.js';
 import type { SdkAgentRunnerOptions } from '../../src/agents/runner.js';
+import type { AgentUsage } from '../../src/metrics.js';
 import type { AgentRequest, SdkTool } from '../../src/types.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
 
@@ -134,6 +135,31 @@ describe('deniedToolCall — writes only inside cwd (spec §9)', () => {
 
   it('a notebook_path outside cwd is refused for NotebookEdit', () => {
     assert.match(deniedToolCall(CWD, 'NotebookEdit', { notebook_path: OUTSIDE }) ?? '', /^notebook_path is outside/);
+  });
+});
+
+describe('deniedToolCall — write roots (EVAL_SPEC.md A6b)', () => {
+  const DRAFT = join(WORKDIR, 'plan-draft');
+
+  it('the write tools reach only the write roots, not cwd', () => {
+    for (const name of ['Write', 'Edit', 'NotebookEdit']) {
+      assert.equal(deniedToolCall(CWD, name, { file_path: join(DRAFT, 'spec.md') }, [WORKDIR], [DRAFT]), undefined, name);
+      const reason = deniedToolCall(CWD, name, { file_path: join(CWD, 'index.html') }, [WORKDIR], [DRAFT]);
+      assert.ok(reason, name);
+      assert.equal(reason, `file_path is outside the write roots; this step writes only inside ${DRAFT}`);
+    }
+  });
+
+  it('a write into a read root outside the write roots is refused', () => {
+    assert.ok(deniedToolCall(CWD, 'Edit', { file_path: join(WORKDIR, 'context.md') }, [WORKDIR], [DRAFT]));
+  });
+
+  it('the read tools reach cwd, the read roots and the write roots', () => {
+    assert.equal(deniedToolCall(CWD, 'Read', { file_path: join(CWD, 'a.ts') }, [], [DRAFT]), undefined);
+    assert.equal(deniedToolCall(CWD, 'Read', { file_path: join(DRAFT, 'spec.md') }, [], [DRAFT]), undefined);
+    assert.equal(deniedToolCall(CWD, 'Grep', { pattern: 'x', path: CLONE }, [CLONE], [DRAFT]), undefined);
+    const reason = deniedToolCall(CWD, 'Read', { file_path: OUTSIDE }, [CLONE], [DRAFT]);
+    assert.ok(reason?.includes(DRAFT), reason);
   });
 });
 
@@ -290,6 +316,41 @@ describe('SDK runner — read roots (spec §9)', () => {
   });
 });
 
+describe('SDK runner — prompt cache lifetime (EVAL_SPEC.md A1b)', () => {
+  it('every call carries settings.promptCacheTtl: 5m by default', async () => {
+    assert.deepEqual((await runWith({})).options?.settings, { promptCacheTtl: '5m' });
+  });
+
+  it('the runner option cacheTtl sets it', async () => {
+    const fake = fakeQuery();
+    const runner = createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {}, cacheTtl: '1h' });
+    await runner.run(request({}));
+    assert.deepEqual(fake.calls[0]?.options?.settings, { promptCacheTtl: '1h' });
+  });
+});
+
+describe('SDK runner — write roots (EVAL_SPEC.md A6b)', () => {
+  it('are resolved against cwd and passed to the SDK as additionalDirectories after the read roots', async () => {
+    const { options } = await runWith({ readRoots: [CLONE], writeRoots: ['../draft'] });
+    assert.deepEqual(options?.additionalDirectories, [CLONE, resolve(dir, '../draft')]);
+  });
+
+  it('the installed guard keeps the write tools in the write roots', async () => {
+    const { options } = await runWith({ writeRoots: ['../draft'] });
+    const hook = options?.hooks?.PreToolUse?.[0]?.hooks[0];
+    assert.ok(hook);
+    const run = async (tool_name: string, tool_input: unknown): Promise<string | undefined> => {
+      const out = (await hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 't', session_id: 's', transcript_path: 'x', cwd: dir } as HookInput, 't', {
+        signal: new AbortController().signal,
+      })) as { hookSpecificOutput?: { permissionDecision?: string } };
+      return out.hookSpecificOutput?.permissionDecision;
+    };
+    assert.equal(await run('Write', { file_path: join(resolve(dir, '../draft'), 'spec.md'), content: '' }), undefined);
+    assert.equal(await run('Write', { file_path: join(dir, '1.html'), content: '' }), 'deny');
+    assert.equal(await run('Read', { file_path: join(resolve(dir, '../draft'), 'spec.md') }), undefined);
+  });
+});
+
 describe('SDK runner — extra tools (spec §9)', () => {
   it('are registered on the factory server next to abort and allowed', async () => {
     const { result, options } = await runWith({ tools: [extraTool('preview'), extraTool('measure')] });
@@ -321,5 +382,159 @@ describe('SDK runner — extra tools (spec §9)', () => {
     assert.equal(result.kind, 'ok', JSON.stringify(result));
     assert.deepEqual(options?.tools, []);
     assert.deepEqual(options?.allowedTools, [factoryToolName('preview'), ABORT_TOOL]);
+  });
+});
+
+// ---- sessions, activity and usage detail (EVAL_SPEC.md A2) ----
+
+/** A fake SDK `query` whose n-th call streams the n-th message list; it records its arguments. */
+function streamingQuery(...streams: unknown[][]): FakeQuery {
+  const calls: QueryArgs[] = [];
+  const query = (async function* (args: QueryArgs) {
+    calls.push(args);
+    for (const message of streams.shift() ?? []) yield message;
+  }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+  return { query, calls };
+}
+
+const SESSION = '0f8b3c1e-5a7d-4b2e-9c6f-1d2e3f4a5b6c';
+
+const toolUse = (id: string, blocks: { name: string; input: Record<string, unknown> }[], session = SESSION) => ({
+  type: 'assistant',
+  session_id: session,
+  message: {
+    id,
+    content: blocks.map((b, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: b.name, input: b.input })),
+    usage: { input_tokens: 10, cache_read_input_tokens: 200, cache_creation_input_tokens: 30, output_tokens: 5 },
+  },
+});
+
+/** A success result; `session` null: the message carries no session id. */
+const success = (structured_output: unknown, session: string | null = SESSION) => ({
+  type: 'result',
+  subtype: 'success',
+  ...(session !== null ? { session_id: session } : {}),
+  structured_output,
+  total_cost_usd: 0.1,
+  modelUsage: { m: { inputTokens: 40, cacheReadInputTokens: 600, cacheCreationInputTokens: 70, outputTokens: 9 } },
+});
+
+async function runSession(streams: unknown[][], overrides: Partial<AgentRequest<{ ok: boolean }>>) {
+  const fake = streamingQuery(...streams);
+  const usages: AgentUsage[] = [];
+  const result = await createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {} }).run(
+    request({ onAttempt: (usage) => usages.push(usage), ...overrides }),
+  );
+  return { result, calls: fake.calls, usages };
+}
+
+describe('SDK runner — sessions (EVAL_SPEC.md A2)', () => {
+  it('no session: persistSession false, no sessionId and no resume', async () => {
+    const { options } = await runWith({});
+    assert.equal(options?.persistSession, false);
+    assert.equal(options?.sessionId, undefined);
+    assert.equal(options?.resume, undefined);
+  });
+
+  it('session resume false: sessionId set, persistSession true, the system prompt passed', async () => {
+    const { calls } = await runSession([[success({ ok: true })]], { session: { id: SESSION, resume: false } });
+    const options = calls[0]?.options;
+    assert.equal(options?.persistSession, true);
+    assert.equal(options?.sessionId, SESSION);
+    assert.equal(options?.resume, undefined);
+    assert.equal(options?.systemPrompt, 'system');
+  });
+
+  it('session resume true: resume set, persistSession true, the system prompt passed', async () => {
+    const { calls, usages } = await runSession([[success({ ok: true })]], { session: { id: SESSION, resume: true } });
+    const options = calls[0]?.options;
+    assert.equal(options?.persistSession, true);
+    assert.equal(options?.resume, SESSION);
+    assert.equal(options?.sessionId, undefined);
+    assert.equal(options?.systemPrompt, 'system');
+    assert.equal(usages[0]?.resumed, true);
+  });
+
+  it('a schema retry resumes the reported session with only the retry text', async () => {
+    const { result, calls, usages } = await runSession([[success({ nonsense: 1 })], [success({ ok: true })]], {
+      session: { id: SESSION, resume: false },
+    });
+    assert.equal(result.kind, 'ok', JSON.stringify(result));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]?.options?.resume, SESSION);
+    assert.equal(calls[1]?.options?.sessionId, undefined);
+    assert.equal(calls[1]?.options?.persistSession, true);
+    const prompt = String(calls[1]?.prompt);
+    assert.match(prompt, /^Your output was rejected because it did not match the required schema:\n[\s\S]+\nReturn an output that matches the schema\.$/);
+    assert.ok(!prompt.includes('prompt\n'), prompt);
+    assert.deepEqual(usages.map((u) => u.resumed), [false, true]);
+  });
+
+  it('a retry after an attempt that reported no session id runs as a new unnamed session with the full prompt', async () => {
+    const { result, calls } = await runSession([[success({ nonsense: 1 }, null)], [success({ ok: true }, null)]], {
+      session: { id: SESSION, resume: false },
+    });
+    assert.equal(result.kind, 'ok', JSON.stringify(result));
+    const options = calls[1]?.options;
+    assert.equal(options?.persistSession, false);
+    assert.equal(options?.resume, undefined);
+    assert.equal(options?.sessionId, undefined);
+    assert.match(String(calls[1]?.prompt), /^prompt\n\nA previous answer to this request was rejected/);
+  });
+
+  it('a retry without a session keeps the full prompt', async () => {
+    const { calls } = await runSession([[success({ nonsense: 1 })], [success({ ok: true })]], {});
+    assert.equal(calls[1]?.options?.persistSession, false);
+    assert.equal(calls[1]?.options?.resume, undefined);
+    assert.match(String(calls[1]?.prompt), /^prompt\n\nA previous answer/);
+  });
+});
+
+describe('SDK runner — session id, activity and usage detail (EVAL_SPEC.md A2)', () => {
+  it('returns the reported session id and the tool activity of all attempts', async () => {
+    const first = [
+      toolUse('a', [{ name: 'Read', input: { file_path: 'src/a.ts' } }, { name: 'Grep', input: { pattern: 'foo', path: 'src' } }]),
+      toolUse('b', [{ name: 'Read', input: { file_path: 'src/a.ts' } }, { name: 'Glob', input: { pattern: '**/*.ts' } }, { name: 'Bash', input: { command: 'ls' } }]),
+      success({ nonsense: 1 }),
+    ];
+    const second = [toolUse('c', [{ name: 'Read', input: { file_path: 'src/b.ts' } }]), success({ ok: true })];
+    const { result, usages } = await runSession([first, second], { session: { id: SESSION, resume: false } });
+    assert.ok(result.kind === 'ok', JSON.stringify(result));
+    assert.equal(result.sessionId, SESSION);
+    assert.deepEqual(result.activity, {
+      tools: { Read: 3, Grep: 1, Glob: 1, Bash: 1 },
+      reads: ['src/a.ts', 'src/a.ts', 'src/b.ts'],
+      searches: ['Grep foo in src', 'Glob **/*.ts'],
+    });
+    assert.deepEqual(usages.map((u) => [u.toolCalls, u.readCalls]), [[5, 2], [1, 1]]);
+  });
+
+  it('a call without session still reports the SDK session id; no tool use is an empty activity', async () => {
+    const { result } = await runSession([[success({ ok: true }, 'other-id')]], {});
+    assert.ok(result.kind === 'ok');
+    assert.equal(result.sessionId, 'other-id');
+    assert.deepEqual(result.activity, { tools: {}, reads: [], searches: [] });
+  });
+
+  it('malformed messages add no activity and do not throw', async () => {
+    const odd = [{ type: 'assistant', message: { id: 'x', content: 'text', usage: { input_tokens: 1, output_tokens: 1 } } }, { type: 'assistant' }];
+    const { result } = await runSession([[...odd, success({ ok: true })]], {});
+    assert.ok(result.kind === 'ok', JSON.stringify(result));
+    assert.deepEqual(result.activity, { tools: {}, reads: [], searches: [] });
+  });
+
+  it('onAttempt gets the input breakdown from the result message; tokensIn is its sum', async () => {
+    const { usages } = await runSession([[toolUse('a', []), success({ ok: true })]], {});
+    const usage = usages[0]!;
+    assert.deepEqual([usage.uncachedIn, usage.cacheReadIn, usage.cacheWriteIn, usage.tokensIn, usage.tokensOut], [40, 600, 70, 710, 9]);
+    assert.equal(usage.resumed, false);
+  });
+
+  it('without a result message the breakdown comes from the assistant messages', async () => {
+    const stream = [toolUse('a', []), toolUse('a', []), toolUse('b', [])];
+    const { usages } = await runSession([stream], {});
+    const usage = usages[0]!;
+    assert.deepEqual([usage.uncachedIn, usage.cacheReadIn, usage.cacheWriteIn, usage.tokensIn, usage.tokensOut], [20, 400, 60, 480, 10]);
+    assert.equal(usage.costUsd, null);
   });
 });

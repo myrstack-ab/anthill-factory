@@ -27,6 +27,7 @@ import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStat
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
 import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
+import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -101,7 +102,8 @@ const APPROVED_SKETCH_CRITERION = /^The result matches the approved sketch, opti
  * Makes `startAt` really run again (FACTORY_SPEC §4.2): clears `suspended.json`, sets aside the slots
  * of `startAt` and the later steps of the task's flow (`<slot>.md` → `<slot>.previous.md`; an
  * attachment stays) and, when the sketch sign-off is set aside, removes its approved-sketch
- * criterion from the acceptance list. Returns the slots set aside.
+ * criterion from the acceptance list. It removes the session record (`sessions.json`) of `plan` and
+ * `implement` when they are `startAt` or later in the flow. Returns the slots set aside.
  */
 export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, startAt: string): Promise<SlotName[]> {
   await clearSuspended(work);
@@ -113,6 +115,7 @@ export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, sta
     const slot = STEP_SLOTS[step];
     if (slot !== undefined && (await work.discard(slot))) discarded.push(slot);
   }
+  await removeSessions(work, SESSION_STEPS.filter((step) => steps.slice(from).includes(step)));
   if (steps.slice(from).includes('sketch-sign-off')) {
     const kept = task.acceptance.filter((c) => !APPROVED_SKETCH_CRITERION.test(c.text));
     if (kept.length !== task.acceptance.length) await tasks.setAcceptance(task.id, kept);
@@ -281,7 +284,10 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
   if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message + metricsSummary(input.metrics)));
 
   const home = deps.factory.home;
-  if (ending.kind === 'completed' || status === 'discarded') await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
+  if (ending.kind === 'completed' || status === 'discarded') {
+    await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
+    await attempt('clear sessions', () => clearSessions(createWorkDir(home, taskId)));
+  }
   // What an aborted attempt left uncommitted is kept on its branch: a later run can continue from it.
   if (input.workspacePath !== undefined && ending.kind === 'aborted' && ending.step !== 'prepare') {
     const path = input.workspacePath;
