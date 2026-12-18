@@ -64,6 +64,11 @@ Treat any production home as read-only.
 - Implement agents read code through the shell (`cat`, `sed -n`, `grep`), not `Read`; count shell
   reads or re-reading looks like zero.
 - A transcript cannot tell a rewind from a schema retry; `run.json` can.
+- Reader subagents (messages with `parent_tool_use_id`) write their cache at the 1-hour price even
+  with `promptCacheTtl: '5m'`; their cost is in the parent's `modelUsage`.
+- A Sonnet lead told to delegate reading to Haiku readers reads itself instead; a Haiku lead
+  delegates. Plan cost tracks how much raw code enters its context, so a brief made by a cheap
+  model pays off (eval: first plan call −29% including the survey).
 - Edits that rewrite a CRLF file as LF inflate the diff and can fail the size gate.
 - The factory may run on a subscription: list-price dollars then stand for quota, which is the real
   limit (429s on the 5-hour window are the symptom).
