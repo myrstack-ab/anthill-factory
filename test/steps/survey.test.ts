@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { revParse } from '../../src/git/workspace.js';
 import { BRIEF_SECTIONS, briefBase, briefBlock, checkBrief, driftLine, DRIFT_MAX_PATHS, MAX_BRIEF_CHARS, renderBrief, REWRITTEN_LINE } from '../../src/steps/brief.js';
 import { cloneAtBase } from '../../src/steps/judge.js';
-import { briefRetryText, createSurveyStep, SURVEY_LEAD_READ_LINES } from '../../src/steps/survey.js';
+import { briefRetryText, createSurveyStep } from '../../src/steps/survey.js';
 import type { SurveyArtifact } from '../../src/steps/survey.js';
 import type { StepResult } from '../../src/types.js';
 import { writeSession } from '../../src/work/sessions.js';
@@ -112,7 +112,7 @@ describe('survey step (SURVEY_SPEC.md §3.2)', () => {
     assert.equal(req.access, 'read');
     assert.equal(normPath(req.cwd ?? ''), normPath(join(fx.home, 'repos', 'fake')));
     assert.deepEqual(req.readRoots, [ctx.work!.path]);
-    assert.deepEqual(req.readers, { model: 'haiku', leadReadLines: SURVEY_LEAD_READ_LINES });
+    assert.deepEqual(req.readers, { model: 'haiku' });
     assert.equal(req.model, 'sonnet');
     assert.match(req.prompt, /at most 40,000 characters/);
     assert.ok(dataBlocks(req.prompt, 'task')[0]?.includes(ctx.task.id));
@@ -123,7 +123,7 @@ describe('survey step (SURVEY_SPEC.md §3.2)', () => {
       c.factory = { ...c.factory, models: { ...c.factory.models, reader: 'reader-model', survey: 'survey-model' } };
     });
     assert.equal(logTexts(await fx.tasks.read(ctx.task.id)).at(-1), 'survey');
-    assert.deepEqual(agents.callsTo('survey')[0]?.readers, { model: 'reader-model', leadReadLines: SURVEY_LEAD_READ_LINES });
+    assert.deepEqual(agents.callsTo('survey')[0]?.readers, { model: 'reader-model' });
     assert.equal(agents.callsTo('survey')[0]?.model, 'survey-model');
   });
 

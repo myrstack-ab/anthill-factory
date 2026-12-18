@@ -32,12 +32,8 @@ by every plan round, the sketch step and implement, with targeted reads for the 
 
 ```ts
 /** Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). */
-readers?: { model: string; leadReadLines?: number };
+readers?: { model: string };
 ```
-
-With `leadReadLines` the hook refuses the agent's own `Read` calls (hook input without `agent_id`)
-that pass no `limit` or a `limit` above it, with a reason that points to the `reader` agent; the
-readers' `Read` calls are not limited. Without it the agent reads freely.
 
 `AgentCall` (src/agents/prompt.ts) gains the same field and `callAgent` passes it through. Steps
 set it from the configured reader model (`readerModel(ctx.factory)`, §7).
@@ -113,9 +109,7 @@ parent writes each task in the `Agent` call's `prompt`). Content:
 ### 3.2 The agent call
 
 - Step name `survey`, model `models.survey` (default `sonnet`), access `read`, cwd the project clone
-  at `origin/<base>` (`cloneAtBase`), read roots the work directory, `readers: { model: readerModel, leadReadLines: 80 }`: a survey
-  agent left free to read did all its reading itself on its own model (eval `sd-approve`, 61k
-  characters, no reader call), so the limit routes bulk reading to the readers.
+  at `origin/<base>` (`cloneAtBase`), read roots the work directory, `readers: { model: readerModel }`.
 - Prompt `src/prompts/survey.md` (§3.4), vars: project vars, task block, acceptance criteria block,
   the `context` slot (an attached document, `None.` when empty), `judgeNotes` (§6), `maxChars`.
 - Output schema `{ brief: string, note: string }`.

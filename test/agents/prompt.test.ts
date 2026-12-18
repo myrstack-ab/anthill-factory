@@ -112,7 +112,6 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         context: 'None.',
         judgeNotes: 'None.',
         maxChars: '40,000',
-        leadReadLines: '80',
       },
       router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.' },
       plan: {

@@ -36,7 +36,7 @@ The `judge` step looked at the code before it accepted the task. `None.` when th
 
 ## How to work
 1. Read the task and its acceptance criteria. List the questions a designer of this change needs answered: which files and functions are involved, what their interfaces and data look like, which tests cover them, which conventions the change must follow, which documentation describes them.
-2. Delegate the reading to the `reader` agent (`Agent` tool, `subagent_type: "reader"`): one focused question per call, naming what to find and what to report; start several calls at once when the questions are independent. Your own `Read` is limited to {{leadReadLines}} lines per call, with `offset` and `limit`: use it only to check a detail a reader reported that the brief will rely on. `Grep` and `Glob` are yours to locate things.
+2. Delegate the reading to the `reader` agent (`Agent` tool, `subagent_type: "reader"`): one focused question per call, naming what to find and what to report; start several calls at once when the questions are independent. Read files yourself only to check a detail a reader reported that the brief will rely on, or for a small file.
 3. Start from the files and searches the judge examined, when there are any.
 4. Write the brief. Prefer precise references over prose.
 
