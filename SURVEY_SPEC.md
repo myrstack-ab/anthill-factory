@@ -4,8 +4,8 @@ This document specifies two related features of the Anthill Factory:
 
 - **Reader agents**: an agent step can delegate reading the project to cheap read-only subagents
   ("readers") that return distilled, cited summaries instead of raw file contents.
-- **The `survey` step**: in the `solution` flow, before `plan`, a mid-tier agent directs readers to
-  map the code a task touches and writes a **brief** — files, APIs, data shapes, tests, conventions
+- **The `survey` step**: in the `solution` flow, before `plan`, a cheap agent (Haiku by default, with
+  readers available) maps the code a task touches and writes a **brief** — files, APIs, data shapes, tests, conventions
   and doc sections, each with `path:line` references. `plan`, `sketch` and `implement` start from
   the brief instead of exploring the code from scratch.
 
@@ -23,6 +23,10 @@ final context averaged about 155k tokens. Every revision round explored again fr
 Plan quality decides the solution, so the plan model stays the strongest one. The saving comes from
 what enters its context: a brief of 10–25k characters made once per task by cheaper models, reused
 by every plan round, the sketch step and implement, with targeted reads for the rest.
+
+The survey runs on Haiku by default. In the eval (`sd-approve`, `sd-revise-1`) the brief cut the
+first plan call by 33–41%, but a Sonnet survey cost about as much as it saved ($0.21–0.22) and read
+the code itself instead of delegating to readers, even with its own reads limited to 80 lines.
 
 ## 2. Reader agents (runner)
 
@@ -108,7 +112,7 @@ parent writes each task in the `Agent` call's `prompt`). Content:
 
 ### 3.2 The agent call
 
-- Step name `survey`, model `models.survey` (default `sonnet`), access `read`, cwd the project clone
+- Step name `survey`, model `models.survey` (default `haiku`), access `read`, cwd the project clone
   at `origin/<base>` (`cloneAtBase`), read roots the work directory, `readers: { model: readerModel }`.
 - Prompt `src/prompts/survey.md` (§3.4), vars: project vars, task block, acceptance criteria block,
   the `context` slot (an attached document, `None.` when empty), `judgeNotes` (§6), `maxChars`.
@@ -240,7 +244,7 @@ With a brief, implement has no readers (§4.3).
 
 ## 7. Configuration
 
-- `models.survey` — the survey step's model, default `sonnet` (`DEFAULT_MODELS.survey`).
+- `models.survey` — the survey step's model, default `haiku` (`DEFAULT_MODELS.survey`).
 - `models.reader` — the reader agents' model, default `haiku` (`DEFAULT_MODELS.reader`).
   `readerModel(factory)` returns it. `reader` is not a step: it has no prompt `# Prompt` section, no
   transcript and no metrics entry of its own; its usage is part of its parent's call (§2.3).

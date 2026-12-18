@@ -31,7 +31,7 @@ export const EVAL_USER = 'U0EVALUSER';
 export const MAX_RUNS = 6;
 /** The model of each agent step unless `--models` overrides it (EVAL_SPEC.md B2). */
 export const DEFAULT_EVAL_MODELS: Readonly<Record<string, string>> = {
-  survey: 'sonnet',
+  survey: 'haiku',
   reader: 'haiku',
   plan: 'opus',
   implement: 'sonnet',

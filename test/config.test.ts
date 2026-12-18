@@ -304,8 +304,8 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel({ ...base, models: { ...base.models, investigate: 'opus' } }, 'investigate'), 'opus');
   });
 
-  it('survey defaults to sonnet and reader to haiku; both use a configured model (SURVEY_SPEC.md §7)', async () => {
-    assert.equal(stepModel(base, 'survey'), 'sonnet');
+  it('survey defaults to haiku and reader to haiku; both use a configured model (SURVEY_SPEC.md §7)', async () => {
+    assert.equal(stepModel(base, 'survey'), 'haiku');
     assert.equal(readerModel(base), 'haiku');
     const configured = { ...base, models: { ...base.models, survey: 'opus', reader: 'sonnet' } };
     assert.equal(stepModel(configured, 'survey'), 'opus');
@@ -316,7 +316,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'sonnet', reader: 'haiku' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', reader: 'haiku' });
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');

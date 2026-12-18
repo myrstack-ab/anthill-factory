@@ -113,7 +113,7 @@ describe('survey step (SURVEY_SPEC.md §3.2)', () => {
     assert.equal(normPath(req.cwd ?? ''), normPath(join(fx.home, 'repos', 'fake')));
     assert.deepEqual(req.readRoots, [ctx.work!.path]);
     assert.deepEqual(req.readers, { model: 'haiku' });
-    assert.equal(req.model, 'sonnet');
+    assert.equal(req.model, 'haiku');
     assert.match(req.prompt, /at most 40,000 characters/);
     assert.ok(dataBlocks(req.prompt, 'task')[0]?.includes(ctx.task.id));
   });

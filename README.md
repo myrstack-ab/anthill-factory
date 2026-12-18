@@ -69,7 +69,7 @@ it needs no public URL.
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
-| `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `sonnet`. |
+| `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |

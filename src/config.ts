@@ -196,7 +196,7 @@ export const DEFAULT_MODELS = {
   'sign-off': 'haiku',
   router: 'haiku',
   controller: 'sonnet',
-  survey: 'sonnet',
+  survey: 'haiku',
   reader: 'haiku',
 } as const;
 

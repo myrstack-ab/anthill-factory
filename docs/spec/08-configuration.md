@@ -18,7 +18,7 @@ models:                # model per agent step
   judge: sonnet
   review: sonnet
   implement: sonnet    # optional, default sonnet
-  survey: sonnet       # optional, default sonnet (the survey before plan, §4.5)
+  survey: haiku        # optional, default haiku (the survey before plan, §4.5)
   plan: opus           # optional, default opus
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
