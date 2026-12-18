@@ -10,6 +10,9 @@ import { specAttached } from './plan.js';
 import { notesText } from './session.js';
 
 /** What the `survey` agent returns (SURVEY_SPEC.md §3.2). */
+/** The most lines the survey agent may `Read` itself per call; bulk reading goes to the readers (SURVEY_SPEC.md §3.2). */
+export const SURVEY_LEAD_READ_LINES = 80;
+
 export const surveySchema = z.object({
   /** The brief from its `## Overview` heading on. */
   brief: z.string(),
@@ -85,7 +88,7 @@ export function createSurveyStep(options: SurveyOptions = {}): Step {
         access: 'read' as const,
         cwd: clone,
         readRoots: [work.path],
-        readers: { model: readerModel(ctx.factory) },
+        readers: { model: readerModel(ctx.factory), leadReadLines: SURVEY_LEAD_READ_LINES },
         schema: surveySchema,
         vars: {
           ...projectVars(ctx.project),
@@ -96,6 +99,7 @@ export function createSurveyStep(options: SurveyOptions = {}): Step {
           context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
           judgeNotes: judge === undefined ? 'None.' : notesText('judge', judge),
           maxChars: MAX_BRIEF_CHARS.toLocaleString('en-US'),
+          leadReadLines: String(SURVEY_LEAD_READ_LINES),
         },
       };
       const first = await callAgent(ctx, base);

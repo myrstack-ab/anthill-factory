@@ -181,6 +181,16 @@ export function agentToolDecision(input: unknown): { deny: string } | { input: R
   return { input: updated };
 }
 
+/**
+ * Why the lead agent's own `Read` is refused under `readers.leadReadLines` (SURVEY_SPEC.md §2.2): it
+ * passed no `limit`, or one above `max`. Undefined when the read is allowed.
+ */
+export function leadReadRefusal(input: unknown, max: number): string | undefined {
+  const limit = typeof input === 'object' && input !== null ? (input as Record<string, unknown>).limit : undefined;
+  if (typeof limit === 'number' && limit > 0 && limit <= max) return undefined;
+  return `read at most ${max} lines yourself (pass \`offset\` and \`limit\`); ask the \`${READER_AGENT}\` agent to read and summarise anything larger`;
+}
+
 function denyOutput(reason: string): HookJSONOutput {
   return {
     hookSpecificOutput: {
@@ -200,7 +210,7 @@ export function createGuardHook(
   cwd: string,
   readRoots: readonly string[] = [],
   writeRoots: readonly string[] = [],
-  options: { readers?: boolean } = {},
+  options: { readers?: boolean; leadReadLines?: number } = {},
 ): HookCallback {
   return async (input) => {
     try {
@@ -209,6 +219,10 @@ export function createGuardHook(
         const decision = agentToolDecision(input.tool_input);
         if ('deny' in decision) return denyOutput(decision.deny);
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: decision.input } };
+      }
+      if (options.leadReadLines !== undefined && input.tool_name === 'Read' && input.agent_id === undefined) {
+        const refused = leadReadRefusal(input.tool_input, options.leadReadLines);
+        if (refused !== undefined) return denyOutput(refused);
       }
       const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots, writeRoots);
       return reason === undefined ? {} : denyOutput(reason);
@@ -436,7 +450,10 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       const writeRoots = (req.writeRoots ?? []).map((root) => resolve(req.cwd!, root));
       sdkOptions.cwd = req.cwd;
       if (readRoots.length + writeRoots.length > 0) sdkOptions.additionalDirectories = [...readRoots, ...writeRoots];
-      const guard = createGuardHook(req.cwd, readRoots, writeRoots, { readers: req.readers !== undefined });
+      const guard = createGuardHook(req.cwd, readRoots, writeRoots, {
+        readers: req.readers !== undefined,
+        ...(req.readers?.leadReadLines !== undefined ? { leadReadLines: req.readers.leadReadLines } : {}),
+      });
       sdkOptions.hooks = { PreToolUse: [{ hooks: [guard] }] };
     }
 

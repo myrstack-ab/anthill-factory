@@ -219,8 +219,12 @@ export interface AgentRequest<T> {
   onAttempt?: (usage: AgentUsage) => void;
   /** Run in a named session. `resume: false` starts session `id`; `resume: true` continues it. */
   session?: { id: string; resume: boolean };
-  /** Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). Needs `cwd`. */
-  readers?: { model: string };
+  /**
+   * Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). Needs `cwd`. With
+   * `leadReadLines` the agent's own `Read` calls (not the readers') must pass a `limit` of at most
+   * that many lines, so bulk reading goes to the readers (§2.2).
+   */
+  readers?: { model: string; leadReadLines?: number };
 }
 
 /**

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import {
   ABORT_TOOL,
   agentToolDecision,
+  leadReadRefusal,
   createGuardHook,
   createSdkAgentRunner,
   deniedToolCall,
@@ -610,6 +611,25 @@ describe('SDK runner — reader agents (SURVEY_SPEC.md §2.2)', () => {
     assert.ok('deny' in agentToolDecision({ subagent_type: 'Explore' }));
     assert.ok('deny' in agentToolDecision(null));
     assert.deepEqual(agentToolDecision({ subagent_type: 'reader', prompt: 'q' }), { input: { subagent_type: 'reader', prompt: 'q', run_in_background: false } });
+  });
+
+  it('with leadReadLines: the lead agent reads at most that many lines per Read; readers are not limited', async () => {
+    const { options } = await runWith({ access: 'read', readers: { model: 'claude-haiku-5-5', leadReadLines: 80 } });
+    const hook = hookOf(options);
+    const file = join(dir, 'a.ts');
+    const whole = await fire(hook, 'Read', { file_path: file });
+    assert.equal(whole.hookSpecificOutput?.permissionDecision, 'deny');
+    assert.match(whole.hookSpecificOutput?.permissionDecisionReason ?? '', /at most 80 lines.*reader/);
+    assert.equal((await fire(hook, 'Read', { file_path: file, offset: 10, limit: 81 })).hookSpecificOutput?.permissionDecision, 'deny');
+    assert.deepEqual(await fire(hook, 'Read', { file_path: file, offset: 10, limit: 80 }), {});
+    assert.deepEqual(await fire(hook, 'Read', { file_path: file }, { agent_id: 'a1', agent_type: 'reader' }), {});
+  });
+
+  it('leadReadRefusal: a positive limit up to the maximum passes', () => {
+    assert.equal(leadReadRefusal({ limit: 40 }, 80), undefined);
+    assert.ok(leadReadRefusal({}, 80) !== undefined);
+    assert.ok(leadReadRefusal({ limit: 0 }, 80) !== undefined);
+    assert.ok(leadReadRefusal(null, 80) !== undefined);
   });
 });
 

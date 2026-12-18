@@ -158,7 +158,7 @@ export interface AgentCall<T> {
   /** Extra in-process tools (`AgentRequest.tools`). */
   tools?: SdkTool[];
   /** Read-only reader subagents the agent may delegate reading to (`AgentRequest.readers`, SURVEY_SPEC.md §2). */
-  readers?: { model: string };
+  readers?: { model: string; leadReadLines?: number };
   schema: z.ZodType<T>;
   /** Values for the `{{name}}` placeholders of the step's prompt file (and of `followup`'s prompt). */
   vars: Readonly<Record<string, string>>;
