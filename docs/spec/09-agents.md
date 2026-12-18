@@ -10,16 +10,29 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
-| `plan` | files (project clone; reads the work directory; writes only the draft directory) | `{ signoff: { needed: boolean; reason: string }; note: string }`; the design is the draft file `spec.md` (§4.5) |
+| `survey` | read (project clone; reads the work directory), reader agents | `{ brief: string; note: string }` (§4.5) |
+| `plan` | files (project clone; reads the work directory; writes only the draft directory), reader agents | `{ signoff: { needed: boolean; reason: string }; note: string }`; the design is the draft file `spec.md` (§4.5) |
 | `sketch` | files (round directory; reads the project clone), extra tool `preview` | `{ options: { n; file; title; summary; viewport? }[] }` (§4.5) |
 | `sign-off` | none (runs inside `plan-sign-off` and `sketch-sign-off`) | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
-| `implement` | write (worktree; reads the work directory) | `{ summary: string }` |
+| `implement` | write (worktree; reads the work directory); reader agents when the `brief` slot is empty | `{ summary: string }` |
 | `review` | read (worktree and the work directory) | §7.4 |
-| `investigate` | read (project clone) | `{ answer: string; sources: string[] }` (§4.2) |
+| `investigate` | read (project clone), reader agents | `{ answer: string; sources: string[] }` (§4.2) |
 
-Each agent step has a model in `factory.yml` `models`; `implement`, `plan`,
-`sketch`, `investigate`, `sign-off`, `router` and `controller` default to `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
+Each agent step has a model in `factory.yml` `models`; `implement`, `survey`, `plan`,
+`sketch`, `investigate`, `sign-off`, `router` and `controller` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
 `haiku` and `sonnet` when it names none.
+
+**Reader agents.** A request with `readers: { model }` gives its agent one
+subagent, `reader`: a read-only code reader (`Read`, `Glob`, `Grep`, the
+path rules of its parent) that answers one focused question about the
+repository with facts and `path:line` references. The parent starts one with
+the `Agent` tool, several in parallel when the questions are independent; the
+reader's answer is the tool's result, so the files it read stay out of the
+parent's context. Its system prompt is `src/prompts/reader.md` (a `# System`
+section only); its model is `models.reader` (default `haiku`). `survey`,
+`plan` and `investigate` have reader agents, and `implement` when the task
+has no brief (§4.5); `judge`, `sketch`, `review` and `implement` with a brief
+have none. Readers need `cwd`.
 
 Access levels grant these built-in tools; every level but `none` needs `cwd`:
 
@@ -48,12 +61,14 @@ interface AgentRequest<T> {
   timeoutMs?: number;                             // default: the project's step timeout
   onAttempt?: (usage: AgentUsage) => void;       // tokens and cost of each attempt (§4.4)
   session?: { id: string; resume: boolean };     // a named agent session (§9.1)
+  readers?: { model: string };                    // reader agents on this model (above); needs cwd
 }
 interface AgentActivity {
   tools: Record<string, number>;                 // tool_use blocks per tool name, all attempts
   reads: string[];                               // files read, in call order, duplicates kept: Read file_path
                                                  // values and the files of reading shell commands (§9.1)
   searches: string[];                            // `Grep <pattern> [in <path>]` / `Glob <pattern> [in <path>]`
+  delegated?: { reads: string[]; searches: string[] };  // the reader agents' reads and searches, once a reader used a tool
 }
 type AgentResult<T> =
   | { kind: 'ok'; output: T; costUsd: number; sessionId?: string; activity: AgentActivity }
@@ -65,4 +80,5 @@ interface AgentRunner { run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>; }
 A step maps `abort` and `error` to an `abort` step result. Prompts are
 markdown files under `src/prompts/`, one per step, with `{{name}}`
 placeholders; `plan-followup.md` and `implement-followup.md` hold the prompts
-of a resumed `plan` and `implement` call (§8 `agents.session`).
+of a resumed `plan` and `implement` call (§8 `agents.session`). `tools`,
+`reads` and `searches` are the main agent's; an `Agent` call counts in `tools`.

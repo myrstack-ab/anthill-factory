@@ -112,6 +112,10 @@ export interface ReportRow {
   /** Mean Read/read calls and re-reads in loop-back calls of plan and implement. */
   loopBackReads: number | null;
   loopBackRereads: number | null;
+  /** Mean reader agents started per case, over all its calls (SURVEY_SPEC.md §2.3). */
+  readerCalls: number | null;
+  /** Mean reader agents' cost per case; part of `cost`. */
+  readerCostUsd: number | null;
   /** Model entries (or, in a projection row, resumed calls) without rates. */
   unpriced: number;
 }
@@ -141,6 +145,9 @@ function row(scenario: string, label: string, results: CaseResult[], cost: (r: C
     implementLoopBackCost: mean(results.flatMap((r) => loopBackCalls(r, 'implement').map((c) => c.costUsd))),
     loopBackReads: mean(loopBack.map((c) => c.readCalls)),
     loopBackRereads: mean(loopBack.map((c) => c.rereads)),
+    // A result written before reader agents existed has neither field: it counts as none.
+    readerCalls: mean(results.map((r) => r.perCall.reduce((n, c) => n + (c.readerCalls ?? 0), 0))),
+    readerCostUsd: mean(results.map((r) => r.perCall.reduce((n, c) => n + (c.readerCostUsd ?? 0), 0))),
     unpriced: costs.reduce((n, c) => n + c.unpriced, 0),
   };
 }
@@ -255,11 +262,11 @@ function spreadText(s: Spread | null, format: (v: number) => string): string {
 function tableLines(rows: ReportRow[]): string[] {
   const split = (r: ReportRow, key: keyof CostSplit): string => money(r.split?.[key]);
   return [
-    '| Strategy | Cases | Completed | Final passed | Cost | In $ | Read $ | Write $ | Out $ | Tokens in | Cached | Tokens out | Wall | Plan loop-back $/call | Implement loop-back $/call | Loop-back reads | Loop-back re-reads |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+    '| Strategy | Cases | Completed | Final passed | Cost | In $ | Read $ | Write $ | Out $ | Tokens in | Cached | Tokens out | Wall | Plan loop-back $/call | Implement loop-back $/call | Loop-back reads | Loop-back re-reads | Reader calls | Reader $ |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|',
     ...rows.map(
       (r) =>
-        `| ${r.strategy}${r.unpriced > 0 ? ` (${r.unpriced} unpriced)` : ''} | ${r.cases} | ${r.completed} | ${r.finalPassed} | ${spreadText(r.cost, (v) => money(v))} | ${split(r, 'uncachedIn')} | ${split(r, 'cacheRead')} | ${split(r, 'cacheWrite')} | ${split(r, 'output')} | ${spreadText(r.tokensIn, tokens)} | ${pct(r.cachedShare)} | ${spreadText(r.tokensOut, tokens)} | ${spreadText(r.wallMs, minutes)} | ${money(r.planLoopBackCost)} | ${money(r.implementLoopBackCost)} | ${fixed(r.loopBackReads)} | ${fixed(r.loopBackRereads)} |`,
+        `| ${r.strategy}${r.unpriced > 0 ? ` (${r.unpriced} unpriced)` : ''} | ${r.cases} | ${r.completed} | ${r.finalPassed} | ${spreadText(r.cost, (v) => money(v))} | ${split(r, 'uncachedIn')} | ${split(r, 'cacheRead')} | ${split(r, 'cacheWrite')} | ${split(r, 'output')} | ${spreadText(r.tokensIn, tokens)} | ${pct(r.cachedShare)} | ${spreadText(r.tokensOut, tokens)} | ${spreadText(r.wallMs, minutes)} | ${money(r.planLoopBackCost)} | ${money(r.implementLoopBackCost)} | ${fixed(r.loopBackReads)} | ${fixed(r.loopBackRereads)} | ${fixed(r.readerCalls)} | ${money(r.readerCostUsd)} |`,
     ),
   ];
 }

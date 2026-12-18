@@ -30,7 +30,9 @@ import {
   withoutDataBlocks,
   writeThread,
 } from '../fixture.js';
-import type { AgentScript, Fixture, ScriptedAgents, TaskRunContext } from '../fixture.js';
+import type { AgentScript, AnyAgentResult, Fixture, ScriptedAgents, TaskRunContext } from '../fixture.js';
+import { readSession } from '../../src/work/sessions.js';
+import { createWorkDir } from '../../src/work/workdir.js';
 import type { ProjectConfig } from '../../src/config.js';
 
 let fx: Fixture;
@@ -476,5 +478,28 @@ describe('judge — may revise the description and the acceptance criteria (spec
       'judge: description revised',
       'judge: auto yes',
     ]);
+  });
+});
+
+describe('judge — its reads seed the survey (SURVEY_SPEC.md §6)', () => {
+  it('an ok call writes the judge session record, not resumable, with its reads and searches', async () => {
+    const taskId = await fileTask();
+    const ctx = await newRun(fx, { taskId });
+    ctx.work = createWorkDir(fx.home, taskId);
+    ctx.factory = factoryConfig(fx);
+    const answer = judged(true);
+    ctx.agents = scriptedAgents().queue('judge', {
+      ...(answer as AnyAgentResult & { kind: 'ok' }),
+      sessionId: 'judge-session',
+      activity: { tools: { Read: 1, Grep: 1 }, reads: ['src/greet.js', 'src/greet.js'], searches: ['Grep greet'] },
+    });
+    assert.deepEqual(await createJudgeStep({ remote: fx.origin }).run(ctx), { kind: 'continue' });
+    const record = await readSession(ctx.work, 'judge');
+    assert.ok(record);
+    assert.equal(record.id, 'judge-session');
+    assert.equal(record.resumable, false);
+    assert.deepEqual(record.reads, ['src/greet.js']);
+    assert.deepEqual(record.searches, ['Grep greet']);
+    assert.equal(normPath(record.cwd), normPath(repoPath(fx.home, 'fake')));
   });
 });

@@ -417,6 +417,8 @@ export function scriptedAgents(): ScriptedAgents {
       const request = req as unknown as AnyAgentRequest;
       // An unqueued router call answers `change` and is left out of `calls`: tests that do not care about routing stay as they are.
       if (req.step === 'router' && !queues.get('router')?.length) return okResult({ type: 'change', reason: 'default' }, 0) as AgentResult<T>;
+      // Likewise an unqueued survey call writes `SURVEY_BRIEF`: tests that do not care about the brief stay as they are.
+      if (req.step === 'survey' && !queues.get('survey')?.length) return surveyed() as AgentResult<T>;
       calls.push(request);
       const next = queues.get(req.step)?.shift();
       if (next === undefined) throw new Error(`scripted agents: no result queued for step ${req.step}`);
@@ -425,6 +427,34 @@ export function scriptedAgents(): ScriptedAgents {
     },
   };
   return agents;
+}
+
+/** A marker only the brief carries. */
+export const BRIEF_MARKER = 'BRIEF-MARKER-c41a';
+
+/** A brief that passes the harness checks (SURVEY_SPEC.md §3.3): every section, short. */
+export const SURVEY_BRIEF = [
+  '## Overview',
+  `greet() in src/greet.js:1-3 returns the greeting. ${BRIEF_MARKER}`,
+  '## Files',
+  '- `src/greet.js` — the greeting',
+  '## Interfaces',
+  '`module.exports = function greet()` src/greet.js:1',
+  '## Data',
+  'None.',
+  '## Tests',
+  '- `tests/greet.test.js` — asserts greet() returns a string; run with `node run-tests.js`',
+  '## Conventions',
+  'CommonJS modules, src/greet.js:1',
+  '## Docs',
+  '- `README.md` — title only',
+  '## Gaps',
+  'None.',
+].join('\n');
+
+/** The `survey` agent's answer: `{ brief, note }`, a quiet note by default. */
+export function surveyed(brief = SURVEY_BRIEF, note = ''): AnyAgentResult {
+  return okResult({ brief, note }, 0);
 }
 
 /** The `router` agent's answer. */

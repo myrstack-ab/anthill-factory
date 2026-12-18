@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import { basename, join } from 'node:path';
 
 import type { SessionStrategy } from '../../src/config.js';
-import { createImplementStep, implementStep } from '../../src/steps/implement.js';
-import { chooseSession, notesText, NOTES_MAX_ENTRIES } from '../../src/steps/session.js';
+import { renderBrief } from '../../src/steps/brief.js';
+import { createImplementStep, implementStep, READING_RULE } from '../../src/steps/implement.js';
+import { chooseSession, notesEntries, notesText, NOTES_MAX_ENTRIES } from '../../src/steps/session.js';
 import type { SessionChoice } from '../../src/steps/session.js';
 import { readSession, writeSession } from '../../src/work/sessions.js';
 import type { SessionRecord } from '../../src/work/sessions.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import {
   addWorkspace,
+  BRIEF_MARKER,
   dataBlocks,
   factoryConfig,
   hasPlaceholder,
@@ -20,6 +22,7 @@ import {
   normPath,
   okResult,
   scriptedAgents,
+  SURVEY_BRIEF,
 } from '../fixture.js';
 import type { AgentScript, Fixture, ScriptedAgents, TaskRunContext } from '../fixture.js';
 
@@ -56,6 +59,8 @@ interface Options {
   now?: Date;
   /** `agents.warm-minutes`. */
   warmMinutes?: number;
+  /** Fill the `brief` slot, made at the worktree's base commit. */
+  brief?: boolean;
 }
 
 async function runImplement(strategy: SessionStrategy | undefined, options: Options = {}): Promise<{ ctx: TaskRunContext; agents: ScriptedAgents }> {
@@ -67,6 +72,7 @@ async function runImplement(strategy: SessionStrategy | undefined, options: Opti
   if (options.findings !== undefined) ctx.findings = options.findings;
   ctx.rewinds = options.rewinds ?? 0;
   const n = Number(basename(ctx.run.path));
+  if (options.brief === true) await ctx.work.write('brief', renderBrief(ctx.task.id, workspace.baseSha, new Date(), SURVEY_BRIEF));
   if (options.record !== undefined) {
     await writeSession(ctx.work, 'implement', {
       id: 'session-attempt-1',
@@ -246,5 +252,50 @@ describe('chooseSession and notesText (EVAL_SPEC.md A1, A6)', () => {
     assert.equal(lines.length, NOTES_MAX_ENTRIES + 1);
     assert.equal(lines.at(-1), '… and 2 more');
     assert.deepEqual(dataBlocks(notesText('plan', { ...record, reads: [] }), 'previous-reads'), ['(none)']);
+  });
+
+  it("notesText: the readers' reads and searches under their own line (SURVEY_SPEC.md §2.3)", () => {
+    const withReaders: SessionRecord = { ...record, delegated: { reads: ['src/b.ts'], searches: ['Grep z'] } };
+    assert.deepEqual((dataBlocks(notesText('plan', withReaders), 'previous-reads')[0] ?? '').split('\n'), ['a', 'Read by reader agents:', 'src/b.ts', 'Grep z']);
+    const onlyReaders: SessionRecord = { ...record, reads: [], delegated: { reads: ['src/b.ts'], searches: [] } };
+    assert.deepEqual((dataBlocks(notesText('plan', onlyReaders), 'previous-reads')[0] ?? '').split('\n'), ['Read by reader agents:', 'src/b.ts']);
+  });
+
+  it('notesEntries: the cap counts own and delegated entries together', () => {
+    const full = { reads: Array.from({ length: NOTES_MAX_ENTRIES - 1 }, (_, i) => `f${i}`), searches: [], delegated: { reads: ['d1', 'd2', 'd3'], searches: [] } };
+    const lines = notesEntries(full);
+    assert.deepEqual(lines.slice(-3), ['Read by reader agents:', 'd1', '… and 2 more']);
+  });
+});
+
+describe('implement — the brief (SURVEY_SPEC.md §4.3, §4.4)', () => {
+  it('with a brief: the prompt carries it, without a drift line at the base commit; no reader agents, no reading section', async () => {
+    const { agents } = await runImplement('cold', { brief: true });
+    const req = agents.calls[0]!;
+    assert.equal(hasPlaceholder(req.prompt), false);
+    const [brief] = dataBlocks(req.prompt, 'brief');
+    assert.ok(brief?.includes(BRIEF_MARKER), req.prompt);
+    assert.ok(!req.prompt.includes('Files changed on the base'));
+    assert.equal(req.readers, undefined);
+    assert.ok(!req.prompt.includes('## Reading the code'));
+    assert.match(req.prompt, /do not `cat` whole files the brief already describes/);
+  });
+
+  it('without a brief: brief None., reader agents on models.reader and the reading section', async () => {
+    const { agents } = await runImplement('cold');
+    const req = agents.calls[0]!;
+    assert.equal(hasPlaceholder(req.prompt), false);
+    assert.deepEqual(dataBlocks(req.prompt, 'brief'), []);
+    assert.deepEqual(req.readers, { model: 'haiku' });
+    assert.ok(req.prompt.includes(`${READING_RULE}## How to work`), req.prompt);
+  });
+
+  it('a warm follow-up carries the brief too', async () => {
+    const { agents } = await runImplement('warm', { findings: FINDINGS, record: 'here', rewinds: 1, brief: true });
+    const req = agents.calls[0]!;
+    assert.equal(req.session?.resume, true);
+    assert.equal(hasPlaceholder(req.prompt), false);
+    assert.ok(dataBlocks(req.prompt, 'brief')[0]?.includes(BRIEF_MARKER));
+    assert.equal(req.readers, undefined);
   });
 });

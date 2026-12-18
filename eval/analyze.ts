@@ -32,6 +32,10 @@ export interface CallRow {
   cacheWriteIn: number;
   toolCalls: number;
   readCalls: number;
+  /** Reader agents the call started (SURVEY_SPEC.md §2.3). */
+  readerCalls: number;
+  /** The reader agents' cost; null when the transcript does not tell it. */
+  readerCostUsd: number | null;
   distinctReads: number;
   /** Distinct files of this call also read by the previous call of the step. */
   overlap: number;
@@ -131,6 +135,8 @@ export function rowsForStep(step: AnalyzedStep, calls: { run: number; round: num
       cacheWriteIn: u.cacheWriteIn,
       toolCalls: call.toolCalls,
       readCalls: call.readCalls,
+      readerCalls: call.readerCalls,
+      readerCostUsd: call.readerCostUsd,
       distinctReads: distinct.length,
       overlap,
       rereads,
@@ -245,12 +251,12 @@ export function renderAnalysis(analysis: Analysis): string {
   }
   for (const task of analysis.tasks) {
     lines.push(`## ${task.task}`, '');
-    lines.push('| Step | Run | Call | Cost | Read $ | Write $ | Out $ | Tokens in | Cache read | Tokens out | Tools | Reads | Distinct | Overlap prev | Re-reads | Re-read share |');
-    lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+    lines.push('| Step | Run | Call | Cost | Read $ | Write $ | Out $ | Tokens in | Cache read | Tokens out | Tools | Reads | Readers | Reader $ | Distinct | Overlap prev | Re-reads | Re-read share |');
+    lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of task.calls) {
       const cacheShare = r.tokensIn > 0 ? percent(r.cacheReadIn / r.tokensIn) : '—';
       lines.push(
-        `| ${r.step} | ${r.run} | ${label(r)}${r.complete ? '' : ' (incomplete)'} | ${money(r.costUsd)} | ${splitCells(r.split)} | ${kTokens(r.tokensIn)} | ${cacheShare} | ${kTokens(r.tokensOut)} | ${r.toolCalls} | ${r.readCalls} | ${r.distinctReads} | ${r.attempt > 1 ? r.overlap : '—'} | ${r.rereads} | ${r.attempt > 1 ? percent(r.rereadShare) : '—'} |`,
+        `| ${r.step} | ${r.run} | ${label(r)}${r.complete ? '' : ' (incomplete)'} | ${money(r.costUsd)} | ${splitCells(r.split)} | ${kTokens(r.tokensIn)} | ${cacheShare} | ${kTokens(r.tokensOut)} | ${r.toolCalls} | ${r.readCalls} | ${r.readerCalls} | ${money(r.readerCostUsd)} | ${r.distinctReads} | ${r.attempt > 1 ? r.overlap : '—'} | ${r.rereads} | ${r.attempt > 1 ? percent(r.rereadShare) : '—'} |`,
       );
     }
     lines.push('');

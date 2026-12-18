@@ -5,14 +5,15 @@ import type { WorkDir } from './workdir.js';
 
 /**
  * The session record of a task (EVAL_SPEC.md A3): `<home>/work/<ID>/sessions.json` holds, per step
- * (`plan`, `implement`), the last `ok` agent call of that step — its SDK session id, its cwd, and
- * the files and searches it used. The `warm` strategy resumes the session; `notes` names the files.
+ * (`judge`, `plan`, `implement`), the last `ok` agent call of that step — its SDK session id, its cwd,
+ * and the files and searches it used. The `warm` strategy resumes the session; `notes` names the
+ * files; `survey` starts from the files `judge` examined (SURVEY_SPEC.md §6).
  * `resetFrom` removes a step's record when the step runs again from scratch; the exit routine
  * deletes the file when a run completes or discards the task.
  */
 
 /** The steps whose calls are recorded. */
-export const SESSION_STEPS = ['plan', 'implement'] as const;
+export const SESSION_STEPS = ['judge', 'plan', 'implement'] as const;
 export type SessionStep = (typeof SESSION_STEPS)[number];
 
 export interface SessionRecord {
@@ -32,6 +33,8 @@ export interface SessionRecord {
   reads: string[];
   /** `AgentActivity.searches` of the call. */
   searches: string[];
+  /** The reads (de-duplicated) and searches of the reader agents the call delegated to; absent when none ran a tool. */
+  delegated?: { reads: string[]; searches: string[] };
   /** ISO time the call ended. */
   at: string;
 }
@@ -90,7 +93,7 @@ export function distinct(values: readonly string[]): string[] {
 
 /**
  * The record of an `ok` call, or undefined when the SDK reported no session id. `reads` is the
- * activity's reads de-duplicated; `resumable` is the caller's: whether the call ran in the named
+ * activity's reads de-duplicated, `delegated` its readers' reads and searches likewise; `resumable` is the caller's: whether the call ran in the named
  * session the SDK reported.
  */
 export function sessionRecord(
@@ -108,6 +111,9 @@ export function sessionRecord(
     ...(where.attempt !== undefined ? { attempt: where.attempt } : {}),
     reads: distinct(call.activity.reads),
     searches: [...call.activity.searches],
+    ...(call.activity.delegated !== undefined
+      ? { delegated: { reads: distinct(call.activity.delegated.reads), searches: [...call.activity.delegated.searches] } }
+      : {}),
     at: at.toISOString(),
   };
 }

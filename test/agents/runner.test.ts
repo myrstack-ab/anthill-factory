@@ -7,12 +7,16 @@ import { z } from 'zod';
 
 import {
   ABORT_TOOL,
+  agentToolDecision,
   createGuardHook,
   createSdkAgentRunner,
   deniedToolCall,
   FACTORY_SERVER,
   factoryToolName,
+  isModel,
   READ_TOOLS,
+  READER_AGENT,
+  readerCost,
   toolsFor,
 } from '../../src/agents/runner.js';
 import type { SdkAgentRunnerOptions } from '../../src/agents/runner.js';
@@ -536,5 +540,140 @@ describe('SDK runner — session id, activity and usage detail (EVAL_SPEC.md A2)
     const usage = usages[0]!;
     assert.deepEqual([usage.uncachedIn, usage.cacheReadIn, usage.cacheWriteIn, usage.tokensIn, usage.tokensOut], [20, 400, 60, 480, 10]);
     assert.equal(usage.costUsd, null);
+  });
+});
+
+// ---- reader agents (SURVEY_SPEC.md §2) ----
+
+describe('SDK runner — reader agents (SURVEY_SPEC.md §2.2)', () => {
+  const hookOf = (options: Options | undefined): HookCallback => {
+    const hook = options?.hooks?.PreToolUse?.[0]?.hooks[0];
+    assert.ok(hook, 'the guard hook is installed');
+    return hook;
+  };
+  const fire = (hook: HookCallback, tool_name: string, tool_input: unknown, extra: Record<string, unknown> = {}) =>
+    hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 't', session_id: 's', transcript_path: 'x', cwd: dir, ...extra } as HookInput, 't', {
+      signal: new AbortController().signal,
+    }) as Promise<{ hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> } }>;
+
+  it('with readers: the Agent tool is offered and allowed, and agents.reader carries the read tools, the model and the reader prompt', async () => {
+    const { result, options } = await runWith({ access: 'read', readers: { model: 'claude-haiku-5-5' } });
+    assert.equal(result.kind, 'ok', JSON.stringify(result));
+    assert.deepEqual(options?.tools, ['Read', 'Glob', 'Grep', 'Agent']);
+    assert.deepEqual(options?.allowedTools, ['Read', 'Glob', 'Grep', 'Agent', ABORT_TOOL]);
+    const reader = options?.agents?.[READER_AGENT];
+    assert.ok(reader);
+    assert.deepEqual(reader.tools, ['Read', 'Glob', 'Grep']);
+    assert.equal(reader.model, 'claude-haiku-5-5');
+    assert.match(reader.prompt, /read-only code reader/);
+    assert.match(reader.prompt, /path:line/);
+    assert.ok(reader.description.length > 0 && !reader.description.includes('\n'));
+  });
+
+  it('without readers: no Agent tool and no agents option', async () => {
+    const { options } = await runWith({ access: 'read' });
+    assert.deepEqual(options?.tools, ['Read', 'Glob', 'Grep']);
+    assert.ok(!options?.allowedTools?.includes('Agent'));
+    assert.equal(options?.agents, undefined);
+  });
+
+  it('readers without a working directory are an error before any SDK call', async () => {
+    const { result, calls } = await runWith({ access: 'none', cwd: undefined, readers: { model: 'haiku' } });
+    assert.deepEqual(result, { kind: 'error', message: 'agent step sketch: reader agents need a working directory' });
+    assert.equal(calls.length, 0);
+  });
+
+  it('the hook runs a reader in the foreground: run_in_background false, no model, isolation or name', async () => {
+    const hook = hookOf((await runWith({ access: 'read', readers: { model: 'haiku' } })).options);
+    const out = await fire(hook, 'Agent', { subagent_type: 'reader', description: 'd', prompt: 'q', run_in_background: true, model: 'opus', isolation: 'worktree', name: 'r1' });
+    assert.equal(out.hookSpecificOutput?.permissionDecision, 'allow');
+    assert.deepEqual(out.hookSpecificOutput?.updatedInput, { subagent_type: 'reader', description: 'd', prompt: 'q', run_in_background: false });
+  });
+
+  it('the hook refuses another agent type, naming the reader agent', async () => {
+    const hook = hookOf((await runWith({ access: 'read', readers: { model: 'haiku' } })).options);
+    for (const input of [{ subagent_type: 'general-purpose', prompt: 'q' }, { prompt: 'q' }]) {
+      const out = await fire(hook, 'Agent', input);
+      assert.equal(out.hookSpecificOutput?.permissionDecision, 'deny');
+      assert.match(out.hookSpecificOutput?.permissionDecisionReason ?? '', /`reader`/);
+    }
+  });
+
+  it("a reader's Read outside cwd and the read roots is refused; inside a read root it is allowed", async () => {
+    const hook = hookOf((await runWith({ access: 'read', readRoots: [CLONE], readers: { model: 'haiku' } })).options);
+    const reader = { agent_id: 'a1', agent_type: 'reader' };
+    assert.equal((await fire(hook, 'Read', { file_path: OUTSIDE }, reader)).hookSpecificOutput?.permissionDecision, 'deny');
+    assert.deepEqual(await fire(hook, 'Read', { file_path: join(CLONE, 'src', 'a.ts') }, reader), {});
+  });
+
+  it('agentToolDecision: the decision for an Agent input', () => {
+    assert.ok('deny' in agentToolDecision({ subagent_type: 'Explore' }));
+    assert.ok('deny' in agentToolDecision(null));
+    assert.deepEqual(agentToolDecision({ subagent_type: 'reader', prompt: 'q' }), { input: { subagent_type: 'reader', prompt: 'q', run_in_background: false } });
+  });
+});
+
+describe('SDK runner — reader accounting (SURVEY_SPEC.md §2.3)', () => {
+  const assistant = (id: string, parent: string | null, usage: [number, number, number, number], blocks: { name: string; input: Record<string, unknown> }[] = []) => ({
+    type: 'assistant',
+    session_id: SESSION,
+    parent_tool_use_id: parent,
+    message: {
+      id,
+      content: blocks.map((b, i) => ({ type: 'tool_use', id: `${id}-${i}`, name: b.name, input: b.input })),
+      usage: { input_tokens: usage[0], cache_read_input_tokens: usage[1], cache_creation_input_tokens: usage[2], output_tokens: usage[3] },
+    },
+  });
+  const result = (modelUsage: Record<string, unknown>) => ({
+    type: 'result',
+    subtype: 'success',
+    session_id: SESSION,
+    structured_output: { ok: true },
+    total_cost_usd: 0.5,
+    modelUsage,
+  });
+
+  it('start and end tokens are the main agent’s; readerCalls and readerCostUsd come from the Agent calls and the other models', async () => {
+    const stream = [
+      assistant('m1', null, [10, 1000, 0, 5], [{ name: 'Agent', input: { subagent_type: 'reader', prompt: 'q1' } }, { name: 'Agent', input: { subagent_type: 'reader', prompt: 'q2' } }]),
+      assistant('r1', 'm1-0', [5, 0, 9000, 50], [{ name: 'Read', input: { file_path: 'src/a.ts' } }]),
+      assistant('r2', 'm1-1', [5, 0, 7000, 60]),
+      assistant('m2', null, [20, 2000, 100, 30]),
+      result({
+        'claude-opus-5-5': { inputTokens: 30, cacheReadInputTokens: 3000, cacheCreationInputTokens: 100, outputTokens: 35, costUSD: 0.4 },
+        'claude-haiku-5-5': { inputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 16000, outputTokens: 110, costUSD: 0.1 },
+      }),
+    ];
+    const { result: res, usages } = await runSession([stream], { access: 'read', model: 'opus', readers: { model: 'haiku' } });
+    assert.ok(res.kind === 'ok', JSON.stringify(res));
+    const usage = usages[0]!;
+    assert.equal(usage.startTokens, 1010);
+    assert.equal(usage.endTokens, 2150);
+    // Token totals are every model's, as the result reports them.
+    assert.equal(usage.tokensIn, 30 + 3000 + 100 + 10 + 16000);
+    assert.equal(usage.tokensOut, 145);
+    assert.equal(usage.readerCalls, 2);
+    assert.equal(usage.toolCalls, 2);
+    assert.equal(usage.readCalls, 0);
+    assert.ok(Math.abs((usage.readerCostUsd ?? -1) - 0.1) < 1e-9);
+    assert.equal(usage.costUsd, 0.5);
+    assert.deepEqual(res.activity.delegated, { reads: ['src/a.ts'], searches: [] });
+    assert.deepEqual(res.activity.tools, { Agent: 2 });
+  });
+
+  it('readerCostUsd is null without modelUsage, 0 with only the request model', async () => {
+    const none = await runSession([[assistant('m1', null, [1, 1, 1, 1]), result({})]], {});
+    assert.equal(none.usages[0]!.readerCostUsd, null);
+    assert.equal(none.usages[0]!.readerCalls, 0);
+    const own = await runSession([[result({ 'claude-sonnet-5-5': { inputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 1, costUSD: 0.2 } })]], {});
+    assert.equal(own.usages[0]!.readerCostUsd, 0);
+  });
+
+  it('isModel and readerCost: an alias matches its full model id', () => {
+    assert.ok(isModel('claude-opus-5-5', 'opus'));
+    assert.ok(isModel('claude-haiku-5-5', 'claude-haiku-5-5'));
+    assert.ok(!isModel('claude-haiku-5-5', 'opus'));
+    assert.equal(readerCost(undefined, 'opus'), null);
+    assert.equal(readerCost({ 'claude-opus-5-5': { costUSD: 1 }, 'claude-haiku-5-5': { costUSD: 0.25 } }, 'opus'), 0.25);
   });
 });

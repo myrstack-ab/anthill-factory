@@ -163,6 +163,7 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
         await mkdir(roundDir(ctx.work!, 1), { recursive: true });
         await writeFile(join(roundDir(ctx.work!, 1), 'stale.txt'), 'old', 'utf8');
         await ctx.work!.write('context', 'CONTEXT-SLOT-MARKER-77aa');
+        await ctx.work!.write('brief', '## Overview\nBRIEF-SKETCH-MARKER-3e1d\n');
         await ctx.work!.write('spec', '# Spec\n\n## Summary\nSPEC-SLOT-MARKER-5f20\n');
       },
     });
@@ -180,6 +181,7 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
     assert.equal(normPath(req.cwd ?? ''), normPath(roundDir(run.ctx.work!, 1)));
     assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(repoPath(fx.home, 'fake'))]);
     assert.deepEqual((req.tools ?? []).map((t) => t.name), ['preview']);
+    assert.equal(req.readers, undefined, 'no reader agents (SURVEY_SPEC.md §4.2)');
     assert.equal(req.model, 'sonnet', 'models.sketch is not configured: the default applies');
     assert.equal(existsSync(join(roundDir(run.ctx.work!, 1), 'stale.txt')), false);
   });
@@ -192,6 +194,7 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
     assert.equal(dataBlocks(req.prompt, 'criteria').length, 1);
     assert.match(dataBlocks(req.prompt, 'plan')[0] ?? '', /sketch: options/);
     assert.equal(dataBlocks(req.prompt, 'context')[0], 'CONTEXT-SLOT-MARKER-77aa');
+    assert.equal(dataBlocks(req.prompt, 'brief')[0], '## Overview\nBRIEF-SKETCH-MARKER-3e1d', 'the brief (SURVEY_SPEC.md §4.2)');
     assert.ok(req.prompt.includes(roundDir(run.ctx.work!, 1)));
     assert.match(req.prompt, /2 to 4 options/);
     assert.match(req.prompt, /This is the first round/);

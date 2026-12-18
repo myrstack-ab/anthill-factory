@@ -10,7 +10,7 @@ import { makeTmpDir, removeTmpDir } from '../tmp.js';
 function call(step: string, attempt: number, resumed: boolean, costUsd: number, firstCacheReadIn = 0, model = 'claude-sonnet-5-5'): PerCall {
   // One model entry worth costUsd at the sonnet table rates: output tokens only ($10 / MTok).
   const models = [{ model, uncachedIn: 0, cacheReadIn: 0, cacheWrite5mIn: 0, cacheWrite1hIn: 0, tokensOut: Math.round(costUsd * 100_000), costUsd: null }];
-  return { step, run: 1, attempt, resumed, costUsd, tokensIn: 1000, tokensOut: 100, readCalls: 4, rereads: 2, firstCacheReadIn, model, models };
+  return { step, run: 1, attempt, resumed, costUsd, tokensIn: 1000, tokensOut: 100, readCalls: 4, readerCalls: 1, readerCostUsd: 0.05, rereads: 2, firstCacheReadIn, model, models };
 }
 
 function result(scenario: string, strategy: CaseResult['strategy'], costUsd: number, perCall: PerCall[], overrides: Partial<CaseResult> = {}): CaseResult {
@@ -87,6 +87,9 @@ describe('report', () => {
     assert.equal(cold.cachedShare, 0.6);
     assert.equal(cold.loopBackReads, 4);
     assert.equal(cold.loopBackRereads, 2);
+    // Two calls per case, each with one reader call worth $0.05.
+    assert.equal(cold.readerCalls, 2);
+    assert.ok(Math.abs(cold.readerCostUsd! - 0.1) < 1e-9);
     // Split at the sonnet table: each call's output tokens are worth its cost.
     assert.ok(Math.abs(cold.split!.output - 2) < 1e-9);
     assert.equal(cold.split!.cacheRead, 0);
@@ -94,6 +97,15 @@ describe('report', () => {
     assert.ok(Math.abs(rows[2]!.cost!.mean - (1 + 0.48)) < 1e-9);
     assert.ok(Math.abs(rows[4]!.cost!.mean - (3 + 0.78)) < 1e-9);
     assert.equal(rows[2]!.unpriced, 0);
+  });
+
+  it('a result without reader fields counts no reader calls', () => {
+    const legacy = call('implement', 1, false, 1) as Partial<PerCall>;
+    delete legacy.readerCalls;
+    delete legacy.readerCostUsd;
+    const [row] = strategyRows('old', [result('old', 'cold', 1, [legacy as PerCall])]);
+    assert.equal(row!.readerCalls, 0);
+    assert.equal(row!.readerCostUsd, 0);
   });
 
   it('renders per-scenario tables, totals, and lists problems and untriggered faults', () => {
@@ -109,6 +121,8 @@ describe('report', () => {
     assert.match(md, /## Totals across scenarios/);
     assert.match(md, /\| cold 5m \| 2 \| 1 \| 1 \| \$3\.00 \(\$2\.00–\$4\.00\) \| \$0\.00 \| \$0\.00 \| \$0\.00 \| \$2\.00 \|/);
     assert.match(md, /\| warm 5m \(cache expired, projected\) \| 1 \| 1 \| 1 \| \$1\.48 \|/);
+    assert.match(md, /\| Reader calls \| Reader \$ \|\n/);
+    assert.match(md, /\| cold 5m \|[^\n]*\| 2\.0 \| \$0\.10 \|\n/);
     assert.match(md, /## Prices/);
     assert.match(md, /- claude-sonnet-5-5: in 2, cache read 0\.1, write 5m 2\.5, write 1h 4, out 10 \$\/MTok \(table, 0 calls\)/);
     assert.match(md, /- case-0: t1/);

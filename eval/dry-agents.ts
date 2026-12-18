@@ -4,13 +4,14 @@ import { dirname, join } from 'node:path';
 import type { CacheTtl } from '../src/config.js';
 import type { AgentUsage } from '../src/metrics.js';
 import type { AgentActivity, AgentRequest, AgentResult, AgentRunner } from '../src/types.js';
+import { BRIEF_SECTIONS } from '../src/steps/brief.js';
 import { parseSpecSlot, renderSpecSlot } from '../src/work/slots.js';
 import { tableRates } from './prices.js';
 import { EVAL_DIR } from './scenarios.js';
 import type { Scenario } from './scenarios.js';
 
 // Scripted agents for `run --dry-agents` (EVAL_SPEC.md B1): they exercise the whole harness loop
-// without a model. `plan` writes a spec, `sign-off` reads the scripted answer, `implement` writes a
+// without a model. `survey` writes a brief through a reader agent, `plan` writes a spec, `sign-off` reads the scripted answer, `implement` writes a
 // naive change on its first attempt when the scenario has hidden checks (so a fault triggers) and
 // the reference change after, `review` passes. Each call appends a synthetic SDK transcript and
 // reports usage, so metrics, transcripts and the case result have real-shaped data.
@@ -177,7 +178,10 @@ export async function implementReference(fixture: Scenario['fixture'], cwd: stri
 
 // ---- the runner ----
 
-const DRY_MODEL = { plan: 'claude-opus-5-5', implement: 'claude-sonnet-5-5', review: 'claude-sonnet-5-5', 'sign-off': 'claude-haiku-5-5' } as Record<string, string>;
+/** The model of the scripted reader agents. */
+const DRY_READER_MODEL = 'claude-haiku-5-5';
+
+const DRY_MODEL = { survey: 'claude-sonnet-5-5', plan: 'claude-opus-5-5', implement: 'claude-sonnet-5-5', review: 'claude-sonnet-5-5', 'sign-off': 'claude-haiku-5-5' } as Record<string, string>;
 
 /** The last `"text": "…"` of the messages block in a sign-off prompt: the scripted answer. */
 export function lastAnswerText(prompt: string): string {
@@ -218,10 +222,24 @@ async function writePlanDraft(req: AgentRequest<unknown>, call: number): Promise
   return { signoff: { needed: true, reason: 'A new command.' }, note: `dry plan call ${call}` };
 }
 
+/** The scripted `survey` answer: a brief with every section of `BRIEF_SECTIONS`, citing the files a reader read. */
+export function dryBrief(files: readonly string[]): { brief: string; note: string } {
+  const body: Record<string, string> = {
+    Overview: 'Dry survey: the change touches the CLI entry point and its tests.',
+    Files: files.map((file) => `- \`${file}:1\` — read by the dry reader`).join('\n'),
+  };
+  return {
+    brief: BRIEF_SECTIONS.map((section) => `## ${section}\n${body[section] ?? 'None.'}`).join('\n\n'),
+    note: `dry survey of ${files.length} files`,
+  };
+}
+
 interface DryCall {
   output: unknown;
   /** Files the scripted call "reads", relative to its cwd. */
   reads: string[];
+  /** Files one reader agent of the call reads, relative to its cwd; the call must have `readers`. */
+  readerReads?: string[];
 }
 
 /**
@@ -234,6 +252,10 @@ export function createDryAgents(scenario: Scenario, cacheTtl: CacheTtl = '5m'): 
 
   async function answer(req: AgentRequest<unknown>): Promise<DryCall> {
     switch (req.step) {
+      case 'survey': {
+        const readerReads = ['README.md', 'src/cli.ts'];
+        return { output: dryBrief(readerReads), reads: [], readerReads };
+      }
       case 'plan':
         planCalls += 1;
         return { output: await writePlanDraft(req, planCalls), reads: ['README.md', 'src/cli.ts', 'src/metrics.ts'] };
@@ -284,6 +306,30 @@ export function createDryAgents(scenario: Scenario, cacheTtl: CacheTtl = '5m'): 
       const costUsd = (uncachedIn * rates.uncachedIn + cacheReadIn * rates.cacheRead + cacheWriteIn * writeRate + tokensOut * rates.output) / 1e6;
       const activity: AgentActivity = { tools: {}, reads: [], searches: [] };
       const lines: unknown[] = [{ type: 'system', subtype: 'init', cwd, session_id: sessionId, model }];
+      // One reader agent: the main agent's `Agent` call, the reader's Reads (`parent_tool_use_id`), its answer.
+      const readerReads = req.readers !== undefined ? (call.readerReads ?? []) : [];
+      const readerCostUsd = readerReads.length > 0 ? 0.01 : 0;
+      if (readerReads.length > 0) {
+        const agentId = 'toolu_dry_agent';
+        activity.tools.Agent = 1;
+        activity.delegated = { reads: readerReads.map((file) => join(cwd, file)), searches: [] };
+        lines.push({
+          type: 'assistant',
+          session_id: sessionId,
+          message: { id: 'msg_dry_agent', model, content: [{ type: 'tool_use', id: agentId, name: 'Agent', input: { subagent_type: 'reader', description: 'map the code', prompt: 'Which files does the task touch?' } }], usage: { input_tokens: uncachedIn, cache_read_input_tokens: cacheReadIn, cache_creation_input_tokens: cacheWriteIn, output_tokens: 100 } },
+        });
+        readerReads.forEach((file, i) => {
+          const id = `toolu_dry_reader_${i}`;
+          lines.push({
+            type: 'assistant',
+            session_id: sessionId,
+            parent_tool_use_id: agentId,
+            message: { id: `msg_dry_reader_${i}`, model: DRY_READER_MODEL, content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: join(cwd, file) } }], usage: { input_tokens: 10, cache_read_input_tokens: 2_000, cache_creation_input_tokens: 0, output_tokens: 50 } },
+          });
+          lines.push({ type: 'user', parent_tool_use_id: agentId, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x'.repeat(4000) }] } });
+        });
+        lines.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: agentId, content: readerReads.map((file) => `${file}:1`).join('\n') }] } });
+      }
       call.reads.forEach((file, i) => {
         const id = `toolu_dry_${i}`;
         activity.tools.Read = (activity.tools.Read ?? 0) + 1;
@@ -304,9 +350,12 @@ export function createDryAgents(scenario: Scenario, cacheTtl: CacheTtl = '5m'): 
         type: 'result',
         subtype: 'success',
         session_id: sessionId,
-        total_cost_usd: costUsd,
+        total_cost_usd: costUsd + readerCostUsd,
         duration_ms: 1000,
         modelUsage: {
+          ...(readerReads.length > 0
+            ? { [DRY_READER_MODEL]: { inputTokens: 10 * readerReads.length, cacheReadInputTokens: 2_000 * readerReads.length, cacheCreationInputTokens: 0, outputTokens: 50 * readerReads.length, costUSD: readerCostUsd } }
+            : {}),
           [model]: {
             inputTokens: uncachedIn,
             cacheReadInputTokens: cacheReadIn,
@@ -330,13 +379,15 @@ export function createDryAgents(scenario: Scenario, cacheTtl: CacheTtl = '5m'): 
         cacheReadIn,
         cacheWriteIn,
         tokensOut,
-        costUsd,
-        toolCalls: call.reads.length,
+        costUsd: costUsd + readerCostUsd,
+        toolCalls: call.reads.length + (readerReads.length > 0 ? 1 : 0),
         readCalls: call.reads.length,
         resumed,
+        readerCalls: readerReads.length > 0 ? 1 : 0,
+        readerCostUsd,
       };
       req.onAttempt?.(usage);
-      return { kind: 'ok', output: parsed.data, costUsd, sessionId, activity };
+      return { kind: 'ok', output: parsed.data, costUsd: costUsd + readerCostUsd, sessionId, activity };
     },
   };
 }

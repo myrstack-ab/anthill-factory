@@ -145,35 +145,48 @@ export function emptyActivity(): AgentActivity {
   return { tools: {}, reads: [], searches: [] };
 }
 
+/** The name of the built-in tool that starts a subagent (SURVEY_SPEC.md §2.2). */
+export const AGENT_TOOL = 'Agent';
+
 /**
  * Adds the `tool_use` blocks of an `assistant` message to `activity` (EVAL_SPEC.md A2) and returns
- * how many tool calls and read calls it held. A `Read` is a read call; a `Bash` or `PowerShell`
- * call is one when `bashReadPaths` finds a file in its command, and adds those files to `reads`.
- * Any other message adds nothing. It never throws.
+ * how many tool calls, read calls and reader calls it held. A `Read` is a read call; a `Bash` or
+ * `PowerShell` call is one when `bashReadPaths` finds a file in its command, and adds those files to
+ * `reads`; an `Agent` call is a reader call. A message with a `parent_tool_use_id` comes from a
+ * reader agent (SURVEY_SPEC.md §2.3): its reads and searches go to `activity.delegated`, and it adds
+ * nothing to `tools` or the counts. Any other message adds nothing. It never throws.
  */
-export function collectActivity(activity: AgentActivity, message: unknown): { toolCalls: number; readCalls: number } {
-  const counted = { toolCalls: 0, readCalls: 0 };
+export function collectActivity(activity: AgentActivity, message: unknown): { toolCalls: number; readCalls: number; readerCalls: number } {
+  const counted = { toolCalls: 0, readCalls: 0, readerCalls: 0 };
   try {
-    const msg = message as { type?: unknown; message?: { content?: unknown } };
+    const msg = message as { type?: unknown; parent_tool_use_id?: unknown; message?: { content?: unknown } };
     if (msg.type !== 'assistant' || !Array.isArray(msg.message?.content)) return counted;
+    const delegated = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id !== '';
     for (const block of msg.message.content as unknown[]) {
       const b = block as { type?: unknown; name?: unknown; input?: unknown };
       if (b === null || typeof b !== 'object' || b.type !== 'tool_use' || typeof b.name !== 'string') continue;
       const input = (typeof b.input === 'object' && b.input !== null ? b.input : {}) as Record<string, unknown>;
+      let reads: string[] = [];
+      let search: string | undefined;
+      if (b.name === 'Read') {
+        if (typeof input.file_path === 'string') reads = [input.file_path];
+      } else if (SHELL_TOOLS.includes(b.name) && typeof input.command === 'string') {
+        reads = bashReadPaths(input.command);
+      } else if ((b.name === 'Grep' || b.name === 'Glob') && typeof input.pattern === 'string') {
+        search = `${b.name} ${input.pattern}${typeof input.path === 'string' && input.path !== '' ? ` in ${input.path}` : ''}`;
+      }
+      if (delegated) {
+        activity.delegated ??= { reads: [], searches: [] };
+        activity.delegated.reads.push(...reads);
+        if (search !== undefined) activity.delegated.searches.push(search);
+        continue;
+      }
       activity.tools[b.name] = (activity.tools[b.name] ?? 0) + 1;
       counted.toolCalls += 1;
-      if (b.name === 'Read') {
-        counted.readCalls += 1;
-        if (typeof input.file_path === 'string') activity.reads.push(input.file_path);
-      } else if (SHELL_TOOLS.includes(b.name) && typeof input.command === 'string') {
-        const paths = bashReadPaths(input.command);
-        if (paths.length > 0) {
-          counted.readCalls += 1;
-          activity.reads.push(...paths);
-        }
-      } else if ((b.name === 'Grep' || b.name === 'Glob') && typeof input.pattern === 'string') {
-        activity.searches.push(`${b.name} ${input.pattern}${typeof input.path === 'string' && input.path !== '' ? ` in ${input.path}` : ''}`);
-      }
+      if (b.name === 'Read' || reads.length > 0) counted.readCalls += 1;
+      if (b.name === AGENT_TOOL) counted.readerCalls += 1;
+      activity.reads.push(...reads);
+      if (search !== undefined) activity.searches.push(search);
     }
   } catch {
     // A malformed message adds nothing.

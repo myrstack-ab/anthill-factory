@@ -13,7 +13,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router, flows, thread pipeline, controller, judge, run order, task pipeline steps |
 | 4.3 | How a run ends | [04.3-how-a-run-ends.md](docs/spec/04.3-how-a-run-ends.md) | Table of run endings: producer, task status, thread message |
 | 4.4 | Metrics | [04.4-metrics.md](docs/spec/04.4-metrics.md) | `src/metrics.ts` facade and the `metrics.json` shape per run |
-| 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `plan`, revision rounds, session strategies, plan fields, sign-off gates, `sketch`, references, pictures; spec/sign-off/sketches templates |
+| 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `survey` and the brief, `plan`, revision rounds, session strategies, plan fields, sign-off gates, `sketch`, references, pictures; brief/spec/sign-off/sketches templates |
 | 5 | Task model | [05-task-model.md](docs/spec/05-task-model.md) | The `tasks/<ID>.md` file: frontmatter fields and body sections |
 | 6 | Factory home | [06-factory-home.md](docs/spec/06-factory-home.md) | Runtime state layout under `home`: tasks, runs, work directories, slots |
 | 7 | Verification | [07-verification.md](docs/spec/07-verification.md) | The three verification questions and their mechanisms |
@@ -23,7 +23,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
 | 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` and `projects/<name>.yml`: keys, defaults, validation |
-| 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, `AgentRunner` interface |
+| 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |
 | 9.1 | Claude Agent SDK binding | [09.1-claude-agent-sdk-binding.md](docs/spec/09.1-claude-agent-sdk-binding.md) | `AgentRunner` on the SDK `query()`: tools, permissions, sessions, abort |
 | 10 | Planned steps | [10-planned-steps.md](docs/spec/10-planned-steps.md) | Steps the contract is sized for but not built yet |
 | 11 | Technology and layout | [11-technology-and-layout.md](docs/spec/11-technology-and-layout.md) | Runtime, dependencies, `exec` helper, source tree, core interfaces |

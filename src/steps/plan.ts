@@ -2,12 +2,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
-import { revisionRoundsOf } from '../config.js';
+import { readerModel, revisionRoundsOf } from '../config.js';
 import { revParse } from '../git/workspace.js';
 import type { AgentActivity, RunContext, Step, StepResult, Task } from '../types.js';
 import { changeBodyLines, parseChangeLine, parseSpecSlot, renderSpecSlot, SPEC_SECTIONS, specDocumentOf } from '../work/slots.js';
 import type { SpecDocument } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
+import { briefBlock } from './brief.js';
 import { cloneAtBase } from './judge.js';
 import { recordSession, samePath, stepSession } from './session.js';
 import { noSignoffReason } from './sign-off.js';
@@ -175,7 +176,7 @@ function previousText(previous: string | undefined, round: number, feedback: str
 }
 
 /** True when the `spec` slot is an attached document rather than the slot's own file. */
-async function specAttached(work: WorkDir): Promise<boolean> {
+export async function specAttached(work: WorkDir): Promise<boolean> {
   const location = await work.location('spec');
   return location !== undefined && location !== join(work.path, 'spec.md');
 }
@@ -188,7 +189,8 @@ async function specAttached(work: WorkDir): Promise<boolean> {
  *
  * The harness writes the draft file `<work>/plan-draft/spec.md` (`planDraftText`). An agent with
  * `files` access — cwd the project clone (fetched and checked out at `origin/<base>`), the work
- * directory readable, the draft directory its only write root — researches the change, writes the
+ * directory readable, the draft directory its only write root, reader agents on `models.reader`
+ * (SURVEY_SPEC.md §4.1) — starts from the `brief` slot (`briefBlock`), researches the change, writes the
  * design into the draft file and returns `{ signoff, note }`. The harness checks the file
  * (`checkSpecDraft`); a failed check is retried once (the session resumed when the call ran in one
  * and reported it, else a new call with the full prompt), with the problems listed; a second failure
@@ -248,6 +250,7 @@ export function createPlanStep(options: PlanOptions = {}): Step {
         cwd: clone,
         readRoots: [work.path],
         writeRoots: [draftDir],
+        readers: { model: readerModel(ctx.factory) },
         schema: planSchema,
         vars: {
           ...followupVars,
@@ -258,6 +261,7 @@ export function createPlanStep(options: PlanOptions = {}): Step {
           task: taskBlock(task),
           planEntries: planEntriesText(task),
           criteria: criteriaBlock(task),
+          brief: await briefBlock(work, clone),
           context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
           previous: previousText(previous, round, feedback),
           signoffRule: signoffRuleText(task),

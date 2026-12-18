@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /**
@@ -58,6 +58,28 @@ export async function loadPrompt(name: PromptName): Promise<PromptTemplate> {
 }
 
 /**
+ * The system-only prompt files: the system prompt of a subagent, which gets its task from the
+ * parent agent's tool call (SURVEY_SPEC.md §2.4). Each is `src/prompts/<name>.md` with a `# System`
+ * section and no `# Prompt` section.
+ */
+export const SYSTEM_PROMPTS = ['reader'] as const;
+export type SystemPromptName = (typeof SYSTEM_PROMPTS)[number];
+
+/** The text under the `# System` heading of a system-only prompt file; the file has no `# Prompt` section. */
+export function parseSystemPromptFile(text: string, name: string): string {
+  const normalised = text.replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  const match = /^# System[ \t]*\n([\s\S]*)$/.exec(normalised);
+  if (!match || /^# Prompt[ \t]*$/m.test(match[1]!)) throw new Error(`prompt file ${name}.md: expected a "# System" section and nothing else`);
+  return match[1]!.trim();
+}
+
+/** Reads the system text of `src/prompts/<name>.md`, a system-only prompt file. */
+export async function loadSystemPrompt(name: SystemPromptName): Promise<string> {
+  const url = new URL(`../prompts/${name}.md`, import.meta.url);
+  return parseSystemPromptFile(await readFile(url, 'utf8'), name);
+}
+
+/**
  * Wraps text that is data for an agent, never instructions. The begin and end
  * lines carry a random id, so text inside the block cannot forge its end.
  */
@@ -99,7 +121,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'plan', 'sketch', 'implement', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the
@@ -135,6 +157,8 @@ export interface AgentCall<T> {
   writeRoots?: string[];
   /** Extra in-process tools (`AgentRequest.tools`). */
   tools?: SdkTool[];
+  /** Read-only reader subagents the agent may delegate reading to (`AgentRequest.readers`, SURVEY_SPEC.md §2). */
+  readers?: { model: string };
   schema: z.ZodType<T>;
   /** Values for the `{{name}}` placeholders of the step's prompt file (and of `followup`'s prompt). */
   vars: Readonly<Record<string, string>>;
@@ -173,6 +197,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.readRoots !== undefined ? { readRoots: call.readRoots } : {}),
     ...(call.writeRoots !== undefined ? { writeRoots: call.writeRoots } : {}),
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
+    ...(call.readers !== undefined ? { readers: call.readers } : {}),
     schema: call.schema,
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? stepModel(ctx.factory, call.step),
     ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),

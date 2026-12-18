@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, readerModel, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -304,8 +304,19 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel({ ...base, models: { ...base.models, investigate: 'opus' } }, 'investigate'), 'opus');
   });
 
+  it('survey defaults to sonnet and reader to haiku; both use a configured model (SURVEY_SPEC.md §7)', async () => {
+    assert.equal(stepModel(base, 'survey'), 'sonnet');
+    assert.equal(readerModel(base), 'haiku');
+    const configured = { ...base, models: { ...base.models, survey: 'opus', reader: 'sonnet' } };
+    assert.equal(stepModel(configured, 'survey'), 'opus');
+    assert.equal(readerModel(configured), 'sonnet');
+    const loaded = await loadFactoryConfig(await writeConfig('factory-survey.yml', FACTORY_YML.replace('  extract: haiku\n', '  extract: haiku\n  survey: opus\n  reader: sonnet\n')));
+    assert.equal(stepModel(loaded, 'survey'), 'opus');
+    assert.equal(readerModel(loaded), 'sonnet');
+  });
+
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'sonnet', reader: 'haiku' });
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');

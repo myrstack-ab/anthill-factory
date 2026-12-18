@@ -24,20 +24,42 @@ export interface StepSession {
   log?: string;
 }
 
-/** The `<k>` of a record: `round <k>` for `plan`, `attempt <k>` for `implement`. */
+/** The `<k>` of a record: `round <k>` for `plan`, `attempt <k>` for `implement` and `judge`. */
 function callLabel(step: SessionStep, record: SessionRecord): string {
   return step === 'plan' ? `round ${record.round ?? 1}` : `attempt ${record.attempt ?? 1}`;
 }
 
 /**
- * The notes block (EVAL_SPEC.md A6): the files the previous call read and the searches it ran, at
- * most `NOTES_MAX_ENTRIES` entries, with the instruction to re-read only what the findings or
- * feedback touch.
+ * The entries of a notes block: the call's reads and searches, then, under the line `Read by reader
+ * agents:`, its readers' (SURVEY_SPEC.md §2.3); at most `NOTES_MAX_ENTRIES` entries in all, the rest
+ * counted in a last line.
+ */
+export function notesEntries(record: Pick<SessionRecord, 'reads' | 'searches' | 'delegated'>): string[] {
+  const own = [...record.reads, ...record.searches];
+  const delegated = record.delegated === undefined ? [] : [...record.delegated.reads, ...record.delegated.searches];
+  const keptOwn = own.slice(0, NOTES_MAX_ENTRIES);
+  const keptDelegated = delegated.slice(0, NOTES_MAX_ENTRIES - keptOwn.length);
+  const kept = [...keptOwn, ...(keptDelegated.length > 0 ? ['Read by reader agents:', ...keptDelegated] : [])];
+  const left = own.length + delegated.length - keptOwn.length - keptDelegated.length;
+  if (left > 0) kept.push(`… and ${left} more`);
+  return kept;
+}
+
+/**
+ * The notes block (EVAL_SPEC.md A6): the files the previous call read and the searches it ran, its
+ * readers' under their own line (`notesEntries`), with the instruction to re-read only what the
+ * findings or feedback touch.
  */
 export function notesText(step: SessionStep, record: SessionRecord): string {
-  const entries = [...record.reads, ...record.searches];
-  const kept = entries.slice(0, NOTES_MAX_ENTRIES);
-  if (entries.length > kept.length) kept.push(`… and ${entries.length - kept.length} more`);
+  const kept = notesEntries(record);
+  if (step === 'judge') {
+    // Read by `survey`: the judge's reads are a starting point, not a call of its own to continue.
+    return [
+      'The `judge` step examined these files and searches while it judged this task.',
+      'Start from them; they are not a survey of what the change touches.',
+      dataBlock('judge-reads', kept.length > 0 ? kept.join('\n') : '(none)'),
+    ].join('\n');
+  }
   return [
     `Your previous call (${step}, ${callLabel(step, record)}) already examined these files and searches.`,
     'Re-read one only when the findings or feedback concern it, or you need an exact detail you',

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { callAgent, dataBlock, projectVars, taskBlock } from '../agents/prompt.js';
+import { readerModel } from '../config.js';
 import { metricsSummary } from '../metrics.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { cloneAtBase } from './judge.js';
@@ -39,7 +40,8 @@ export function investigateMessage(taskId: string | undefined, answer: string, s
 /**
  * The `investigate` step (FACTORY_SPEC §4.2): an agent with read-only tools answers a question about
  * the project from the files of the clone at `origin/<base>`, and the answer is posted to the thread.
- * No branch, commit or pull request is made.
+ * No branch, commit or pull request is made. The agent has reader agents on `models.reader` for broad
+ * searching and reading (SURVEY_SPEC.md §5).
  */
 export function createInvestigateStep(options: { remote?: string } = {}): Step {
   return {
@@ -62,6 +64,7 @@ export function createInvestigateStep(options: { remote?: string } = {}): Step {
         step: 'investigate',
         access: 'read',
         cwd: clone,
+        readers: { model: readerModel(ctx.factory) },
         schema: investigateSchema,
         vars: { ...projectVars(ctx.project), task: question },
       });

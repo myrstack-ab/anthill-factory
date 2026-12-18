@@ -88,6 +88,11 @@ describe('sessions.json — read and write (EVAL_SPEC.md A3)', () => {
     });
     assert.equal(sessionRecord({ activity }, { cwd: '/w', run: 2, resumable: false }), undefined);
   });
+
+  it("sessionRecord: the readers' reads de-duplicated and their searches (SURVEY_SPEC.md §2.3)", () => {
+    const activity = { tools: { Agent: 1 }, reads: [], searches: [], delegated: { reads: ['x.ts', 'x.ts', 'y.ts'], searches: ['Grep q'] } };
+    assert.deepEqual(sessionRecord({ sessionId: 's', activity }, { cwd: '/w', run: 1, resumable: false })?.delegated, { reads: ['x.ts', 'y.ts'], searches: ['Grep q'] });
+  });
 });
 
 describe('resetFrom — removes the session records of the steps that run again (EVAL_SPEC.md A3)', () => {

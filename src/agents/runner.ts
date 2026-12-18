@@ -1,14 +1,15 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
-import type { HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { AgentDefinition, HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { CacheTtl } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
-import { collectActivity, emptyActivity } from './activity.js';
+import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
+import { loadSystemPrompt } from './prompt.js';
 import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, SdkTool } from '../types.js';
 
-export { bashReadPaths, collectActivity, emptyActivity } from './activity.js';
+export { AGENT_TOOL, bashReadPaths, collectActivity, emptyActivity } from './activity.js';
 
 /** The name of the in-process MCP server that carries `abort` and a request's extra tools. */
 export const FACTORY_SERVER = 'factory';
@@ -142,6 +143,44 @@ export function deniedToolCall(
   return undefined;
 }
 
+/** The name of the reader subagent definition (SURVEY_SPEC.md §2.2). */
+export const READER_AGENT = 'reader';
+
+/** The first paragraph of a text, on one line. */
+function firstParagraph(text: string): string {
+  return (text.trim().split(/\n\s*\n/)[0] ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The reader subagent (SURVEY_SPEC.md §2.2): its description is the first paragraph of
+ * `src/prompts/reader.md`, its system prompt that file's system text, its tools the read tools, its
+ * model `model`.
+ */
+export async function readerAgent(model: string): Promise<AgentDefinition> {
+  const prompt = await loadSystemPrompt('reader');
+  return { description: firstParagraph(prompt), prompt, tools: [...READ_TOOLS], model };
+}
+
+/** The `Agent` tool input fields the hook removes: a reader runs on the configured model, in place, unnamed. */
+const DROPPED_AGENT_FIELDS: readonly string[] = ['model', 'isolation', 'name'];
+
+/**
+ * What the hook does with an `Agent` tool call (SURVEY_SPEC.md §2.2): refuses a `subagent_type` other
+ * than `reader` (`deny` with the reason), otherwise runs it in the foreground — `run_in_background:
+ * false`, without `model`, `isolation` and `name` — so the call reports one result per attempt.
+ */
+export function agentToolDecision(input: unknown): { deny: string } | { input: Record<string, unknown> } {
+  const fields = typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {};
+  if (fields.subagent_type !== READER_AGENT) {
+    const asked = typeof fields.subagent_type === 'string' ? `\`${fields.subagent_type}\`` : 'no agent type';
+    return { deny: `the only agent available is \`${READER_AGENT}\` (subagent_type "${READER_AGENT}"), not ${asked}` };
+  }
+  const updated: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) if (!DROPPED_AGENT_FIELDS.includes(key)) updated[key] = value;
+  updated.run_in_background = false;
+  return { input: updated };
+}
+
 function denyOutput(reason: string): HookJSONOutput {
   return {
     hookSpecificOutput: {
@@ -152,11 +191,25 @@ function denyOutput(reason: string): HookJSONOutput {
   };
 }
 
-/** A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. */
-export function createGuardHook(cwd: string, readRoots: readonly string[] = [], writeRoots: readonly string[] = []): HookCallback {
+/**
+ * A PreToolUse hook that refuses the tool calls `deniedToolCall` names; it never throws. It fires for
+ * the tool calls of reader agents too, which get the same rules. With `readers`, an `Agent` call is
+ * decided by `agentToolDecision`.
+ */
+export function createGuardHook(
+  cwd: string,
+  readRoots: readonly string[] = [],
+  writeRoots: readonly string[] = [],
+  options: { readers?: boolean } = {},
+): HookCallback {
   return async (input) => {
     try {
       if (input.hook_event_name !== 'PreToolUse') return {};
+      if (options.readers === true && input.tool_name === AGENT_TOOL) {
+        const decision = agentToolDecision(input.tool_input);
+        if ('deny' in decision) return denyOutput(decision.deny);
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: decision.input } };
+      }
       const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots, writeRoots);
       return reason === undefined ? {} : denyOutput(reason);
     } catch (err) {
@@ -196,14 +249,39 @@ interface InputSplit {
 const inputOf = (split: InputSplit): number => split.uncached + split.cacheRead + split.cacheWrite;
 
 /**
- * Reads token usage and cost off the SDK messages of one attempt. The result message carries the
- * totals; an attempt that ends without one is counted from its assistant messages. It never throws.
+ * True when a `modelUsage` key names the request's model: the same name, or the full id of an alias
+ * (`claude-opus-5-5` for `opus`).
  */
-function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt: number, activity: { toolCalls: number; readCalls: number; resumed: boolean }): AgentUsage } {
+export function isModel(key: string, model: string): boolean {
+  return key === model || key.startsWith(`${model}-`) || key.includes(`-${model}-`) || key.endsWith(`-${model}`);
+}
+
+/**
+ * The readers' cost in a result's `modelUsage` (SURVEY_SPEC.md §2.3): the `costUSD` of every model
+ * other than `model`; null when there is no entry.
+ */
+export function readerCost(modelUsage: Readonly<Record<string, { costUSD?: number }>> | undefined, model: string): number | null {
+  const entries = Object.entries(modelUsage ?? {});
+  if (entries.length === 0) return null;
+  return entries.filter(([key]) => !isModel(key, model)).reduce((sum, [, usage]) => sum + (typeof usage.costUSD === 'number' ? usage.costUSD : 0), 0);
+}
+
+/**
+ * Reads token usage and cost off the SDK messages of one attempt. The result message carries the
+ * totals, readers included; an attempt that ends without one is counted from its assistant messages.
+ * `startTokens` and `endTokens` are the main agent's context: messages with a `parent_tool_use_id`
+ * (a reader's) are left out of them. It never throws.
+ */
+function createUsageMeter(model: string): {
+  observe(message: SDKMessage): void;
+  usage(attempt: number, activity: { toolCalls: number; readCalls: number; readerCalls: number; resumed: boolean }): AgentUsage;
+} {
   // Keyed by message id: the SDK repeats a model call's usage on every content block it delivers.
   const calls = new Map<string, InputSplit>();
+  const mainCalls = new Map<string, InputSplit>();
   let totals: InputSplit[] = [];
   let costUsd: number | null = null;
+  let readerCostUsd: number | null = null;
   return {
     observe(message) {
       try {
@@ -216,20 +294,25 @@ function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt
             output: usage.output_tokens,
           };
           // A message the SDK made up itself (an API error) reports zero usage.
-          if (inputOf(split) > 0) calls.set(id, split);
+          if (inputOf(split) > 0) {
+            calls.set(id, split);
+            if (typeof message.parent_tool_use_id !== 'string' || message.parent_tool_use_id === '') mainCalls.set(id, split);
+          }
         } else if (message.type === 'result') {
           costUsd = message.total_cost_usd;
           const models = Object.values(message.modelUsage);
           totals = models.map((m) => ({ uncached: m.inputTokens, cacheRead: m.cacheReadInputTokens, cacheWrite: m.cacheCreationInputTokens, output: m.outputTokens }));
+          readerCostUsd = readerCost(message.modelUsage, model);
         }
       } catch {
         // A message without the expected usage fields goes unmeasured.
       }
     },
     usage(attempt, activity) {
-      const seen = [...calls.values()];
+      const all = [...calls.values()];
+      const seen = [...mainCalls.values()];
       const last = seen.at(-1);
-      const counted = totals.some((t) => inputOf(t) > 0) ? totals : seen;
+      const counted = totals.some((t) => inputOf(t) > 0) ? totals : all;
       const total = (value: (split: InputSplit) => number): number => counted.reduce((sum, split) => sum + value(split), 0);
       return {
         attempt,
@@ -242,6 +325,7 @@ function createUsageMeter(): { observe(message: SDKMessage): void; usage(attempt
         tokensOut: total((split) => split.output),
         costUsd,
         ...activity,
+        readerCostUsd,
       };
     },
   };
@@ -270,6 +354,9 @@ export function sessionRetryPrompt(invalid: string): string {
  *   refuses `gh`, `git push` and `git remote`. This is a rule, not a sandbox.
  * - The agent's environment has no `GH_TOKEN` / `GITHUB_TOKEN`.
  * - Every call runs with `settings: { promptCacheTtl }` from `cacheTtl`.
+ * - With `readers` (SURVEY_SPEC.md §2.2) the agent also gets the `Agent` tool and the SDK option
+ *   `agents: { reader }` (`readerAgent`); the hook runs `reader` calls in the foreground and refuses
+ *   other agent types, and applies its path rules to the readers' tool calls too. Readers need `cwd`.
  * - Every SDK message is appended to `transcriptPath` as one JSON line.
  * - A call to `abort` wins over any output. An output that fails the schema is
  *   retried once, then is an error. Exceeding the timeout is an error.
@@ -321,7 +408,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }, remaining);
 
     let stderrTail = '';
-    const tools = toolsFor(req.access);
+    const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
     const sdkOptions: Options = {
       abortController: controller,
       tools,
@@ -339,6 +426,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         stderrTail = (stderrTail + data).slice(-2000);
       },
     };
+    if (req.readers !== undefined) sdkOptions.agents = { [READER_AGENT]: await readerAgent(req.readers.model) };
     if (session !== undefined) {
       if (session.resume) sdkOptions.resume = session.id;
       else sdkOptions.sessionId = session.id;
@@ -348,7 +436,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       const writeRoots = (req.writeRoots ?? []).map((root) => resolve(req.cwd!, root));
       sdkOptions.cwd = req.cwd;
       if (readRoots.length + writeRoots.length > 0) sdkOptions.additionalDirectories = [...readRoots, ...writeRoots];
-      sdkOptions.hooks = { PreToolUse: [{ hooks: [createGuardHook(req.cwd, readRoots, writeRoots)] }] };
+      const guard = createGuardHook(req.cwd, readRoots, writeRoots, { readers: req.readers !== undefined });
+      sdkOptions.hooks = { PreToolUse: [{ hooks: [guard] }] };
     }
 
     let outcome: Attempt | undefined;
@@ -384,6 +473,9 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       if (req.access !== 'none' && req.cwd === undefined) {
         return { kind: 'error', message: `agent step ${req.step}: ${req.access} access needs a working directory` };
       }
+      if (req.readers !== undefined && req.cwd === undefined) {
+        return { kind: 'error', message: `agent step ${req.step}: reader agents need a working directory` };
+      }
       const extraNames = (req.tools ?? []).map((extra) => extra.name);
       const clash = extraNames.find((name, index) => name === 'abort' || extraNames.indexOf(name) !== index);
       if (clash !== undefined) {
@@ -404,15 +496,16 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       const activity = emptyActivity();
 
       for (let n = 1; n <= 2; n++) {
-        const meter = createUsageMeter();
+        const meter = createUsageMeter(req.model);
         let reported: string | undefined;
-        const counts = { toolCalls: 0, readCalls: 0 };
+        const counts = { toolCalls: 0, readCalls: 0, readerCalls: 0 };
         const observe = (message: SDKMessage): void => {
           meter.observe(message);
           reported = sessionIdOf(message) ?? reported;
           const added = collectActivity(activity, message);
           counts.toolCalls += added.toolCalls;
           counts.readCalls += added.readCalls;
+          counts.readerCalls += added.readerCalls;
         };
         const result = await attempt(req, prompt, session, deadline, observe);
         if (reported !== undefined) sessionId = reported;

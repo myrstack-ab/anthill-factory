@@ -41,6 +41,8 @@ describe('investigate step (FACTORY_SPEC §4.2)', () => {
     assert.equal(call.model, 'sonnet');
     assert.ok(call.cwd !== undefined && call.cwd !== '');
     assert.equal(call.tools, undefined);
+    assert.deepEqual(call.readers, { model: 'haiku' }, 'reader agents on models.reader (SURVEY_SPEC.md §5)');
+    assert.match(call.prompt, /`reader` agent/);
     assert.deepEqual(toolsFor('read'), ['Read', 'Glob', 'Grep']);
     const artifact = await run.ctx.run.read<InvestigateArtifact>('investigate');
     assert.equal(artifact.answer, 'The greeting is hello.');

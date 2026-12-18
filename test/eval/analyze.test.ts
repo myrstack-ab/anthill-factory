@@ -81,6 +81,9 @@ describe('analyze', () => {
     const md = renderAnalysis(analysis);
     assert.match(md, /## FAC-1/);
     assert.match(md, /\| plan \| 2 \| round 2 \| \$1\.00 \| \$0\.00 \| \$0\.00 \| \$0\.00 \| 20\.0k \|/);
+    assert.match(md, /\| Tools \| Reads \| Readers \| Reader \$ \| Distinct \|/);
+    assert.equal(rows[1]!.readerCalls, 0);
+    assert.equal(rows[1]!.readerCostUsd, 0, 'one model: no reader cost');
     assert.match(md, /Prices \(\$ per million tokens\)/);
     assert.match(md, /Skipped 1 malformed/);
 

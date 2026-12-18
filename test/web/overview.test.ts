@@ -136,8 +136,8 @@ describe('readOverview', () => {
     const t = await find(id);
     assert.equal(t.state, 'running');
     assert.equal(t.attention, undefined);
-    assert.equal(t.step, 'plan');
-    assert.deepEqual(t.progress, { at: 2, of: 12 });
+    assert.equal(t.step, 'survey');
+    assert.deepEqual(t.progress, { at: 2, of: 13 });
     const q = await find(await task('new'));
     assert.equal(q.state, 'queued');
     assert.equal(q.attention, undefined);

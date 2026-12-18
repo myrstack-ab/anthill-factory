@@ -37,6 +37,10 @@ export interface PerCall {
   tokensIn: number;
   tokensOut: number;
   readCalls: number;
+  /** Reader agents the call started (SURVEY_SPEC.md §2.3). */
+  readerCalls: number;
+  /** The reader agents' cost; null when the transcript does not tell it. */
+  readerCostUsd: number | null;
   rereads: number;
   /** Cache-read input tokens of the call's first model call. */
   firstCacheReadIn: number;
@@ -232,6 +236,8 @@ export function buildCaseResult(input: CaseInput): CaseResult {
           tokensIn: call.usage.tokensIn,
           tokensOut: call.usage.tokensOut,
           readCalls: call.readCalls,
+          readerCalls: call.readerCalls,
+          readerCostUsd: call.readerCostUsd,
           rereads,
           firstCacheReadIn: call.firstCacheReadIn,
           model: call.model ?? '',

@@ -170,7 +170,7 @@ describe('controller — resume_task (FAC-14)', () => {
     await setup(r, { auto: true, flow: 'solution' });
     const result = await r.call('resume_task', { key: 'FAC-1', step: 'deploy' });
     assert.equal(result.isError, true);
-    assert.match(result.text, /valid steps: judge, plan, plan-sign-off/);
+    assert.match(result.text, /valid steps: judge, survey, plan, plan-sign-off/);
     assert.equal(r.session.resumes.size, 0);
   });
 

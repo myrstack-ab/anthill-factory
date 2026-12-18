@@ -35,7 +35,7 @@ export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
   solution: [
-    'judge', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement',
+    'judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement',
     'gates', 'prove', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
@@ -219,11 +219,17 @@ export interface AgentRequest<T> {
   onAttempt?: (usage: AgentUsage) => void;
   /** Run in a named session. `resume: false` starts session `id`; `resume: true` continues it. */
   session?: { id: string; resume: boolean };
+  /** Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). Needs `cwd`. */
+  readers?: { model: string };
 }
 
-/** The tool calls of one agent call, collected from its `tool_use` blocks over all attempts (spec §9.1). */
+/**
+ * The tool calls of one agent call, collected from its `tool_use` blocks over all attempts (spec §9.1).
+ * `tools`, `reads` and `searches` are the main agent's: blocks of messages without a
+ * `parent_tool_use_id`.
+ */
 export interface AgentActivity {
-  /** Count of tool_use blocks per tool name, over all attempts. */
+  /** Count of the main agent's tool_use blocks per tool name, over all attempts. */
   tools: Record<string, number>;
   /**
    * Files the agent read, in call order, duplicates kept, as the agent passed them: `Read`
@@ -232,6 +238,11 @@ export interface AgentActivity {
   reads: string[];
   /** `Grep` and `Glob` calls as `Grep <pattern> [in <path>]` / `Glob <pattern> [in <path>]`, in order. */
   searches: string[];
+  /**
+   * The reads and searches of the reader agents the call delegated to (SURVEY_SPEC.md §2.3), by the
+   * same rules; present once a reader used a tool.
+   */
+  delegated?: { reads: string[]; searches: string[] };
 }
 
 export type AgentResult<T> =

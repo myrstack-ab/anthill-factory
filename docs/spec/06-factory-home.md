@@ -23,11 +23,13 @@ attachment `<slot>.attach` holding the path of an existing document
 (absolute, or relative to the factory home); never both. A slot is filled
 when its file is non-empty or its attachment points at an existing file.
 Steps read and write slots through `src/work/workdir.ts`; the `spec`,
-`sketches` and sign-off formats are in `src/work/slots.ts` (§4.5).
+`sketches` and sign-off formats are in `src/work/slots.ts`, the `brief`
+format in `src/steps/brief.ts` (§4.5).
 
 | Slot | Producer | Consumers | Attachable |
 |---|---|---|---|
-| `context` | a person, `factory attach <ID> context <path>` | `plan`, `sketch`, `implement`, `review` | yes |
+| `context` | a person, `factory attach <ID> context <path>` | `survey`, `plan`, `sketch`, `implement`, `review` | yes |
+| `brief` | `survey` | `plan`, `sketch`, `implement` | no |
 | `spec` | `plan`, or a person, `factory attach <ID> spec <path>` (then `plan` does not run) | `plan-sign-off`, `sketch`, `implement`, `review`, `open-pr` | yes |
 | `sketches` | `sketch` | `sketch-sign-off`, `implement`, `review` (through `signoff-sketches`) | no |
 | `signoff-plan` | `plan-sign-off` | `implement`, `review`, `open-pr` | no |
@@ -38,11 +40,11 @@ for each plan round), `sketches/round-<k>/` (one directory per sketch round:
 the option files and their pictures), `plan-draft/spec.md` (the file the
 `plan` agent writes the design into, §4.5), `suspended.json` while a run of the
 task waits (§4.1), `order.json` while a run order stands (§4.2) and
-`sessions.json`, the last agent call of `plan` and of `implement`:
+`sessions.json`, the last agent call of `judge`, `plan` and `implement`:
 
 ```ts
 {
-  plan?: SessionRecord; implement?: SessionRecord;
+  judge?: SessionRecord; plan?: SessionRecord; implement?: SessionRecord;
 }
 interface SessionRecord {
   id: string;          // the SDK session id; a record is written only when the SDK reported one
@@ -53,14 +55,19 @@ interface SessionRecord {
   attempt?: number;    // implement: 1 + rewinds
   reads: string[];     // the files the call read, de-duplicated, in order of first read
   searches: string[];  // its Grep and Glob calls
+  delegated?: { reads: string[]; searches: string[] };  // its reader agents' reads and searches, when it had any
   at: string;          // ISO time the call ended
 }
 ```
 
-Every `ok` call of `plan` or `implement` writes its step's record
-(`src/work/sessions.ts`); the `warm` and `notes` strategies (§8) read it, and
-`warm` resumes only a `resumable` record.
-`resetFrom` (§4.2) removes the record of `plan` and of `implement` when the
+Every `ok` call of `judge`, `plan` or `implement` writes its step's record
+(`src/work/sessions.ts`); the `warm` and `notes` strategies (§8) read the
+records of `plan` and `implement`, and `warm` resumes only a `resumable` record.
+The `judge` record is never `resumable`: `survey` reads it as its starting
+point (§4.5). The notes block lists the call's own reads and searches, then
+its reader agents' under the line `Read by reader agents:`, at most 200
+entries in all.
+`resetFrom` (§4.2) removes the record of `judge`, `plan` and `implement` when the
 step is the start step or later in the task's flow, and the exit routine
 deletes the file together with `order.json`.
 
@@ -74,6 +81,7 @@ the root file, `**/go.sum` matches it at any depth.
 
 A run directory holds the step artifacts as `<name>.json`, agent transcripts
 as `agent-<step>.jsonl`, `report.md`, `run.json`, and `metrics.json` (§4.4).
+The `survey` artifact is `{ baseSha, chars, costUsd, readerCalls }` (§4.5).
 Besides the steps' own artifacts a task run has `process` (`{ pid }`, written
 at the start: it tells a crashed run from a live one), `order` (the run order
 it started with, when there is one), `workspace` (`{ branch, baseSha }`, from

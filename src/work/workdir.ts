@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
  * what one run produced to later steps and later runs. Results live in named **slots**.
  */
 
-export const SLOT_NAMES = ['context', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches'] as const;
+export const SLOT_NAMES = ['context', 'brief', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 /** The slots a person may fill by attaching a document (`factory attach`). */

@@ -30,7 +30,16 @@ export const EVAL_USER = 'U0EVALUSER';
 /** A case stops with a harness error after this many task pipeline runs. */
 export const MAX_RUNS = 6;
 /** The model of each agent step unless `--models` overrides it (EVAL_SPEC.md B2). */
-export const DEFAULT_EVAL_MODELS: Readonly<Record<string, string>> = { plan: 'opus', implement: 'sonnet', review: 'sonnet', 'sign-off': 'haiku', judge: 'sonnet', extract: 'sonnet' };
+export const DEFAULT_EVAL_MODELS: Readonly<Record<string, string>> = {
+  survey: 'sonnet',
+  reader: 'haiku',
+  plan: 'opus',
+  implement: 'sonnet',
+  review: 'sonnet',
+  'sign-off': 'haiku',
+  judge: 'sonnet',
+  extract: 'sonnet',
+};
 /** Timeout of each final-verification command. */
 const FINAL_TIMEOUT_MS = 30 * 60_000;
 
@@ -291,7 +300,7 @@ export async function runCase(options: CaseOptions): Promise<CaseResult> {
         harnessError = 'too many runs';
         break;
       }
-      const result = await pipeline.run(task.id, thread, n === 1 ? { startAt: scenario.flow === 'solution' ? 'plan' : 'prepare' } : {});
+      const result = await pipeline.run(task.id, thread, n === 1 ? { startAt: scenario.flow === 'solution' ? 'survey' : 'prepare' } : {});
       endings.push(result.ending);
       log(`run ${n}: ${result.ending.kind} at ${result.ending.step}${result.ending.reason !== '' ? ` (${result.ending.reason})` : ''}`);
       if (result.harnessError) {

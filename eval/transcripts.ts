@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { bashReadPaths, SHELL_TOOLS } from '../src/agents/activity.js';
+import { AGENT_TOOL, bashReadPaths, SHELL_TOOLS } from '../src/agents/activity.js';
+import { isModel } from '../src/agents/runner.js';
 
 /**
  * Reader for agent transcripts: `<run dir>/agent-<step>.jsonl`, one Claude Agent SDK message as
@@ -7,6 +8,10 @@ import { bashReadPaths, SHELL_TOOLS } from '../src/agents/activity.js';
  * starts at an SDK `system` `init` message (or at the start of the file) and ends at a `result`
  * message. The schema retry and a rewind within one run append further calls to the same file.
  * Reading never throws on content: malformed lines are skipped and counted.
+ *
+ * A call's tools, reads, searches, model and per-message usage are its main agent's: messages with a
+ * `parent_tool_use_id` (a reader agent's, SURVEY_SPEC.md §2.3) are left out of them. The reader agents
+ * a call started are counted in `readerCalls`; their cost is `readerCostUsd`.
  */
 
 /** One file read: a `Read` tool use, or one file argument of a shell command that reads files (`bashReadPaths`). */
@@ -76,6 +81,14 @@ export interface TranscriptCall {
   firstCacheReadIn: number;
   /** The result message's `modelUsage`, one entry per model; empty without a result. */
   models: ModelUsage[];
+  /** Reader agents the main agent started: its `Agent` tool calls. */
+  readerCalls: number;
+  /**
+   * The cost of the models other than the call's own in `modelUsage` (the reader agents'); 0 when
+   * there is only the call's model, null without `modelUsage` or when the call's model is unknown and
+   * there are several.
+   */
+  readerCostUsd: number | null;
 }
 
 export interface Transcript {
@@ -154,6 +167,8 @@ function newBuilder(index: number): Builder {
       firstCacheReadIn: 0,
       readCalls: 0,
       models: [],
+      readerCalls: 0,
+      readerCostUsd: null,
     },
     seenToolUses: new Set(),
     usageById: new Map(),
@@ -162,9 +177,31 @@ function newBuilder(index: number): Builder {
   };
 }
 
+/** The `modelUsage` entry of the call's own model: the only one, the one named `model`, or one matching it as an alias. */
+function ownModel(models: readonly ModelUsage[], model: string | null): ModelUsage | undefined {
+  if (models.length === 1) return models[0];
+  if (model === null) return undefined;
+  return models.find((m) => m.model === model) ?? models.find((m) => isModel(m.model, model) || isModel(model, m.model));
+}
+
 function finish(b: Builder): TranscriptCall {
   const call = b.call;
-  if (b.modelUsage !== null && b.modelUsage.tokensIn > 0) {
+  call.readerCalls = call.tools[AGENT_TOOL] ?? 0;
+  const own = ownModel(call.models, call.model);
+  if (call.models.length > 0 && own !== undefined) {
+    call.readerCostUsd = call.models.filter((m) => m !== own).reduce((sum, m) => sum + (m.costUsd ?? 0), 0);
+  }
+  if (call.models.length > 1 && own !== undefined && own.uncachedIn + own.cacheReadIn + own.cacheWrite5mIn + own.cacheWrite1hIn > 0) {
+    // Several models: the reader agents' usage is not the main agent's context.
+    const cacheWriteIn = own.cacheWrite5mIn + own.cacheWrite1hIn;
+    call.usage = {
+      tokensIn: own.uncachedIn + own.cacheReadIn + cacheWriteIn,
+      tokensOut: own.tokensOut,
+      uncachedIn: own.uncachedIn,
+      cacheReadIn: own.cacheReadIn,
+      cacheWriteIn,
+    };
+  } else if (b.modelUsage !== null && b.modelUsage.tokensIn > 0) {
     call.usage = b.modelUsage;
   } else {
     const u = { tokensIn: 0, tokensOut: 0, uncachedIn: 0, cacheReadIn: 0, cacheWriteIn: 0 };
@@ -302,6 +339,8 @@ export function parseTranscript(text: string): Transcript {
         current.call.cwd = str(message.cwd) ?? current.call.cwd;
         current.call.model = str(message.model) ?? current.call.model;
       }
+      // A reader agent's message: its usage is in the result's `modelUsage`, its reads are not the call's.
+      else if (typeof message.parent_tool_use_id === 'string' && message.parent_tool_use_id !== '') continue;
       else if (message.type === 'assistant') observeAssistant(current, message);
       else if (message.type === 'user') observeUser(current, message);
       else if (message.type === 'result') observeResult(current, message);

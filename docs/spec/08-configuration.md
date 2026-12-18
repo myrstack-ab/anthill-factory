@@ -18,12 +18,14 @@ models:                # model per agent step
   judge: sonnet
   review: sonnet
   implement: sonnet    # optional, default sonnet
+  survey: sonnet       # optional, default sonnet (the survey before plan, §4.5)
   plan: opus           # optional, default opus
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
   sign-off: haiku      # optional, default haiku (both sign-off gates)
   router: haiku        # optional, default haiku (the request router, §4.2)
   controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
+  reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 agents:                # optional
   session: cold        # cold | warm | notes | auto; default cold (below)
@@ -48,6 +50,12 @@ agent step start a new session in every strategy.
 | `warm` | Resumes the step's previous agent session with a short follow-up prompt (`plan-followup.md`, `implement-followup.md`) that carries only the findings or feedback. When there is no resumable session — no record, a record that is not `resumable`, a record of another cwd, or for `implement` of another run — the call starts a new session with the full prompt and logs `<step>: warm session unavailable, started cold`. Every non-resumed call in `warm` starts a new named session, so a later loop-back can resume it. |
 | `notes` | A new agent session with the full prompt plus a notes block: the files the previous call read and the searches it ran (at most 200 entries), with the instruction to re-read only what the findings or feedback touch. |
 | `auto` | As `warm` when the step's previous call ended less than `agents.warm-minutes` ago, else as `notes`: a new session with the full prompt and the notes block, logging `<step>: previous session idle <n> min, started fresh with notes` (or `<step>: warm session unavailable, started fresh with notes` when there is no resumable session). Every `plan` and `implement` call runs in a named session, so it stays resumable. The prompt cache keeps a session's history for `agents.cache-ttl`; past that, resuming writes the whole history to the cache again. |
+
+`models.reader` is the model of the reader agents of `survey`, `plan`,
+`investigate` and `implement` without a brief (§9). A reader is not a step: it
+has no prompt of its own in a run, no transcript and no metrics entry; its
+usage is part of its parent's agent run (§4.4). There is no switch to turn
+the survey off: a flow without it is `one-shot`.
 
 `agents.cache-ttl` is the prompt cache lifetime of every agent call, `5m`
 (default) or `1h`, passed to the SDK as `settings: { promptCacheTtl }` (§9.1).

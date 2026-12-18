@@ -60,6 +60,10 @@ export const factoryConfigSchema = z
       'sign-off': z.string().min(1).optional(),
       /** The Controller agent's model; default `DEFAULT_MODELS.controller`. */
       controller: z.string().min(1).optional(),
+      /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
+      survey: z.string().min(1).optional(),
+      /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
+      reader: z.string().min(1).optional(),
     }),
     'dry-run': z.boolean().default(false),
     agents: z
@@ -184,7 +188,17 @@ export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
 
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
-export const DEFAULT_MODELS = { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet' } as const;
+export const DEFAULT_MODELS = {
+  implement: 'sonnet',
+  plan: 'opus',
+  sketch: 'sonnet',
+  investigate: 'sonnet',
+  'sign-off': 'haiku',
+  router: 'haiku',
+  controller: 'sonnet',
+  survey: 'sonnet',
+  reader: 'haiku',
+} as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */
 export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['models']): string {
@@ -192,6 +206,14 @@ export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['mode
   if (configured !== undefined) return configured;
   if (step in DEFAULT_MODELS) return DEFAULT_MODELS[step as keyof typeof DEFAULT_MODELS];
   throw new Error(`factory.yml: no model for step ${step}`);
+}
+
+/**
+ * The model of the reader agents (SURVEY_SPEC.md §7): `models.reader` of factory.yml, else
+ * `DEFAULT_MODELS.reader`. `reader` is not a step; its usage is part of its parent's call.
+ */
+export function readerModel(config: FactoryConfig): string {
+  return stepModel(config, 'reader');
 }
 
 /** The watch settings of a factory config, with the defaults for an absent `watch` section. */

@@ -81,14 +81,51 @@ describe('collectActivity — shell reads (EVAL_SPEC.md A2)', () => {
         { name: 'Read', input: { file_path: 'a.ts' } },
       ),
     );
-    assert.deepEqual(counted, { toolCalls: 4, readCalls: 3 });
+    assert.deepEqual(counted, { toolCalls: 4, readCalls: 3, readerCalls: 0 });
     assert.deepEqual(activity.reads, ['a.ts', 'b.ts', 'c.ts', 'a.ts']);
     assert.deepEqual(activity.tools, { Bash: 2, PowerShell: 1, Read: 1 });
   });
 
   it('a shell call without a command string adds nothing and does not throw', () => {
     const activity = emptyActivity();
-    assert.deepEqual(collectActivity(activity, assistant({ name: 'Bash', input: {} })), { toolCalls: 1, readCalls: 0 });
+    assert.deepEqual(collectActivity(activity, assistant({ name: 'Bash', input: {} })), { toolCalls: 1, readCalls: 0, readerCalls: 0 });
     assert.deepEqual(activity.reads, []);
+  });
+});
+
+describe('collectActivity — reader agents (SURVEY_SPEC.md §2.3)', () => {
+  const message = (parent: string | null, ...blocks: { name: string; input: Record<string, unknown> }[]) => ({
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    message: { content: blocks.map((b, i) => ({ type: 'tool_use', id: `t${i}`, ...b })) },
+  });
+
+  it('an Agent call of the main agent is a tool call and a reader call', () => {
+    const activity = emptyActivity();
+    const counted = collectActivity(activity, message(null, { name: 'Agent', input: { subagent_type: 'reader', prompt: 'q' } }));
+    assert.deepEqual(counted, { toolCalls: 1, readCalls: 0, readerCalls: 1 });
+    assert.deepEqual(activity.tools, { Agent: 1 });
+    assert.equal(activity.delegated, undefined);
+  });
+
+  it("a reader's tool_use blocks go to delegated, not to tools, reads, searches or the counts", () => {
+    const activity = emptyActivity();
+    const counted = collectActivity(
+      activity,
+      message('toolu_agent_1', { name: 'Read', input: { file_path: 'src/a.ts' } }, { name: 'Grep', input: { pattern: 'foo', path: 'src' } }, { name: 'Glob', input: { pattern: '**/*.md' } }),
+    );
+    assert.deepEqual(counted, { toolCalls: 0, readCalls: 0, readerCalls: 0 });
+    assert.deepEqual(activity.tools, {});
+    assert.deepEqual(activity.reads, []);
+    assert.deepEqual(activity.searches, []);
+    assert.deepEqual(activity.delegated, { reads: ['src/a.ts'], searches: ['Grep foo in src', 'Glob **/*.md'] });
+  });
+
+  it('main and reader messages mix: each goes to its own list', () => {
+    const activity = emptyActivity();
+    collectActivity(activity, message(null, { name: 'Read', input: { file_path: 'a.ts' } }));
+    collectActivity(activity, message('toolu_x', { name: 'Read', input: { file_path: 'b.ts' } }));
+    assert.deepEqual(activity.reads, ['a.ts']);
+    assert.deepEqual(activity.delegated?.reads, ['b.ts']);
   });
 });
