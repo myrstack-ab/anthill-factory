@@ -1,0 +1,80 @@
+Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
+
+## 6. Factory home
+
+All runtime state lives under one directory, the factory home (config `home`,
+default `./data`, ignored by the code repo's git):
+
+```
+<home>/
+  tasks/<ID>.md            task files
+  tasks/sequence           highest allocated task number
+  runs/<ID>/<n>/           one directory per task run (n = 1, 2, …)
+  runs/threads/<ts>/       one directory per thread-pipeline run
+  repos/<project>/         the factory's own clone of each project
+  worktrees/<ID>-<n>/      one git worktree per task run, removed at exit
+  work/<ID>/               the task's work directory, kept across runs
+  controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
+```
+
+The work directory holds the task's **slots** — named results one run leaves
+for later steps and later runs. A slot is the file `<slot>.md`, or an
+attachment `<slot>.attach` holding the path of an existing document
+(absolute, or relative to the factory home); never both. A slot is filled
+when its file is non-empty or its attachment points at an existing file.
+Steps read and write slots through `src/work/workdir.ts`; the `spec`,
+`sketches` and sign-off formats are in `src/work/slots.ts` (§4.5).
+
+| Slot | Producer | Consumers | Attachable |
+|---|---|---|---|
+| `context` | a person, `factory attach <ID> context <path>` | `plan`, `sketch`, `implement`, `review` | yes |
+| `spec` | `plan`, or a person, `factory attach <ID> spec <path>` (then `plan` does not run) | `plan-sign-off`, `sketch`, `implement`, `review`, `open-pr` | yes |
+| `sketches` | `sketch` | `sketch-sign-off`, `implement`, `review` (through `signoff-sketches`) | no |
+| `signoff-plan` | `plan-sign-off` | `implement`, `review`, `open-pr` | no |
+| `signoff-sketches` | `sketch-sign-off` | `judge` (its criterion), `implement`, `review`, `open-pr` | no |
+
+Beside the slots it holds `spec/<ID>-spec-round-<k>.md` (the spec as posted
+for each plan round), `sketches/round-<k>/` (one directory per sketch round:
+the option files and their pictures), `plan-draft/spec.md` (the file the
+`plan` agent writes the design into, §4.5), `suspended.json` while a run of the
+task waits (§4.1), `order.json` while a run order stands (§4.2) and
+`sessions.json`, the last agent call of `plan` and of `implement`:
+
+```ts
+{
+  plan?: SessionRecord; implement?: SessionRecord;
+}
+interface SessionRecord {
+  id: string;          // the SDK session id; a record is written only when the SDK reported one
+  cwd: string;         // the cwd of the call
+  resumable: boolean;  // the call ran in a named session the SDK kept, under the id it reported
+  run: number;         // the run number
+  round?: number;      // plan: the spec round the call wrote
+  attempt?: number;    // implement: 1 + rewinds
+  reads: string[];     // the files the call read, de-duplicated, in order of first read
+  searches: string[];  // its Grep and Glob calls
+  at: string;          // ISO time the call ended
+}
+```
+
+Every `ok` call of `plan` or `implement` writes its step's record
+(`src/work/sessions.ts`); the `warm` and `notes` strategies (§8) read it, and
+`warm` resumes only a `resumable` record.
+`resetFrom` (§4.2) removes the record of `plan` and of `implement` when the
+step is the start step or later in the task's flow, and the exit routine
+deletes the file together with `order.json`.
+
+The branch of a task run is `factory/<ID>-<slug>` for run 1 and
+`factory/<ID>-<slug>-<n>` for run `n` > 1, so a later run never collides with
+a branch an earlier run pushed.
+
+Globs in the project config (`tests`, `protected`) match forward-slash paths
+relative to the repository root and are anchored there: `go.sum` matches only
+the root file, `**/go.sum` matches it at any depth.
+
+A run directory holds the step artifacts as `<name>.json`, agent transcripts
+as `agent-<step>.jsonl`, `report.md`, `run.json`, and `metrics.json` (§4.4).
+Besides the steps' own artifacts a task run has `process` (`{ pid }`, written
+at the start: it tells a crashed run from a live one), `order` (the run order
+it started with, when there is one), `workspace` (`{ branch, baseSha }`, from
+`prepare`) and `ending`.
