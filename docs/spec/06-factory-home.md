@@ -87,6 +87,7 @@ at the start: it tells a crashed run from a live one), `order` (the run order
 it started with, when there is one), `workspace` (`{ branch, baseSha }`, from
 `prepare`) and `ending`. Every task run and thread run also has `factory`
 (`{ commit }`: HEAD of the factory checkout when the run started, `null` when
-unknown; runs made before it existed have none). A `factory-debug` run also holds
-`debug-package/`, the work package of the step (§4.2: request, thread, a copy of the
-data files of the target thread's runs, commits, an index).
+unknown; runs made before it existed have none). The thread run of a `debug`
+request also holds `debug-package/`, the work package of the `factory-debug` step
+(§4.2, FACTORY_DEBUG_SPEC.md §4: request, thread, a copy of the data files of the
+target thread's tasks and runs, commits, an index).

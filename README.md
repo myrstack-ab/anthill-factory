@@ -164,7 +164,7 @@ larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
-or a **controller** request (below). A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
+or a **controller** request (below), and in the factory's own project also as a **debug** request. A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
 straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
 the router fails it treats the request as a change, or as a controller request when the message names
 a filed task of another thread or answers the bot's question.
@@ -185,15 +185,16 @@ and test commands (a failure sends it back to the agent, at most twice) and push
 without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
 
-A fifth flow, `factory-debug`, exists only in the factory's own project, `anthill-factory`; other
+In the factory's own project, `anthill-factory`, the router has a fourth request type, **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
-wrong with the factory (a link to the thread, or "this thread"). The judge picks the flow, the harness
-copies the thread and the data files of its runs, with the factory commit each run executed at, into a work
-package, and an opus agent (with opus reader agents, file tools and read-only `git`; no shell, no Slack)
-diagnoses the problem from your description. When the diagnosis is unambiguous and the fix is small, local
-and low-risk, with no change to a product concept, flow, data format or spec rule, it fixes the problem in
-the same run and the usual gates, review and pull request follow. Otherwise it files the task with its
-findings and suggested next steps (`triaged`, nothing implemented).
+wrong with the factory (a link to the thread, or "this thread"). The `factory-debug` step copies the
+thread and the data files of its tasks and runs, with the factory commit each run executed at, into a work
+package, and a read-only opus agent (with opus reader agents, `Read`, `Glob`, `Grep` and read-only `git`;
+no shell, no Slack) diagnoses the problem against the factory's current code. The bot posts the
+diagnosis, its evidence and suggested next steps in the thread. When the evidence points to one cause in
+the factory and a concrete change removes it, the step also files that change as an ordinary task, which
+runs like any other change: the judge decides its criteria, flow and whether it runs automatically. See
+[FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md).
 
 ## Controlling a filed task
 

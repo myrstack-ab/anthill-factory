@@ -41,7 +41,7 @@ src/
   render/render.ts      renderToPng: an html or svg file to a PNG in headless Chromium
   agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
-  steps/router.ts       classify a mention: change, question or controller
+  steps/router.ts       classify a mention: change, question, controller or (factory only) debug
   steps/controller.ts   the controller agent, its three tools, the thread message
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review

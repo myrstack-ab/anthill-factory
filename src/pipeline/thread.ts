@@ -6,6 +6,8 @@ import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { controllerMessage, controllerStep, elsewhere, resumeLines } from '../steps/controller.js';
 import type { ControllerArtifact } from '../steps/controller.js';
+import { createFactoryDebugStep } from '../steps/factory-debug.js';
+import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
 import { extractStep } from '../steps/extract.js';
@@ -20,17 +22,11 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
 
 /**
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
- * investigate, controller. `SEQUENCES` picks which of them a request type runs.
+ * investigate, factory-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
 export function threadSteps(options: { remote?: string } = {}): Step[] {
-  return [
-    readThreadStep,
-    routerStep,
-    extractStep,
-    fileStep,
-    createInvestigateStep(options.remote !== undefined ? { remote: options.remote } : {}),
-    controllerStep,
-  ];
+  const remote = options.remote !== undefined ? { remote: options.remote } : {};
+  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), controllerStep];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -135,7 +131,7 @@ export interface ThreadPipeline {
  * filed tasks to the thread and runs one task pipeline per filed task,
  * sequentially, followed by a new run of every task from the thread that is
  * `blocked` or `waiting`, or `triaged` with `auto: no` (spec §3) — also when the steps
- * stopped with no request to file. A `waiting` task's run starts at the step it suspended at. A thread pipeline that stops or aborts posts a short note.
+ * stopped with no request to file. A `debug` run starts only the fix task it filed, if any. A `waiting` task's run starts at the step it suspended at. A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -191,7 +187,14 @@ export function createThreadPipeline(
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
-        } else if (ending.kind === 'stopped') {
+        } else if (ending.kind === 'completed' && type === 'debug') {
+          // A diagnosis that filed a fix task runs it like a filed change (FACTORY_DEBUG_SPEC.md §5).
+          const taskId = (await run.read<FactoryDebugArtifact>('factory-debug')).taskId;
+          if (taskId !== undefined) {
+            filed = [taskId];
+            filedTasks = [await tasks.read(taskId)];
+          }
+        } else if (ending.kind === 'stopped' && type !== 'debug') {
           // A stop before filing (no request found) still starts the thread's blocked, waiting and
           // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
           const again = rerunTasksOf(await tasks.list(), thread);

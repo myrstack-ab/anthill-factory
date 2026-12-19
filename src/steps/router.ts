@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { ThreadMessage } from '../channel/channel.js';
 import { callAgent, dataBlock, projectVars } from '../agents/prompt.js';
-import { DEFAULT_REQUEST_TYPE, REQUEST_TYPES } from '../types.js';
+import { isFactoryProject, requestTypesFor } from '../factory-project.js';
+import { DEFAULT_REQUEST_TYPE } from '../types.js';
 import type { RequestType, RunContext, Step, StepResult } from '../types.js';
 import { existingTasksOf } from './extract.js';
 import type { ThreadArtifact } from './read-thread.js';
@@ -10,7 +11,18 @@ import { clearQuestion, readQuestion } from '../work/order.js';
 import type { ControllerQuestion } from '../work/order.js';
 import { parseTaskSource } from './file.js';
 
-export const routerSchema = z.object({ type: z.enum(REQUEST_TYPES), reason: z.string() });
+/** The router's output schema in a project: `type` is one of `requestTypesFor(isFactory)`. */
+export function routerSchemaFor(isFactory: boolean) {
+  return z.object({ type: z.enum(requestTypesFor(isFactory) as [RequestType, ...RequestType[]]), reason: z.string() });
+}
+
+/** The router rules of the request types that exist only in the factory's own project (FACTORY_DEBUG_SPEC.md §3). */
+export const FACTORY_TYPES_TEXT = `- \`debug\` (this project only): the request asks to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to a thread, or "this thread"): a failed run, a wrong answer, a stuck task, unexpected behaviour. A question about the factory's code that does not concern a specific interaction is \`question\`; a request to change how the factory behaves is \`change\`; a request to re-run or operate a filed task is \`controller\`.`;
+
+/** The `{{factoryTypes}}` prompt value: the factory-only rules (a line each) in the factory project, empty elsewhere. */
+export function factoryTypesText(isFactory: boolean): string {
+  return isFactory ? `${FACTORY_TYPES_TEXT}\n` : '';
+}
 
 /** The `router` artifact: the chosen type, why, whether it is the fallback, and the cost. */
 export interface RouterArtifact {
@@ -93,7 +105,8 @@ async function namedTasksOf(ctx: RunContext, keys: readonly string[]): Promise<N
 
 /**
  * The `router` step (FACTORY_SPEC §4.2): a haiku agent without tools classifies the request as
- * `change`, `question` or `controller`. It is told which of the named keys are filed tasks. A failed
+ * `change`, `question` or `controller`, and in the factory's own project also `debug`
+ * (FACTORY_DEBUG_SPEC.md §3); a type the project does not have counts as an unusable answer. It is told which of the named keys are filed tasks. A failed
  * or unusable answer falls back to `controller` when the message names a filed task of another thread
  * (a change request would file it again) or the controller waits for an answer in the thread, else to `change`; `controller` falls back to `change` when
  * there is no task it could act on.
@@ -114,11 +127,13 @@ export const routerStep: Step = {
       const message = triggerMessage(thread.messages, ctx.mentionTs);
       const named = await namedTasksOf(ctx, message === undefined ? [] : taskKeysIn(message.text, ctx.factory.taskPrefix));
       const asked = await readQuestion(ctx.factory.home, ctx.thread);
+      const isFactory = isFactoryProject(ctx.project);
+      const schema = routerSchemaFor(isFactory);
       const fallbackType: RequestType = asked !== undefined || named.some((t) => t.found && t.fromThisThread === false) ? 'controller' : DEFAULT_REQUEST_TYPE;
       const called = await callAgent(ctx, {
         step: 'router',
         access: 'none',
-        schema: routerSchema,
+        schema,
         vars: {
           ...projectVars(ctx.project),
           thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
@@ -126,6 +141,7 @@ export const routerStep: Step = {
           mention,
           named: named.length > 0 ? dataBlock('named', JSON.stringify(named, null, 2)) : 'None.',
           question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
+          factoryTypes: factoryTypesText(isFactory),
         },
       });
       if (!called.ok) {
@@ -133,7 +149,7 @@ export const routerStep: Step = {
         const cause = r.kind === 'abort' ? r.reason : 'router failed';
         artifact = { type: fallbackType, reason: cause, fallback: true, costUsd: 0 };
       } else {
-        const parsed = routerSchema.safeParse(called.output);
+        const parsed = schema.safeParse(called.output);
         artifact = parsed.success
           ? { type: parsed.data.type, reason: parsed.data.reason, fallback: false, costUsd: called.costUsd }
           : { type: fallbackType, reason: 'invalid router output', fallback: true, costUsd: called.costUsd };

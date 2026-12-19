@@ -1,7 +1,6 @@
 import { exec } from '../exec.js';
 import { changedFiles, changedLines, commitAll } from '../git/workspace.js';
 import type { ChangedFile } from '../git/workspace.js';
-import { fixStep } from '../types.js';
 import type { RunContext, Step, StepResult, Task } from '../types.js';
 
 /** Lines of command output kept in artifacts and findings. */
@@ -174,7 +173,7 @@ export function gateFindings(gate: GateResult): string {
 }
 
 function failed(ctx: RunContext, results: GateResult[]): StepResult {
-  return { kind: 'rewind', to: fixStep(ctx.task?.flow), findings: gateFindings(results[results.length - 1]!) };
+  return { kind: 'rewind', to: 'implement', findings: gateFindings(results[results.length - 1]!) };
 }
 
 export const gatesStep: Step = {

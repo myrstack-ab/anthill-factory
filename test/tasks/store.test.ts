@@ -645,21 +645,3 @@ describe('task store — appendPlan (ROUTE_SPEC §2)', () => {
     await assert.rejects(store.appendPlan('FAC-99', 'sketch: none'));
   });
 });
-
-describe('task store — factory-debug flow is for anthill-factory only (FAC-23)', () => {
-  it('parseTask refuses it for another project and accepts it for anthill-factory', () => {
-    const file = (project: string): string => SPEC_SAMPLE.replace('auto: yes', 'auto: yes\nflow: factory-debug').replace('project: spark', `project: ${project}`);
-    assert.throws(() => parseTask(file('portal')), /flow.*does not exist in this project/);
-    assert.equal(parseTask(file('anthill-factory')).flow, 'factory-debug');
-  });
-
-  it('update refuses it for another project and keeps the file', async () => {
-    const store = createTaskStore(home, 'FAC');
-    const created = await store.create(newTask());
-    const before = await taskFile(created.id);
-    await assert.rejects(store.update(created.id, { flow: 'factory-debug' }), /does not exist in this project/);
-    assert.equal(await taskFile(created.id), before);
-    const factory = await store.create({ ...newTask(), project: 'anthill-factory' });
-    assert.equal((await store.update(factory.id, { flow: 'factory-debug' })).flow, 'factory-debug');
-  });
-});

@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
-import { flowRefusal, flowsFor, isFactoryProject } from '../factory-project.js';
 import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
@@ -14,13 +13,8 @@ import { openPullRequestUrl } from './revision.js';
 import { recordSession } from './session.js';
 import type { ThreadArtifact } from './read-thread.js';
 
-/** The judge's answer; the flow it may name depends on the project (`flowsFor`). */
-export function judgeSchemaFor(isFactory: boolean) {
-  return judgeShape(flowsFor(isFactory) as [FlowName, ...FlowName[]]);
-}
-
-function judgeShape<F extends [FlowName, ...FlowName[]]>(flows: F) {
-  return z.object({
+/** The judge's answer. */
+export const judgeSchema = z.object({
   auto: z.boolean(),
   reason: z.string(),
   criteria: z.array(z.object({ method: z.enum(CRITERION_METHODS), text: z.string() })),
@@ -29,11 +23,8 @@ function judgeShape<F extends [FlowName, ...FlowName[]]>(flows: F) {
   /** The route (FACTORY_SPEC §4.5): the `sketch` plan field as the agent decides it. */
   plan: z.object({ sketch: z.enum(SKETCH_PLANS), reason: z.string() }),
   /** The flow (FACTORY_SPEC §4.2): the sequence of steps the task runs. */
-  flow: z.object({ name: z.enum(flows), reason: z.string() }),
-  });
-}
-
-export const judgeSchema = judgeShape(FLOW_NAMES as unknown as [FlowName, ...FlowName[]]);
+  flow: z.object({ name: z.enum(FLOW_NAMES), reason: z.string() }),
+});
 export type JudgeOutput = z.infer<typeof judgeSchema>;
 
 /**
@@ -137,7 +128,7 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits: SizeLimits | undefined, isFactory: boolean, prUrl?: string): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits?: SizeLimits, prUrl?: string): string {
   const size = (flow: FlowName): string => {
     const l = flowLimits(flow, limits!);
     return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
@@ -154,7 +145,7 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
     lines.push(`- The task has an open pull request ${prUrl}. Answer \`revision\` to revise it; any other flow stops the run.`);
   }
   if (limits !== undefined) {
-    const flows = (task.flow === undefined ? flowsFor(isFactory) : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
+    const flows = (task.flow === undefined ? FLOW_NAMES : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
     if (flows.length > 0) lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
   }
   if (task.plan !== undefined && task.plan.length > 0) {
@@ -163,17 +154,13 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
   return lines.join('\n');
 }
 
-/** What `factory-debug` is, for the judge prompt of the factory's own project. */
-const FACTORY_FLOWS_TEXT = `- \`factory-debug\` — a request to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to the thread, or "this thread"): a failed run, a wrong answer, a stuck task. An agent reads the thread and the data files of its runs, then fixes the problem itself when the diagnosis is unambiguous and the fix is small, local and low-risk, or else files its findings with suggested next steps. Answer \`sketch: none\`, write criteria that either a fix or a filed diagnosis can meet, and keep any Slack link in the description. A plain question about the code is \`investigate\`, not this flow.`;
-
 /** The vars of the judge prompt. */
-export function judgeVars(ctx: RunContext, task: Task, messages: unknown, isFactory: boolean, prUrl?: string): Record<string, string> {
+export function judgeVars(ctx: RunContext, task: Task, messages: unknown, prUrl?: string): Record<string, string> {
   return {
     ...projectVars(ctx.project),
     task: taskBlock(task),
     thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
-    planFields: planFieldsText(task, ctx.project.limits, isFactory, prUrl),
-    factoryFlows: isFactory ? `\n${FACTORY_FLOWS_TEXT}\n` : '',
+    planFields: planFieldsText(task, ctx.project.limits, prUrl),
   };
 }
 
@@ -225,7 +212,6 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const task = await ctx.tasks.read(ctx.task.id);
       ctx.task = task;
 
-      const isFactory = isFactoryProject(ctx.project);
       const messages = (await ctx.channel.readThread(ctx.thread)).map(({ ts, user, text }) => ({ ts, user, text }));
       const thread: ThreadArtifact = { channel: ctx.thread.channel, threadTs: ctx.thread.threadTs, messages };
       await ctx.run.write('thread', thread);
@@ -238,8 +224,8 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         step: 'judge',
         access: 'read',
         cwd: repo,
-        schema: judgeSchemaFor(isFactory),
-        vars: judgeVars(ctx, task, messages, isFactory, prUrl),
+        schema: judgeSchema,
+        vars: judgeVars(ctx, task, messages, prUrl),
       });
       if (!called.ok) return called.result;
       // What the judge examined seeds the `survey` step (SURVEY_SPEC.md §6).
@@ -264,8 +250,6 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl);
       const chosen = flow?.flow ?? task.flow;
       if (chosen === 'revision') return finishRevision(ctx, task, output, flow, agentFlow, called.costUsd);
-      const refused = chosen === undefined ? undefined : flowRefusal(chosen, isFactory);
-      if (refused !== undefined) return { kind: 'stop', reason: refused };
       const override =
         output.auto && chosen !== 'investigate' ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
       // A person sent the task past the judge, and that order stands: a later plain re-run still brings

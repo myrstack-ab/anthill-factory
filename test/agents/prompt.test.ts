@@ -102,13 +102,11 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const project = projectVars(fakeProject());
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
-      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.', factoryFlows: '' },
+      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
       'factory-debug': {
-        task: taskBlock(TASK),
-        criteria: criteriaBlock(TASK),
+        request: dataBlock('request', 'Why did this thread fail?'),
         package: dataBlock('package', '# Debug package'),
-        packageDir: '/runs/FAC-7/1/debug-package',
-        findings: 'None.',
+        packageDir: '/runs/threads/1.2/debug-package',
       },
       investigate: { task: taskBlock(TASK) },
       survey: {
@@ -120,7 +118,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         judgeNotes: 'None.',
         maxChars: '40,000',
       },
-      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.' },
+      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.', factoryTypes: '' },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',

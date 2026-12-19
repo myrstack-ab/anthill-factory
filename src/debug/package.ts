@@ -30,9 +30,10 @@ export interface DebugPackageInput {
   tasks: TaskStore;
   channel: Channel;
   target: ThreadRef;
-  request: { title: string; description: string };
-  /** The id of the debug task itself: left out of the package. */
-  exclude: string;
+  /** The message that asked for the diagnosis, verbatim. */
+  request: { text: string };
+  /** The debugging run's own directory, relative to `home` (`runs/threads/<ts>`): never copied. */
+  skipRun?: string;
   out: string;
   current: string | null;
 }
@@ -63,13 +64,22 @@ async function commitOf(runPath: string): Promise<string | null> {
   }
 }
 
-/** Collects the data of the target thread into `out`: request, thread, copied data files, commits and an index. */
+/** A relative path with forward slashes and no trailing slash, for comparing run paths. */
+function norm(path: string): string {
+  return path.split('\\').join('/').replace(/\/+$/, '');
+}
+
+/**
+ * Collects the data of the target thread into `out`: the request, the thread, copies of the data
+ * files of its tasks and of its thread runs (every `runs/threads/<ts>` whose ts is the thread's or
+ * one of its messages'), the factory commit of each run, and an index. The run `skipRun` is left out.
+ */
 export async function buildDebugPackage(input: DebugPackageInput): Promise<DebugPackage> {
   const { home, target, out } = input;
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, 'data'), { recursive: true });
 
-  await writeFile(join(out, 'request.md'), `# ${input.request.title}\n\n${input.request.description}\n`, 'utf8');
+  await writeFile(join(out, 'request.md'), `${input.request.text}\n`, 'utf8');
 
   const messages = (await input.channel.readThread(target)).map(({ ts, user, text }) => ({ ts, user, text }));
   await writeFile(join(out, 'thread.json'), `${JSON.stringify({ channel: target.channel, threadTs: target.threadTs, messages }, null, 2)}\n`, 'utf8');
@@ -81,17 +91,19 @@ export async function buildDebugPackage(input: DebugPackageInput): Promise<Debug
     if (existsSync(from)) await cp(from, join(out, 'data', relative), { recursive: true });
   };
   const commits: DebugPackage['commits'] = [];
-  const tasks = (await input.tasks.listByThread(target)).filter((t) => t.id !== input.exclude);
-  for (const task of tasks) {
+  for (const task of await input.tasks.listByThread(target)) {
     await copy(`tasks/${task.id}.md`);
     await copy(`runs/${task.id}`);
     await copy(`work/${task.id}`);
     for (const n of await runDirs(join(home, 'runs', task.id))) commits.push({ run: `${task.id}/${n}`, commit: await commitOf(join(home, 'runs', task.id, n)) });
   }
-  const threadRun = `runs/threads/${target.threadTs}`;
-  if (existsSync(join(home, threadRun))) {
+  const skip = input.skipRun === undefined ? undefined : norm(input.skipRun);
+  const tsList = [...new Set([target.threadTs, ...messages.map((m) => m.ts)])];
+  for (const ts of tsList) {
+    const threadRun = `runs/threads/${ts}`;
+    if (threadRun === skip || !existsSync(join(home, threadRun))) continue;
     await copy(threadRun);
-    commits.push({ run: `threads/${target.threadTs}`, commit: await commitOf(join(home, threadRun)) });
+    commits.push({ run: `threads/${ts}`, commit: await commitOf(join(home, threadRun)) });
   }
 
   await writeFile(join(out, 'commits.json'), `${JSON.stringify({ current: input.current, runs: commits }, null, 2)}\n`, 'utf8');
@@ -103,7 +115,7 @@ export async function buildDebugPackage(input: DebugPackageInput): Promise<Debug
     '# Debug package',
     '',
     '## Request',
-    `${input.request.title}\n\n${input.request.description}`,
+    input.request.text,
     '',
     '## Target thread',
     `${target.channel}/${target.threadTs} — ${messages.length} message(s) in thread.md and thread.json`,

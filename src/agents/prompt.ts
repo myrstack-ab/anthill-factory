@@ -121,7 +121,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate', 'factory-debug'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the
