@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { Overview } from '../api.js';
+import type { Overview, TaskDetail } from '../api.js';
+import { parseRoute } from './route.js';
+import type { Route } from './route.js';
+import { TaskPage } from './task.js';
 import { Dashboard } from './dashboard.js';
 
 export function App({ load, intervalMs = 15_000 }: { load: () => Promise<Overview>; intervalMs?: number }) {
@@ -40,4 +43,19 @@ export function App({ load, intervalMs = 15_000 }: { load: () => Promise<Overvie
       {overview === undefined ? (failed ? null : <p className="empty">Loading…</p>) : <Dashboard overview={overview} />}
     </>
   );
+}
+
+/** Hash router: the overview, or `#/tasks/<id>`. */
+export function Root({ load, loadTask }: { load: () => Promise<Overview>; loadTask: (id: string) => Promise<TaskDetail | undefined> }) {
+  const [route, setRoute] = useState<Route>(() => parseRoute(location.hash));
+  useEffect(() => {
+    const onChange = (): void => setRoute(parseRoute(location.hash));
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  if (route.page === 'task') {
+    const id = route.id;
+    return <TaskPage key={id} id={id} load={() => loadTask(id)} />;
+  }
+  return <App load={load} />;
 }

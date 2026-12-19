@@ -405,7 +405,7 @@ Completed tasks, refreshed every 15 seconds (needs JavaScript). Tasks that are s
 refused, crashed, dry run, inconsistent, unreadable) come first, with the reason and what to do. A
 running task's step is inferred ("around"). A task with an open PR is listed under Completed
 ("review and merge if still open"), since merges are not tracked. The same data is JSON at
-`GET /api/v1/overview`. There is no authentication, so keep the default host. It listens on `web.host`:`web.port` (default
+`GET /api/v1/overview`. Click a task's id or title to open its detail page (`#/tasks/<ID>`): fields, statuses, log, and every run with its timeline, PR, branch, cost and artifact names; its JSON is `GET /api/v1/tasks/:id` (404 for an unknown or malformed id). There is no authentication, so keep the default host. It listens on `web.host`:`web.port` (default
 `127.0.0.1:4280`, same machine only; there is no authentication). On every verified update it is
 stopped after the listener has drained and started again with it, so it is down only during the
 merge and `npm ci`. A crash is restarted with backoff and never stops the listener; Ctrl+C or

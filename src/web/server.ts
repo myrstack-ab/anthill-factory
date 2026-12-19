@@ -1,6 +1,6 @@
 /**
  * The web server of `factory watch` (WATCH_SPEC.md §1): a small Fastify app, run by the watch as
- * a child process. For now it only answers `GET /hello`. Loads no Bolt: only types come from the
+ * a child process. It answers `GET /hello`, the read-only JSON API (`/api/v1/overview`, `/api/v1/tasks/:id`) and the dashboard. Loads no Bolt: only types come from the
  * Slack channel.
  */
 import Fastify from 'fastify';
@@ -13,6 +13,7 @@ import type { FactoryConfig } from '../config.js';
 import type { ApiError } from './api.js';
 import { buildUi } from './bundle.js';
 import type { UiFiles } from './bundle.js';
+import { readTaskDetail } from './detail.js';
 import { readOverview } from './overview.js';
 
 const PAGE_POLICY =
@@ -34,6 +35,22 @@ export function createWebServer(options: {
     } catch (err) {
       console.error(line(`cannot read the overview — ${err instanceof Error ? err.message : String(err)}`));
       const body: ApiError = { error: 'cannot read the overview' };
+      return reply.code(500).send(body);
+    }
+  });
+
+  app.get<{ Params: { id: string } }>('/api/v1/tasks/:id', async (request, reply) => {
+    reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff');
+    try {
+      const detail = await readTaskDetail(factory, request.params.id);
+      if (detail === undefined) {
+        const body: ApiError = { error: 'task not found' };
+        return reply.code(404).send(body);
+      }
+      return detail;
+    } catch (err) {
+      console.error(line(`cannot read the task — ${err instanceof Error ? err.message : String(err)}`));
+      const body: ApiError = { error: 'cannot read the task' };
       return reply.code(500).send(body);
     }
   });

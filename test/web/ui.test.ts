@@ -5,7 +5,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 import type { Overview, TaskOverview } from '../../src/web/api.js';
 import { buildUi } from '../../src/web/bundle.js';
-import { fetchOverview } from '../../src/web/ui/client.js';
+import { fetchOverview, fetchTask } from '../../src/web/ui/client.js';
+import { parseRoute } from '../../src/web/ui/route.js';
+import { TaskDetailView } from '../../src/web/ui/task.js';
+import type { TaskDetail } from '../../src/web/api.js';
 import { Dashboard } from '../../src/web/ui/dashboard.js';
 
 const t = (o: Partial<TaskOverview> & { id: string; state: TaskOverview['state'] }): TaskOverview => ({ title: `Title ${o.id}`, ...o });
@@ -85,5 +88,54 @@ describe('buildUi', () => {
     assert.match(ui.html, /name="factory-api" content="api\/v1"/);
     assert.ok(ui.js.length > 1000);
     assert.match(ui.css, /\.card/);
+  });
+});
+
+describe('task detail', () => {
+  const detail: TaskDetail = {
+    generatedAt: '2026-12-16T12:00:00.000Z',
+    summary: { id: 'T-1', title: 'Title', state: 'blocked', attention: { reason: 'why <i>x</i>', action: 'do it' }, prUrl: 'https://github.com/o/r/pull/1' },
+    task: {
+      id: 'T-1', title: 'Title', type: 'bug', status: 'blocked', project: 'proj', source: 'cli', flow: 'solution',
+      description: 'desc <b>x</b>', plan: [], acceptance: [{ n: 1, method: 'test', text: 'works' }], evidence: '',
+      log: [{ at: '2026-12-16T10:00:00Z', text: 'logged' }],
+    },
+    runs: [{ run: 1, state: 'stopped', step: 'gates', reason: 'failed', costUsd: 1.5, artifacts: ['ending'],
+      timeline: [{ step: 'gates', result: 'stop', reason: 'failed', startedAt: '2026-12-16T10:00:00Z', ms: 2000 }] }],
+  };
+  const render = (d: TaskDetail): string => renderToStaticMarkup(createElement(TaskDetailView, { detail: d }));
+
+  it('shows back link, fields, log, runs, and escapes HTML', () => {
+    const html = render(detail);
+    assert.match(html, /href="#\/"/);
+    for (const s of ['proj', 'solution', '1. [test] works', 'logged', 'gates', 'stop', '$1.50', 'ending', 'None yet']) assert.ok(html.includes(s), s);
+    assert.ok(!html.includes('<b>x</b>') && !html.includes('<i>x</i>'));
+  });
+
+  it('shows a message for an unreadable task file', () => {
+    assert.match(render({ ...detail, task: undefined, runs: [] }), /The task file cannot be read/);
+  });
+
+  it('dashboard rows link to the detail page', () => {
+    const html = renderToStaticMarkup(createElement(Dashboard, { overview }));
+    assert.ok(html.includes('href="#/tasks/T-1"') && html.includes('href="#/tasks/T-3"'));
+  });
+
+  it('parseRoute', () => {
+    assert.deepEqual(parseRoute('#/tasks/T-1'), { page: 'task', id: 'T-1' });
+    assert.deepEqual(parseRoute(''), { page: 'overview' });
+    assert.deepEqual(parseRoute('#/other'), { page: 'overview' });
+  });
+
+  it('fetchTask: url, undefined on 404, throws on 500', async () => {
+    let url = '';
+    const mk = (status: number): typeof fetch => (async (u: string) => {
+      url = u;
+      return new Response(JSON.stringify(detail), { status });
+    }) as never;
+    assert.deepEqual(await fetchTask('api/v1', 'T-1', mk(200)), detail);
+    assert.equal(url, 'api/v1/tasks/T-1');
+    assert.equal(await fetchTask('api/v1', 'T-1', mk(404)), undefined);
+    await assert.rejects(fetchTask('api/v1', 'T-1', mk(500)), /task: HTTP 500/);
   });
 });

@@ -1,10 +1,11 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { openRunDir } from '../../src/runs/rundir.js';
 import { createTaskStore } from '../../src/tasks/store.js';
-import type { Overview } from '../../src/web/api.js';
+import type { ApiError, Overview, TaskDetail } from '../../src/web/api.js';
 import { buildUi } from '../../src/web/bundle.js';
 import { createWebServer, main } from '../../src/web/server.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
@@ -64,6 +65,77 @@ describe('web server', () => {
       await app.close();
     }
     assert.deepEqual(await readdir(root, { recursive: true }), before);
+  });
+
+  it('GET /api/v1/tasks/:id returns fields, statuses, log and runs, and writes nothing', async () => {
+    const store = createTaskStore(root, 'T');
+    const t = await store.create({ title: 'Detail me', type: 'feature', project: 'p', source: 'cli', description: 'the description' });
+    await store.setAcceptance(t.id, [{ method: 'test', text: 'works' }]);
+    await store.setEvidence(t.id, 'https://github.com/o/r/pull/1 — ok');
+    await store.update(t.id, { status: 'validation' });
+    await store.appendLog(t.id, 'something happened');
+    const dir = await openRunDir(join(root, 'runs', t.id, '1'));
+    await dir.write('process', { pid: 2 ** 22 + 12345 });
+    await dir.write('ending', { kind: 'stopped', step: 'gates', reason: 'failed' });
+    await dir.write('pr', { url: 'https://github.com/o/r/pull/1' });
+    await dir.appendTimeline({ step: 'survey', result: { kind: 'continue' }, startedAt: '2026-12-16T10:00:00.000Z', ms: 10 });
+    await dir.appendTimeline({ step: 'gates', result: { kind: 'stop', reason: 'failed' }, startedAt: '2026-12-16T10:00:01.000Z', ms: 20 });
+    const before = await readdir(root, { recursive: true });
+    const app = createWebServer({ factory: factory() });
+    try {
+      const response = await app.inject({ method: 'GET', url: `/api/v1/tasks/${t.id}` });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers['cache-control'], 'no-store');
+      assert.equal(response.headers['x-content-type-options'], 'nosniff');
+      const d = response.json() as TaskDetail;
+      assert.equal(d.task?.id, t.id);
+      assert.equal(d.task?.title, 'Detail me');
+      assert.equal(d.task?.type, 'feature');
+      assert.equal(d.task?.description, 'the description');
+      assert.deepEqual(d.task?.acceptance, [{ n: 1, method: 'test', text: 'works' }]);
+      assert.equal(d.summary.prUrl, 'https://github.com/o/r/pull/1');
+      assert.equal(d.task?.log[0]?.text, 'something happened');
+      assert.ok(d.task?.log[0]?.at);
+      assert.equal(d.runs[0]?.state, 'stopped');
+      assert.equal(d.runs[0]?.step, 'gates');
+      assert.equal(d.runs[0]?.prUrl, 'https://github.com/o/r/pull/1');
+      assert.equal(d.runs[0]?.timeline.length, 2);
+      assert.deepEqual(d.runs[0]?.artifacts, ['ending', 'pr', 'process']);
+    } finally {
+      await app.close();
+    }
+    assert.deepEqual(await readdir(root, { recursive: true }), before);
+  });
+
+  it('an unknown, malformed or traversing id is 404 with an ApiError body', async () => {
+    await writeFile(join(root, 'x.md'), 'x');
+    const app = createWebServer({ factory: factory() });
+    try {
+      for (const id of ['T-999', 'nope', '..%2Fx', '..%2F..%2Fetc%2Fpasswd']) {
+        const response = await app.inject({ method: 'GET', url: `/api/v1/tasks/${id}` });
+        assert.equal(response.statusCode, 404, id);
+        assert.deepEqual(response.json() as ApiError, { error: 'task not found' });
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('an unreadable runs directory gives a 500 without internal details', async () => {
+    const t = await createTaskStore(root, 'T').create({ title: 'Broken runs', type: 'bug', project: 'p', source: 'cli', description: 'd' });
+    await mkdir(join(root, 'runs'), { recursive: true });
+    await writeFile(join(root, 'runs', t.id), 'not a directory');
+    const app = createWebServer({ factory: factory() });
+    const log = console.error;
+    console.error = () => undefined;
+    try {
+      const response = await app.inject({ method: 'GET', url: `/api/v1/tasks/${t.id}` });
+      assert.equal(response.statusCode, 500);
+      assert.deepEqual(response.json() as ApiError, { error: 'cannot read the task' });
+    } finally {
+      console.error = log;
+      await app.close();
+    }
   });
 
   it('serves the UI files with their types and the page policy', async () => {

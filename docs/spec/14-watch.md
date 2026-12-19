@@ -16,8 +16,8 @@ listener with backoff, holds a single-instance lock in `<home>/watch/`, and
 posts update notices to `watch.notify`. It also runs a Fastify web server
 (`src/web/`, dependency `fastify`) as a second child process on
 `web.host`:`web.port` (default `127.0.0.1:4280`). It answers `GET /hello`,
-`GET /api/v1/overview` (JSON: `ongoing` and `completed` tasks, read-only, from `tasks/` and `runs/`) and, at `/`,
-a React single-page dashboard that fetches the overview every 15 seconds. Stuck tasks (blocked, waiting,
+`GET /api/v1/tasks/:id` (JSON detail of one task: fields, log events and runs; 404 for an unknown or malformed id), `GET /api/v1/overview` (JSON: `ongoing` and `completed` tasks, read-only, from `tasks/` and `runs/`) and, at `/`,
+a React single-page dashboard (each task links to a detail page, `#/tasks/<ID>`) that fetches the overview every 15 seconds. Stuck tasks (blocked, waiting,
 refused, crashed, dry run, inconsistent, unreadable) come first in Ongoing with the reason and the action;
 tasks with an open pull request are listed under Completed, because merges are not tracked. The UI
 (dependencies `react`, `react-dom`, `esbuild`) is bundled in memory at server start. There is no

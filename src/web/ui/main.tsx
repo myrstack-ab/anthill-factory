@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client';
-import { App } from './app.js';
-import { fetchOverview } from './client.js';
+import { Root } from './app.js';
+import { fetchOverview, fetchTask } from './client.js';
 
 const base = document.querySelector('meta[name="factory-api"]')?.getAttribute('content') ?? 'api/v1';
 const load = (): ReturnType<typeof fetchOverview> => fetchOverview(base);
-createRoot(document.getElementById('root')!).render(<App load={load} />);
+const loadTask = (id: string): ReturnType<typeof fetchTask> => fetchTask(base, id);
+createRoot(document.getElementById('root')!).render(<Root load={load} loadTask={loadTask} />);

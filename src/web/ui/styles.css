@@ -21,3 +21,20 @@ li .id{color:#1d2330;width:60px}li .t{flex:1}.m{color:#778;font-size:13px}
 a{color:#1a4fa3}
 .empty{color:#778}
 .error{background:#fff3cd;border-bottom:1px solid #e0a100;padding:8px 40px;font-weight:700}
+.task-link{text-decoration:none;color:inherit}.task-link:hover{text-decoration:underline}
+.detail .back{display:inline-block;margin:14px 0 4px}
+.detail h1.title{font-size:22px;margin:4px 0 16px}
+.detail .badge{font-size:12px;font-weight:700;text-transform:uppercase;color:#a52114;border:1px solid #e3b5ae;border-radius:10px;padding:1px 9px;vertical-align:middle}
+.detail .cols{display:grid;grid-template-columns:300px 1fr;gap:32px}
+.detail .side{border-right:1px solid #e3e5ea;padding-right:24px}
+.detail dl.fields{margin:0;display:grid;grid-template-columns:90px 1fr;gap:4px 8px}.detail dt{color:#778}.detail dd{margin:0}
+.detail table{border-collapse:collapse;width:100%;border:1px solid #e3e5ea}
+.detail td,.detail th{padding:6px 12px;border-top:1px solid #eceef2;text-align:left}
+.detail th{font-size:11px;text-transform:uppercase;color:#778;border-top:0}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #e3e5ea;margin-top:14px}
+.tabs button{padding:8px 16px;background:none;border:0;border-bottom:3px solid transparent;color:#778;font:inherit;cursor:pointer}
+.tabs button.on{color:#1d2330;font-weight:700;border-color:#2a6fdb}
+.run{border:1px solid #e3e5ea;border-radius:8px;padding:2px 14px 12px;margin-top:10px}
+.tagf{font-family:ui-monospace,monospace;font-size:12px;background:#eef0f4;border-radius:4px;padding:1px 6px;margin-right:4px}
+.detail pre{white-space:pre-wrap;font:inherit}
+.detail [hidden]{display:none}
