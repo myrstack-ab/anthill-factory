@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'factory-debug'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -39,7 +39,12 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
     'gates', 'prove', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
+  'factory-debug': ['judge', 'prepare', 'factory-debug', 'gates', 'prove', 'review', 'open-pr', 'report'],
 };
+/** The step that makes the change of a flow, and that a failed check sends the run back to. */
+export function fixStep(flow: FlowName | undefined): 'implement' | 'factory-debug' {
+  return flow === 'factory-debug' ? 'factory-debug' : 'implement';
+}
 /** The flow of a task with none recorded. */
 export const DEFAULT_FLOW: FlowName = 'solution';
 

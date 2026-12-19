@@ -65,7 +65,7 @@ The flow is the sequence of steps the task runs:
 - `solution` — a plan, optional sign-offs by a person and optional mock-ups, then implementation. For anything that involves significant new abstractions, touches core infrastructure (database, webserver, application lifecycle), introduces new dependencies, needs significant UX research or design, has product ambiguity, or is a matter of taste or judgement a human should weigh in on.
 
 - `investigate` — a request that expects only information back, no action and no code change: a question about the project that its files can answer. "How big is the button and when does the user see it?" is an investigation. "Can we make the button bigger?" is a change request, not an investigation. A request that asks for information and a change is a change request.
-
+{{factoryFlows}}
 When in doubt between the change flows, answer `solution`; when in doubt between a question and a change, it is a change request. `sketch: single` or `options` means `solution`. A change that would not plausibly fit the `one-shot` size limit is `solution`, however simple it is.
 
 For `investigate`: return `auto: true` when the question is understandable, with `criteria: []` and `plan.sketch: none`. Return `auto: false` only when it is unclear what is asked. Do not answer the question yourself; the `investigate` step does.

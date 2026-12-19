@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { controllerMessage, controllerStep, createControllerTools, startStepFor } from '../../src/steps/controller.js';
+import { buildControllerCall, controllerMessage, controllerStep, createControllerTools, decisionProblems, startStepFor } from '../../src/steps/controller.js';
 import type { ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool } from '../../src/types.js';
 import { writeOrder } from '../../src/work/order.js';
 import { createWorkDir } from '../../src/work/workdir.js';
-import { logTexts, makeFixture, newRun, okResult, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { fakeProject, logTexts, makeFixture, newRun, okResult, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -29,7 +29,7 @@ async function rig(label: string, keys = ['FAC-1']): Promise<Rig> {
   fixtures.push(fx);
   const ctx = await newRun(fx);
   const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map() };
-  const tools = createControllerTools(ctx, session);
+  const tools = createControllerTools(ctx, session, false);
   return {
     fx,
     ctx,
@@ -381,5 +381,69 @@ describe('controller — the agent and its message (FAC-14)', () => {
     assert.match(text, /For this task: lines 800, review model opus/);
     assert.match(text, /Continues from the code of run 2/);
     assert.match(text, /Replies will appear in its own thread \(9\.9\)/);
+  });
+});
+
+describe('controller — factory-debug exists only in the factory project (FAC-23)', () => {
+  const session = (): ControllerSession => ({ keys: ['FAC-1'], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map() });
+
+  async function rigFor(label: string, project: string) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx, { project: fakeProject({ name: project }) });
+    const s = session();
+    const tools = createControllerTools(ctx, s, project === 'anthill-factory');
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = (await tools.find((t) => t.name === name)!.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError === true };
+    };
+    return { fx, ctx, s, tools, call };
+  }
+
+  const input = (ctx: TaskRunContext) => ({ message: {}, thread: [], question: undefined, keys: ['FAC-1'] });
+
+  it('buildControllerCall lists the flow only with isFactory', async () => {
+    const fx = await makeFixture('ctl-build');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const withFlow = buildControllerCall(ctx, session(), input(ctx), true);
+    const without = buildControllerCall(ctx, session(), input(ctx), false);
+    assert.match(withFlow.vars.flows!, /- factory-debug: judge, prepare, factory-debug, gates/);
+    assert.doesNotMatch(JSON.stringify(without.vars), /factory-debug/);
+    assert.doesNotMatch(JSON.stringify((without.tools ?? []).map((t) => [t.name, t.description])), /factory-debug/);
+    assert.match(JSON.stringify((withFlow.tools ?? []).map((t) => t.description)), /factory-debug/);
+  });
+
+  it('update_task refuses factory-debug elsewhere and accepts it in the factory', async () => {
+    const other = await rigFor('ctl-fd-other', 'fake');
+    const before = await readFile(join(other.fx.home, 'tasks', 'FAC-1.md'), 'utf8');
+    const refused = await other.call('update_task', { key: 'FAC-1', field: 'flow', value: 'factory-debug' });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /allowed values: one-shot, solution, investigate/);
+    assert.equal(await readFile(join(other.fx.home, 'tasks', 'FAC-1.md'), 'utf8'), before);
+
+    const factory = await rigFor('ctl-fd-factory', 'anthill-factory');
+    const ok = await factory.call('update_task', { key: 'FAC-1', field: 'flow', value: 'factory-debug' });
+    assert.equal(ok.isError, false, ok.text);
+    assert.equal((await factory.fx.tasks.read('FAC-1')).flow, 'factory-debug');
+  });
+
+  it('resume_task refuses decision.flow factory-debug elsewhere', async () => {
+    const other = await rigFor('ctl-fd-resume', 'fake');
+    await other.fx.tasks.update('FAC-1', { auto: true, flow: 'solution', sketch: 'none' });
+    const result = await other.call('resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'r', flow: 'factory-debug' } });
+    assert.equal(result.isError, true);
+    assert.equal(other.s.resumes.size, 0);
+  });
+
+  it('decisionProblems refuses a stored factory-debug flow elsewhere and treats it like one-shot in the factory', async () => {
+    const fx = await makeFixture('ctl-fd-problems');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const work = createWorkDir(fx.home, 'FAC-1');
+    const task = { ...ctx.task, flow: 'factory-debug' as const, sketch: 'none' as const, signoff: false };
+    assert.deepEqual(await decisionProblems(task, 'prepare', work, true, false), ['flow factory-debug does not exist in this project']);
+    assert.deepEqual(await decisionProblems(task, 'prepare', work, true, true), []);
+    assert.match((await decisionProblems({ ...task, sketch: 'single' }, 'prepare', work, true, true)).join(), /factory-debug makes no mock-ups/);
   });
 });

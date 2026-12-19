@@ -3,9 +3,11 @@ import { join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
+import type { AgentCall } from '../agents/prompt.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
-import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
+import { flowRefusal, flowsFor, isFactoryProject } from '../factory-project.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
@@ -23,18 +25,22 @@ import type { ThreadArtifact } from './read-thread.js';
 export const CONTROLLABLE_STATUSES: readonly TaskStatus[] = ['new', 'triaged', 'blocked', 'waiting', 'discarded'];
 
 /** The task parameters `update_task` can change, each with the values it accepts. */
-export const UPDATABLE = {
-  auto: z.enum(['yes', 'no']),
-  flow: z.enum(FLOW_NAMES),
-} as const;
+export function updatableFor(isFactory: boolean) {
+  return { auto: z.enum(['yes', 'no']), flow: z.enum(flowsFor(isFactory) as [FlowName, ...FlowName[]]) } as const;
+}
+export const UPDATABLE = updatableFor(true);
 
 /**
  * What `judge` would have decided, given by the controller when a run starts after `judge`. A field
  * left out keeps the task's recorded value; `decisionProblems` refuses a run whose result is incomplete.
  */
-export const decisionSchema = z.strictObject({
+export function decisionSchemaFor(isFactory: boolean) {
+  return decisionShape(flowsFor(isFactory) as [FlowName, ...FlowName[]]);
+}
+function decisionShape(flows: [FlowName, ...FlowName[]]) {
+  return z.strictObject({
   reason: z.string().trim().min(1).describe('Why the task runs without the judge, in one sentence, from what the person said.'),
-  flow: z.enum(FLOW_NAMES).optional().describe('The flow the task runs.'),
+  flow: z.enum(flows).optional().describe('The flow the task runs.'),
   sketch: z.enum(SKETCH_PLANS).optional().describe('Mock-ups before the build: none, single or options. one-shot needs none.'),
   signoff: z.enum(['yes', 'no']).optional().describe('Whether a person approves the plan before the build. one-shot needs no.'),
   criteria: z
@@ -43,10 +49,13 @@ export const decisionSchema = z.strictObject({
     .optional()
     .describe('The complete list of acceptance criteria; it replaces the recorded one.'),
   description: z.string().trim().min(1).optional().describe('The complete task description; it replaces the recorded one.'),
-});
+  });
+}
+export const decisionSchema = decisionSchemaFor(true);
 export type ControllerDecision = z.infer<typeof decisionSchema>;
 
-const resumeShape = {
+function resumeShapeFor(isFactory: boolean) {
+  return {
   key: z.string().describe('The task key, for example FAC-12.'),
   step: z.string().describe("The step to start at: `judge`, or a later step of the task's flow to go past the judge."),
   guidance: z
@@ -55,12 +64,13 @@ const resumeShape = {
     .min(1)
     .optional()
     .describe('What the person wants done differently, complete and in their terms. Every agent of the run reads it.'),
-  decision: decisionSchema.optional().describe('Only for a step after `judge`: what the judge would have decided.'),
+  decision: decisionSchemaFor(isFactory).optional().describe('Only for a step after `judge`: what the judge would have decided.'),
   code: z.enum(['fresh', 'continue']).optional().describe("Required when get_task shows earlierCode: start from the base branch, or from the earlier run's code."),
   plan: z.enum(['keep', 'redo']).optional().describe('Only for step `judge`, and required when get_task shows a plan: keep the plan and its sign-offs, or make them again.'),
   overrides: overridesSchema.optional().describe('Execution limits and models for this task, only when the person asks for them or the last run failed on one.'),
-};
-const resumeSchema = z.strictObject(resumeShape);
+  };
+}
+const resumeSchemaFor = (isFactory: boolean) => z.strictObject(resumeShapeFor(isFactory));
 
 /** A run the controller asked for; the harness starts it after the agent has finished. */
 export interface ResumeRequest {
@@ -129,9 +139,11 @@ function decided(task: Task, decision: ControllerDecision | undefined): Task {
  * judge would have decided is missing or contradicts itself, or the run would pass over a plan or a
  * sign-off that does not exist. Empty when it can start.
  */
-export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean): Promise<string[]> {
-  if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${FLOW_NAMES.join(', ')})`];
+export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean, isFactory: boolean): Promise<string[]> {
+  if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${flowsFor(isFactory).join(', ')})`];
   const flow = task.flow;
+  const refusal = flowRefusal(flow, isFactory);
+  if (refusal !== undefined) return [refusal];
   const steps = FLOWS[flow];
   if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
   if (flow === 'investigate') return [];
@@ -144,9 +156,9 @@ export async function decisionProblems(task: Task, step: string, work: WorkDir, 
     if (refused !== undefined) problems.push(`the acceptance criteria cannot be used: ${refused}`);
   }
 
-  if (flow === 'one-shot') {
-    if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`one-shot makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
-    if (task.signoff === true) problems.push('one-shot has no sign-off but signoff is yes: give decision.signoff no if the person accepts that, or use solution');
+  if (flow === 'one-shot' || flow === 'factory-debug') {
+    if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`${flow} makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
+    if (task.signoff === true) problems.push('${flow} has no sign-off but signoff is yes: give decision.signoff no if the person accepts that, or use solution');
     return problems;
   }
 
@@ -168,7 +180,10 @@ export async function decisionProblems(task: Task, step: string, work: WorkDir, 
 }
 
 /** The three tools of the controller agent: `get_task`, `update_task`, `resume_task`. */
-export function createControllerTools(ctx: RunContext, session: ControllerSession): SdkTool[] {
+export function createControllerTools(ctx: RunContext, session: ControllerSession, isFactory: boolean): SdkTool[] {
+  const UPDATABLE = updatableFor(isFactory);
+  const resumeShape = resumeShapeFor(isFactory);
+  const resumeSchema = resumeSchemaFor(isFactory);
   const prefix = ctx.factory.taskPrefix;
 
   /** The task `key` names, or the error text. Normalising the key rules out paths. */
@@ -249,7 +264,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
   // would silently drop an unknown key, and an invented field must be a real error.
   const updateTask = tool(
     'update_task',
-    `Changes one parameter of a task. Allowed fields: ${Object.keys(UPDATABLE).join(', ')} (auto: yes|no; flow: ${FLOW_NAMES.join('|')}). Nothing else can be changed.`,
+    `Changes one parameter of a task. Allowed fields: ${Object.keys(UPDATABLE).join(', ')} (auto: yes|no; flow: ${flowsFor(isFactory).join('|')}). Nothing else can be changed.`,
     {
       key: z.string().describe('The task key, for example FAC-12.'),
       field: z.string().describe(`One of: ${Object.keys(UPDATABLE).join(', ')}.`),
@@ -328,7 +343,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
         if (task.auto !== true && decision === undefined) {
           problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
         }
-        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
+        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined, isFactory)));
       }
 
       const earlier: EarlierCode | undefined = await earlierCode(home, ctx.project, task);
@@ -375,9 +390,32 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
   return [getTask, updateTask, resumeTask] as unknown as SdkTool[];
 }
 
+/** The controller's agent call, built for a project: the flows it shows, accepts and lists depend on `isFactory`. */
+export function buildControllerCall(
+  ctx: RunContext,
+  session: ControllerSession,
+  input: { message: unknown; thread: unknown; question: string | undefined; keys: string[] },
+  isFactory: boolean,
+): AgentCall<z.infer<typeof controllerSchema>> {
+  return {
+    step: 'controller',
+    access: 'none',
+    tools: createControllerTools(ctx, session, isFactory),
+    schema: controllerSchema,
+    vars: {
+      ...projectVars(ctx.project),
+      message: dataBlock('message', JSON.stringify(input.message, null, 2)),
+      thread: dataBlock('thread', JSON.stringify(input.thread, null, 2)),
+      question: input.question === undefined ? 'None.' : dataBlock('question', input.question),
+      keys: input.keys.join(', '),
+      flows: flowsText(isFactory),
+    },
+  };
+}
+
 /** The flows and their steps, one line each, for the prompt. */
-function flowsText(): string {
-  return FLOW_NAMES.map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
+export function flowsText(isFactory: boolean): string {
+  return flowsFor(isFactory).map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
 }
 
 /** Carries out one recorded run request: the decision on the task, then the order for its next run. */
@@ -447,20 +485,7 @@ export const controllerStep: Step = {
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
     const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map() };
 
-    const called = await callAgent(ctx, {
-      step: 'controller',
-      access: 'none',
-      tools: createControllerTools(ctx, session),
-      schema: controllerSchema,
-      vars: {
-        ...projectVars(ctx.project),
-        message: dataBlock('message', JSON.stringify(message, null, 2)),
-        thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
-        question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
-        keys: keys.join(', '),
-        flows: flowsText(),
-      },
-    });
+    const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }, isFactoryProject(ctx.project)));
     if (!called.ok) {
       const result = called.result;
       if (result.kind === 'abort' && session.updates.length > 0) {

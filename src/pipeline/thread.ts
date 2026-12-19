@@ -1,5 +1,7 @@
 import type { ThreadRef } from '../channel/channel.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
+import { factoryCommit } from '../runs/factory-commit.js';
+import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { controllerMessage, controllerStep, elsewhere, resumeLines } from '../steps/controller.js';
@@ -164,6 +166,7 @@ export function createThreadPipeline(
       let controller: ControllerArtifact | undefined;
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
+        await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
         const ctx: RunContext = {
           factory: deps.factory,
           project: deps.project,

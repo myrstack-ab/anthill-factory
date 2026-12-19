@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller', 'factory-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /**
@@ -121,7 +121,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'review', 'investigate', 'factory-debug'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the

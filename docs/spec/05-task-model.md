@@ -11,7 +11,7 @@ title: Empty state on the projects page has no call to action
 type: tweak
 status: triaged
 auto: yes
-flow: solution                  # optional: one-shot, solution or investigate (§4.2); judge sets it when undecided
+flow: solution                  # optional: one-shot, solution, investigate or factory-debug (§4.2); factory-debug only with project: anthill-factory; judge sets it when undecided
 sketch: none
 signoff: no
 project: spark
