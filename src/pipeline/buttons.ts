@@ -38,7 +38,7 @@ export async function handleButton(deps: PipelineDeps, click: ButtonClick, optio
     const task = await tasks.read(value.task).catch(() => undefined);
     const work = createWorkDir(home, value.task);
     const suspended = task?.status === 'waiting' ? await readSuspended(work) : undefined;
-    const fresh = task !== undefined && suspended?.step === 'plan-sign-off' && suspended.postedAt === value.postedAt && !(await clickPending(work.path));
+    const fresh = task !== undefined && (suspended?.step === 'plan-sign-off' || suspended?.step === 'intent-sign-off') && suspended.postedAt === value.postedAt && !(await clickPending(work.path));
     if (!fresh) {
       await update(`${value.task}: this sign-off is already answered.`);
       return 'stale';
@@ -47,7 +47,7 @@ export async function handleButton(deps: PipelineDeps, click: ButtonClick, optio
     if (requester !== undefined && requester !== click.user) return 'ignored';
     const go = click.actionId === PLAN_GO;
     await writeSignOffClick(work, {
-      step: 'plan-sign-off',
+      step: suspended.step,
       postedAt: value.postedAt,
       decision: go ? 'approve' : 'reject',
       by: click.user,

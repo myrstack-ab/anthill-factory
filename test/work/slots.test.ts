@@ -122,7 +122,7 @@ describe('the signoff slot', () => {
   });
 
   it('each subject has its own slot: signoff-plan and signoff-sketches', () => {
-    assert.deepEqual(SIGNOFF_SLOTS, { plan: 'signoff-plan', sketches: 'signoff-sketches' });
+    assert.deepEqual(SIGNOFF_SLOTS, { plan: 'signoff-plan', sketches: 'signoff-sketches', intent: 'signoff-intent' });
   });
 
   it('text without a known subject is no signoff slot', () => {

@@ -22,7 +22,8 @@ import { proveStep } from '../steps/prove.js';
 import { reportStep } from '../steps/report.js';
 import { reviewStep } from '../steps/review.js';
 import { createPlanStep } from '../steps/plan.js';
-import { planSignOffStep, sketchSignOffStep } from '../steps/sign-off.js';
+import { clearIdeationState, createIdeationStep } from '../steps/ideation.js';
+import { intentSignOffStep, planSignOffStep, sketchSignOffStep } from '../steps/sign-off.js';
 import { createSketchStep } from '../steps/sketch.js';
 import { createSurveyStep } from '../steps/survey.js';
 import { createTaskStore } from '../tasks/store.js';
@@ -75,6 +76,8 @@ export function taskSteps(options: { remote?: string; pullRequests?: PullRequest
   return [
     createJudgeStep(remote),
     createSurveyStep(remote),
+    createIdeationStep(remote),
+    intentSignOffStep,
     createPlanStep(remote),
     planSignOffStep,
     createSketchStep(remote),
@@ -112,6 +115,8 @@ function codeStands(ctx: RunContext): boolean {
 /** The work slot each step produces; a run that starts at the step sets the slot aside. */
 const STEP_SLOTS: Readonly<Record<string, SlotName>> = {
   survey: 'brief',
+  ideation: 'intent',
+  'intent-sign-off': 'signoff-intent',
   plan: 'spec',
   'plan-sign-off': 'signoff-plan',
   sketch: 'sketches',
@@ -138,6 +143,7 @@ export async function resetFrom(tasks: TaskStore, work: WorkDir, task: Task, sta
     const slot = STEP_SLOTS[step];
     if (slot !== undefined && (await work.discard(slot))) discarded.push(slot);
   }
+  if (steps.slice(from).includes('ideation')) await clearIdeationState(work);
   await removeSessions(work, SESSION_STEPS.filter((step) => steps.slice(from).includes(step)));
   if (steps.slice(from).includes('sketch-sign-off')) {
     const kept = task.acceptance.filter((c) => !APPROVED_SKETCH_CRITERION.test(c.text));

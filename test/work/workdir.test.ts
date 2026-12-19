@@ -47,7 +47,7 @@ describe('work directory — path and slot names (ROUTE_SPEC §3)', () => {
   });
 
   it('the slots are context, spec, sketches, signoff-plan and signoff-sketches; context and spec are attachable', () => {
-    assert.deepEqual([...SLOT_NAMES], ['context', 'brief', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches']);
+    assert.deepEqual([...SLOT_NAMES], ['context', 'brief', 'spec', 'sketches', 'signoff-plan', 'signoff-sketches', 'intent', 'signoff-intent']);
     assert.deepEqual([...ATTACHABLE_SLOTS], ['context', 'spec']);
     for (const name of SLOT_NAMES) assert.equal(isSlotName(name), true, name);
     for (const name of ['', 'Context', 'sketch', 'suspended', 'context.md']) assert.equal(isSlotName(name), false, name);

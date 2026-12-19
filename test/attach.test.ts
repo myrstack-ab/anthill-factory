@@ -183,7 +183,7 @@ describe('factory attach — usage errors, exit code 2 (ROUTE_SPEC §3)', () => 
   it('an unknown slot: names the slots', async () => {
     const r = await rig('attach-unknown-slot');
     const result = factory(r.root, ['attach', 'FAC-1', 'notes', r.doc, '--config', r.config]);
-    assertUsageError(result, 'attach: unknown slot: notes (slots: context, brief, spec, sketches, signoff-plan, signoff-sketches)');
+    assertUsageError(result, 'attach: unknown slot: notes (slots: context, brief, spec, sketches, signoff-plan, signoff-sketches, intent, signoff-intent)');
     assert.equal(existsSync(join(r.home, 'work')), false);
   });
 

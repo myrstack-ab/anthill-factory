@@ -23,11 +23,13 @@ import { createPrepareStep } from '../../src/steps/prepare.js';
 import type { BaselineArtifact } from '../../src/steps/prepare.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import { reportStep } from '../../src/steps/report.js';
+import { writeSignOffClick } from '../../src/steps/sign-off.js';
 import { FLOWS, flowLimits } from '../../src/types.js';
 import type { FlowName, RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   countingCommand,
+  appendThread,
   dataBlocks,
   DEFAULT_CRITERIA,
   DEFAULT_DESCRIPTION,
@@ -52,6 +54,7 @@ import {
   postTexts,
   request,
   recordingChannel,
+  tsPlus,
   reviewed,
   scriptedAgents,
   SUMMARY_MARKER,
@@ -175,7 +178,7 @@ describe('task pipeline — its steps (spec §4.2)', () => {
   it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -198,7 +201,7 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(names('one-shot'), 'judge prepare implement gates prove review open-pr report');
     assert.equal(
       names('solution'),
-      'judge survey plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
+      'judge survey ideation intent-sign-off plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
     assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && !(FLOWS.revision.includes(name) && name !== 'judge')));
@@ -369,7 +372,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('runs every step once, in order', () => {
     assert.deepEqual(
       flow.timeline.map((entry) => entry.step),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
   });
@@ -721,6 +724,8 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
       [
         'judge:continue',
         'survey:continue',
+        'ideation:continue',
+        'intent-sign-off:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -815,6 +820,8 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
       [
         'judge:continue',
         'survey:continue',
+        'ideation:continue',
+        'intent-sign-off:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -949,6 +956,8 @@ describe('red/green in the pipeline (spec §7.3)', () => {
       [
         'judge:continue',
         'survey:continue',
+        'ideation:continue',
+        'intent-sign-off:continue',
         'plan:continue',
         'plan-sign-off:continue',
         'sketch:continue',
@@ -1584,7 +1593,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'survey:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
   });
@@ -1634,7 +1643,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'survey:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.agents.callsTo('implement').length, 1);
   });
@@ -2065,5 +2074,87 @@ describe('unsupervised mode (FACTORY_SPEC §4.5)', () => {
     assert.match(message, /^FAC-1: filed, not implemented automatically — Which greeting is meant\?/);
     assert.match(message, /Mention me here with an answer/);
     assert.equal(r.stored.auto, false);
+  });
+});
+
+describe('intent and ideation in the flows (FAC-39)', () => {
+  const route = (flow: 'one-shot' | 'solution', ideation: boolean, intent = 'INTENT-FROM-JUDGE'): AgentScript =>
+    okResult({
+      auto: true,
+      reason: 'A routine change.',
+      criteria: DEFAULT_CRITERIA,
+      plan: { sketch: 'none', reason: 'No UI.' },
+      flow: { name: flow, reason: 'x' },
+      ideation: { needed: ideation, reason: 'because' },
+      intent,
+    });
+
+  async function start(script: (agents: ScriptedAgents) => void) {
+    const fx = await fixture('intent-flow');
+    await writeThread(fx, defaultThread());
+    const task = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: 'DESCRIPTION-ONLY-MARKER' });
+    const agents = scriptedAgents();
+    script(agents);
+    const channel = recordingChannel(fx.channel);
+    const pipeline = createTaskPipeline({ ...pipelineDeps(fx, agents), channel });
+    return { fx, task, agents, channel, pipeline, work: createWorkDir(fx.home, task.id) };
+  }
+
+  it('one-shot lists neither ideation nor intent-sign-off', () => {
+    assert.ok(!FLOWS['one-shot'].includes('ideation'));
+    assert.ok(!FLOWS['one-shot'].includes('intent-sign-off'));
+    assert.deepEqual(FLOWS.solution.slice(0, 5), ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan']);
+  });
+
+  it('a one-shot run never calls ideation and has the request intent from judge', async () => {
+    const r = await start((agents) => agents.queue('judge', route('one-shot', false, 'ONE-SHOT-PARAPHRASE')).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed()));
+    const run = await r.pipeline.run(r.task.id, THREAD, {});
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    assert.equal(r.agents.callsTo('ideation').length, 0);
+    assert.match((await r.work.read('intent')) ?? '', /Source: request\n\nONE-SHOT-PARAPHRASE/);
+    const report = await readFile(join(r.fx.home, 'runs', r.task.id, '1', 'report.md'), 'utf8');
+    assert.match(report, /## Intent\n\nONE-SHOT-PARAPHRASE/);
+  });
+
+  it('a solution run with ideation no makes no ideation call and plan gets the intent', async () => {
+    const r = await start((agents) =>
+      agents.queue('judge', route('solution', false)).queue('plan', planned({ needed: false })).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed()),
+    );
+    const run = await r.pipeline.run(r.task.id, THREAD, {});
+    assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
+    assert.equal(r.agents.callsTo('ideation').length, 0);
+    const taskBlock = dataBlocks(r.agents.callsTo('plan')[0]!.prompt, 'task')[0] ?? '';
+    assert.ok(taskBlock.includes('Intent:\nINTENT-FROM-JUDGE'), taskBlock);
+    assert.ok(!taskBlock.includes('DESCRIPTION-ONLY-MARKER'), taskBlock);
+  });
+
+  it('a solution run with ideation yes asks, then waits for the intent sign-off; plan runs only after approval', async () => {
+    const r = await start((agents) =>
+      agents
+        .queue('judge', route('solution', true))
+        .queue('ideation', okResult({ next: 'ask', message: '1. Who?', note: 'asked' }), okResult({ next: 'intent', message: 'INTERVIEWED-INTENT', note: 'done' }))
+        .queue('plan', planned({ needed: true })),
+    );
+    const first = await r.pipeline.run(r.task.id, THREAD, {});
+    assert.equal(first.ending.kind, 'suspended', JSON.stringify(first.ending));
+    assert.equal(first.ending.step, 'ideation');
+    assert.equal(r.agents.callsTo('plan').length, 0);
+    const asked = (await readSuspended(r.work))!;
+    await appendThread(r.fx, { ts: tsPlus(asked.postedAt!, 5), user: 'U1', text: 'New signups.' });
+
+    const second = await r.pipeline.run(r.task.id, THREAD, {});
+    assert.equal(second.ending.kind, 'suspended', JSON.stringify(second.ending));
+    assert.equal(second.ending.step, 'intent-sign-off');
+    assert.equal(r.agents.callsTo('plan').length, 0);
+    assert.match((await r.work.read('intent')) ?? '', /Source: ideation\n\nINTERVIEWED-INTENT/);
+
+    // The sign-off: a Go click record lets the flow continue to the plan, which gets the interviewed intent.
+    const signoff = (await readSuspended(r.work))!;
+    await writeSignOffClick(r.work, { step: 'intent-sign-off', postedAt: signoff.postedAt!, decision: 'approve', by: 'U1', at: '2026-12-19T10:00:00Z' });
+    const third = await r.pipeline.run(r.task.id, THREAD, {});
+    assert.equal(third.ending.kind, 'suspended', JSON.stringify(third.ending));
+    assert.equal(third.ending.step, 'plan-sign-off');
+    assert.equal(r.agents.callsTo('plan').length, 1);
+    assert.ok((dataBlocks(r.agents.callsTo('plan')[0]!.prompt, 'task')[0] ?? '').includes('Intent:\nINTERVIEWED-INTENT'));
   });
 });

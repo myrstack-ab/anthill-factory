@@ -8,7 +8,7 @@ import { requireTaskAndWorkspace, stepTimeoutMs, tailLines } from './gates.js';
 import type { GatesArtifact } from './gates.js';
 import type { BaselineArtifact } from './prepare.js';
 import type { ProveArtifact } from './prove.js';
-import { readSignoffSlot, readSpecSlot, SIGNOFF_SLOTS } from '../work/slots.js';
+import { readIntentSlot, readSignoffSlot, readSpecSlot, SIGNOFF_SLOTS } from '../work/slots.js';
 import type { SignoffRecord } from '../work/slots.js';
 
 /** The `pr` artifact. */
@@ -35,10 +35,11 @@ export const openPrStep: Step = {
     const baseline = (await ctx.run.has('baseline')) ? await ctx.run.read<BaselineArtifact>('baseline') : undefined;
     const work = ctx.work;
     const spec = work !== undefined ? await readSpecSlot(work) : undefined;
+    const intent = work !== undefined ? await readIntentSlot(work) : undefined;
     const specSummary = spec?.sections.get('Summary');
     const signoffs: SignoffRecord[] = [];
     if (work !== undefined) {
-      for (const slot of [SIGNOFF_SLOTS.plan, SIGNOFF_SLOTS.sketches]) {
+      for (const slot of [SIGNOFF_SLOTS.intent, SIGNOFF_SLOTS.plan, SIGNOFF_SLOTS.sketches]) {
         const record = await readSignoffSlot(work, slot);
         if (record !== undefined) signoffs.push(record);
       }
@@ -52,6 +53,7 @@ export const openPrStep: Step = {
       rewinds: rewindHistory(await ctx.run.timeline()),
       threadLink: slackThreadLink(task.source),
       ...(baseline !== undefined ? { baseline } : {}),
+      ...(intent !== undefined ? { intent: intent.body } : {}),
       ...(specSummary !== undefined ? { specSummary } : {}),
       ...(signoffs.length > 0 ? { signoffs } : {}),
     });

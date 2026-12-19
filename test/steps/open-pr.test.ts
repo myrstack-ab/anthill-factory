@@ -11,7 +11,7 @@ import type { GateResult } from '../../src/steps/gates.js';
 import { openPrStep } from '../../src/steps/open-pr.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import type { StepResult } from '../../src/types.js';
-import { renderSignoffSlot, renderSpecSlot } from '../../src/work/slots.js';
+import { renderIntentSlot, renderSignoffSlot, renderSpecSlot } from '../../src/work/slots.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import { addWorkspace, applyChange, COMMANDS, GOOD_CHANGE, gitOut, makeFixture, newRun } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
@@ -167,13 +167,28 @@ describe('open-pr — the sign-off in the report (FACTORY_SPEC §4.5, §7.5)', (
     assert.ok(report.includes('> OPEN-PR-QUOTE-MARKER option 2'), report);
   });
 
-  it('an empty work directory: no Spec and no Sign-off section', async () => {
+  it('the intent slot puts an Intent section before the Spec in report.md, with the intent sign-off line (FAC-39)', async () => {
+    const { ctx } = await readyRun();
+    ctx.work = createWorkDir(fx.home, ctx.task.id);
+    await ctx.work.write('intent', renderIntentSlot(ctx.task.id, { round: 2, source: 'ideation', body: 'OPEN-PR-INTENT-MARKER what and why' }));
+    await ctx.work.write(
+      'signoff-intent',
+      renderSignoffSlot({ subject: 'intent', round: 2, by: 'U0INTENT', when: '2026-12-16T08:00:00Z', link: 'https://slack.com/archives/C0123ABCD/p2', quote: 'go' }),
+    );
+    assert.deepEqual(await openPrStep.run(ctx), { kind: 'continue' });
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.ok(report.includes('## Intent\n\nOPEN-PR-INTENT-MARKER what and why'), report);
+    assert.ok(report.includes('Approved by Slack user U0INTENT on 2026-12-16T08:00:00Z: the intent (round 2)'), report);
+  });
+
+  it('an empty work directory: no Intent, Spec and Sign-off section', async () => {
     const { ctx } = await readyRun();
     ctx.work = createWorkDir(fx.home, ctx.task.id);
     await openPrStep.run(ctx);
     const report = await readFile(ctx.run.reportPath, 'utf8');
     assert.doesNotMatch(report, /## Sign-off/);
     assert.doesNotMatch(report, /## Spec/);
+    assert.doesNotMatch(report, /## Intent/);
   });
 
   it('the spec summary and both sign-offs: the plan line (with its round) before the sketch line', async () => {

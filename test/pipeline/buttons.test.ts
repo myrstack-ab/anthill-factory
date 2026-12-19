@@ -41,7 +41,7 @@ function clickOf(actionId: string, user: string, value: string, actionTs?: strin
   return click;
 }
 
-async function planRig(label: string, status: 'waiting' | 'triaged' = 'waiting') {
+async function planRig(label: string, status: 'waiting' | 'triaged' = 'waiting', step = 'plan-sign-off') {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   await writeThread(fx, [{ ts: SOURCE_TS, user: 'U1', text: 'greet the world' }]);
@@ -49,7 +49,7 @@ async function planRig(label: string, status: 'waiting' | 'triaged' = 'waiting')
   const taskId = run.task.id;
   await fx.tasks.update(taskId, { status });
   const work = createWorkDir(fx.home, taskId);
-  await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'sign-off of plan round 1', postedAt: POSTED_AT, round: 1 });
+  await writeSuspended(work, { step, waitingFor: 'sign-off of plan round 1', postedAt: POSTED_AT, round: 1 });
   const channel = recordingChannel(fx.channel);
   const deps: PipelineDeps = { factory: factoryConfig(fx), project: fakeProject(), channel, agents: scriptedAgents(), tasks: fx.tasks, remote: fx.origin };
   const jobs: TaskJob[] = [];
@@ -153,5 +153,17 @@ describe('shutdown Confirm / Cancel clicks (FAC-33)', () => {
     assert.equal(r.calls(), 0);
     assert.equal(r.channel.updates.length, 0);
     assert.equal((await readShutdown(r.fx.home, THREAD))?.requestedBy, 'U1');
+  });
+});
+
+describe('Go / Abandon on the intent gate (FAC-39)', () => {
+  it('Go by the requester writes a click record for intent-sign-off and dispatches the task', async () => {
+    const r = await planRig('btn-intent-go', 'waiting', 'intent-sign-off');
+    const outcome = await handleButton(r.deps, clickOf('factory.plan.go', 'U1', r.value), { dispatch: r.dispatch });
+    assert.equal(outcome, 'applied');
+    const record = await readSignOffClick(r.work);
+    assert.equal(record?.step, 'intent-sign-off');
+    assert.equal(record?.decision, 'approve');
+    assert.deepEqual(r.jobs.map((j) => j.taskId), [r.taskId]);
   });
 });

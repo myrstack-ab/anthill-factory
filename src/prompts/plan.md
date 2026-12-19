@@ -24,6 +24,8 @@ The project clone (your working directory): {{clone}}
 ## Task
 {{task}}
 
+When the task block holds an `Intent` instead of a description, the intent says what to build and why, and the design serves it. The intent is non-technical: the how is yours to design, except for solution details the intent states explicitly, which you keep.
+
 ## Plan entries
 {{planEntries}}
 

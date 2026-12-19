@@ -10,6 +10,7 @@ import { taskKeysIn } from './router.js';
 import type { CriterionMethod, RunContext, Step, StepResult, Task } from '../types.js';
 import {
   approvedSketchCriterion,
+  readIntentSlot,
   readSketchesSlot,
   readSpecSlot,
   renderSignoffSlot,
@@ -17,7 +18,7 @@ import {
   slotFile,
   specDir,
 } from '../work/slots.js';
-import type { SignoffSlotName, SignoffSubject, SketchesSlot, SpecSlot } from '../work/slots.js';
+import type { IntentSlot, SignoffSlotName, SignoffSubject, SketchesSlot, SpecSlot } from '../work/slots.js';
 import { readSuspended } from '../work/workdir.js';
 import type { WorkDir } from '../work/workdir.js';
 import { parseTaskSource } from './file.js';
@@ -213,16 +214,16 @@ export function reminderMessage(taskId: string, options: readonly number[], inva
 }
 
 /** The subject's name in round counts and reasons: `plan` or `sketch`. */
-export function roundNoun(subject: SignoffSubject): 'plan' | 'sketch' {
-  return subject === 'plan' ? 'plan' : 'sketch';
+export function roundNoun(subject: SignoffSubject): 'plan' | 'sketch' | 'intent' {
+  return subject === 'plan' ? 'plan' : subject === 'intent' ? 'intent' : 'sketch';
 }
 
 /** The abort reason when a subject needs more rounds than `limits.revision-rounds`. */
-export function noSignoffReason(rounds: number, noun: 'plan' | 'sketch'): string {
+export function noSignoffReason(rounds: number, noun: 'plan' | 'sketch' | 'intent'): string {
   return `no sign-off after ${rounds} ${noun} rounds`;
 }
 
-/** The `waitingFor` of the gate's suspend: `sign-off of plan round <k>` / `sign-off of sketch round <k>`. */
+/** The `waitingFor` of the gate's suspend: `sign-off of plan round <k>`, `sketch round <k>` or `intent round <k>`. */
 export function waitingForText(subject: SignoffSubject, round: number): string {
   return `sign-off of ${roundNoun(subject)} round ${round}`;
 }
@@ -259,7 +260,9 @@ export function subjectKindText(subject: SignoffSubject, round: number, options:
   const what =
     subject === 'plan'
       ? `The plan (solution design) for the task, round ${round}.`
-      : `Sketch round ${round}: ${options.length > 0 ? `options ${numbersText(options)}` : 'ONE mock-up (option 1)'}.`;
+      : subject === 'intent'
+        ? `The intent (what to build and why, not how) for the task, round ${round}.`
+        : `Sketch round ${round}: ${options.length > 0 ? `options ${numbersText(options)}` : 'ONE mock-up (option 1)'}.`;
   return options.length > 0
     ? `${what} The answer picks one by number, or says no-go, or what to change.`
     : `${what} There are no options to pick: the answer is go or no-go, or what to change.`;
@@ -590,8 +593,52 @@ export const sketchSignOffGate: SignOffGate = {
   },
 };
 
+// ---- intent-sign-off ----
+
+async function requireIntent(work: WorkDir): Promise<IntentSlot> {
+  const intent = await readIntentSlot(work);
+  if (intent === undefined) throw new Error('intent-sign-off: the intent slot is empty or unreadable');
+  return intent;
+}
+
+/** The intent gate (FAC-39): posts the `intent` slot for a go/no-go before the design; a revision rewinds to `ideation`. */
+export const intentSignOffGate: SignOffGate = {
+  name: 'intent-sign-off',
+  slot: SIGNOFF_SLOTS.intent,
+  subject: 'intent',
+  revise: 'ideation',
+  applies: (task) => task.ideation === true && task.unsupervised !== true,
+  async roundOf({ work }) {
+    return (await requireIntent(work)).round;
+  },
+  async options() {
+    return [];
+  },
+  async post({ task, work }) {
+    const intent = await requireIntent(work);
+    return {
+      text: `${task.id}: intent for "${oneLine(task.title, 200)}" — round ${intent.round}. I design the solution once you sign off.\n\n${intent.body}`,
+      files: [],
+    };
+  },
+  buttons: (task, postedAt) => ({
+    text: `${task.id}: sign off the intent here or reply in the thread.`,
+    buttons: planButtons(task.id, postedAt),
+  }),
+  async approved({ work }, decision) {
+    const round = (await requireIntent(work)).round;
+    return {
+      slotBody: renderSignoffSlot({ subject: 'intent', round, by: decision.by, when: decision.when, link: decision.link, quote: decision.quote }),
+      log: `intent-sign-off: intent round ${round} approved by ${decision.by}`,
+    };
+  },
+};
+
 /** The `plan-sign-off` step. */
 export const planSignOffStep: Step = createSignOffGate(planSignOffGate);
 
 /** The `sketch-sign-off` step. */
 export const sketchSignOffStep: Step = createSignOffGate(sketchSignOffGate);
+
+/** The `intent-sign-off` step. */
+export const intentSignOffStep: Step = createSignOffGate(intentSignOffGate);

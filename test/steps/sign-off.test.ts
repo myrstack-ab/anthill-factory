@@ -10,6 +10,8 @@ import type { ProjectConfig } from '../../src/config.js';
 import { slackMessageLink } from '../../src/report.js';
 import {
   createSignOffGate,
+  intentSignOffGate,
+  intentSignOffStep,
   decidingMessage,
   effectiveDecision,
   gateMessage,
@@ -39,6 +41,7 @@ import {
   approvedSketchCriterion,
   parseSignoffSlot,
   parseSpecSlot,
+  renderIntentSlot,
   renderSignoffSlot,
   renderSketchesSlot,
   renderSpecSlot,
@@ -1198,5 +1201,67 @@ describe('plan-sign-off — resume from a button click record (FAC-33)', () => {
     const res = await resume(planSignOffStep, r, []);
     assert.equal(res.result.kind, 'suspend');
     assert.equal(await readSignOffClick(r.ctx.work!), undefined);
+  });
+});
+
+// ---- intent-sign-off (FAC-39) ----
+
+describe('intent-sign-off (FAC-39)', () => {
+  async function intentRig(fields: { ideation?: boolean; unsupervised?: boolean } = { ideation: true }): Promise<Rig> {
+    const r = await rig();
+    await fx.tasks.update(r.taskId, fields);
+    await r.ctx.work!.write('intent', renderIntentSlot(r.taskId, { round: 2, source: 'ideation', body: 'INTENT-BODY-MARKER what and why' }));
+    return r;
+  }
+
+  it('the definition: slot signoff-intent, subject intent, revises ideation, go/no-go', async () => {
+    assert.equal(intentSignOffGate.name, 'intent-sign-off');
+    assert.equal(intentSignOffGate.slot, 'signoff-intent');
+    assert.equal(intentSignOffGate.subject, 'intent');
+    assert.equal(intentSignOffGate.revise, 'ideation');
+    assert.equal(roundNoun('intent'), 'intent');
+    assert.equal(noSignoffReason(3, 'intent'), 'no sign-off after 3 intent rounds');
+    assert.match(subjectKindText('intent', 2, []), /The intent .* round 2/);
+  });
+
+  it('applies only on ideation: yes and not in unsupervised mode', async () => {
+    for (const fields of [{ ideation: false }, {}, { ideation: true, unsupervised: true }]) {
+      const r = await intentRig(fields);
+      assert.deepEqual(await intentSignOffStep.run(r.ctx), { kind: 'continue' }, JSON.stringify(fields));
+      assert.equal(r.channel.sent.length, 0);
+    }
+  });
+
+  it('first entry posts the intent, pings the requester and suspends at its round', async () => {
+    const r = await intentRig();
+    const { result, postedAt } = await firstEntry(intentSignOffStep, r);
+    assert.ok(result.kind === 'suspend' && result.round === 2 && result.waitingFor === 'sign-off of intent round 2');
+    const sent = r.channel.sent[0]!;
+    assert.equal(sent.ts, postedAt);
+    assert.match(sent.text, new RegExp(`^<@${REQUESTER}> ${r.taskId}: intent for "Greet the whole world" — round 2\\. I design the solution once you sign off\\.\n\nINTENT-BODY-MARKER`));
+  });
+
+  it('a Go record approves: signoff-intent is filled and the step continues', async () => {
+    const r = await intentRig();
+    const { postedAt } = await firstEntry(intentSignOffStep, r);
+    await writeSignOffClick(r.ctx.work!, { step: 'intent-sign-off', postedAt, decision: 'approve', by: REQUESTER, at: '2026-12-19T10:00:00Z' });
+    const res = await resume(intentSignOffStep, r, []);
+    assert.deepEqual(res.result, { kind: 'continue' });
+    const slot = parseSignoffSlot((await r.ctx.work!.read('signoff-intent')) ?? '');
+    assert.equal(slot?.subject, 'intent');
+    assert.equal(slot?.round, 2);
+  });
+
+  it('a revision answer rewinds to ideation with the feedback', async () => {
+    const r = await intentRig();
+    const { postedAt } = await firstEntry(intentSignOffStep, r);
+    const res = await resume(
+      intentSignOffStep,
+      r,
+      [{ ts: tsPlus(postedAt, 5), user: REQUESTER, text: 'Focus on admins.' }],
+      decision({ decision: 'revise', feedback: 'FOCUS-ADMINS', by: REQUESTER, quote: 'Focus on admins.' }),
+    );
+    assert.deepEqual(res.result, { kind: 'rewind', to: 'ideation', findings: 'FOCUS-ADMINS', budget: false });
+    assert.equal(await r.ctx.work!.filled('signoff-intent'), false);
   });
 });

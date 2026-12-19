@@ -35,8 +35,8 @@ export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
   solution: [
-    'judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement',
-    'gates', 'prove', 'review', 'open-pr', 'report',
+    'judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare',
+    'implement', 'gates', 'prove', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
@@ -96,6 +96,8 @@ export interface Task {
   flow?: FlowName;
   /** Plan field `signoff: yes` / `signoff: no` in the file (ROUTE_SPEC §2); undefined while undecided. */
   signoff?: boolean;
+  /** Plan field `ideation: yes` / `ideation: no` (FAC-39): whether an ideation stage writes the intent; undefined while undecided. */
+  ideation?: boolean;
   /** `unsupervised: yes`: no person signs anything off and the run goes straight to the pull request (FACTORY_SPEC §4.5). */
   unsupervised?: boolean;
   /** Ids of the tasks that must be finished (`done` or `discarded`) before this one starts on its own (FAC-30). */

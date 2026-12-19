@@ -196,6 +196,8 @@ infrastructure, new dependencies, UX design, product ambiguity or matters of tas
 larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
+The flows differ in the **intent** too (below): `solution` may add an ideation stage and an intent sign-off before the plan; `one-shot` never does, and its intent is a paraphrase or verbatim copy of the request that `judge` writes.
+
 A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
 or a **controller** request (below), and in the factory's own project also as a **debug** request. A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
 straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
@@ -281,6 +283,22 @@ the task, **Abandon** closes it as `discarded`; the buttons are then replaced by
 model call is made for a click. Typing *go*, *no-go* or a change request still works, and is the only
 way to ask for changes. The shutdown question has **Confirm shutdown** and **Cancel** buttons the
 same way (only the person who asked may click); replying "yes" with a mention still works.
+
+Every task has an **intent**: a short, non-technical text (at most one A4 page) on what to build and
+why, not how — the problem, the reason, the desired shape, the goal and outcomes, and the significant
+product decisions. The technical spec is written from it. Prescriptive solution details appear in the
+intent only when the requester stated them explicitly ("track issues on GitHub instead of Jira"); they
+are never invented. The request is not always the intent verbatim. `judge` decides the plan field
+`ideation`: for a `solution` task whose goals or product decisions are open it is `yes`. After the
+survey, the **ideation** stage (`models.ideation`, default `sonnet`) then works like a product
+interview: it posts questions, assumptions and significant decisions in the thread, pinging the
+requester, and waits for the answers (at most three question rounds), then writes the intent with the
+decisions, constraints and context (deadlines, systems to integrate with, desired outcomes and how to
+track them). The requester signs the intent off like a plan (**Go**, **Abandon**, *go*, or what to
+change), and only then does `plan` design the solution, from the intent instead of the original
+request. With `ideation: no` the intent is `judge`'s paraphrase or copy of the request and there is no
+extra wait; `one-shot` and unsupervised mode never run ideation. The pull request's report carries the
+intent, so reviewers can check the change against it.
 
 Before the plan, the `survey` step maps the code the task touches — files, interfaces, data, tests,
 conventions and docs, with `path:line` references — into the task's brief, delegating the reading to

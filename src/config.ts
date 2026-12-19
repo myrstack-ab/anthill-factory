@@ -72,6 +72,8 @@ export const factoryConfigSchema = z
       'sign-off': z.string().min(1).optional(),
       /** The Controller agent's model; default `DEFAULT_MODELS.controller`. */
       controller: z.string().min(1).optional(),
+      /** The `ideation` step's model; default `DEFAULT_MODELS.ideation`. */
+      ideation: z.string().min(1).optional(),
       /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
       survey: z.string().min(1).optional(),
       /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
@@ -225,6 +227,7 @@ export const DEFAULT_MODELS = {
   router: 'haiku',
   controller: 'sonnet',
   survey: 'haiku',
+  ideation: 'sonnet',
   reader: 'haiku',
   'factory-debug': 'opus',
 } as const;

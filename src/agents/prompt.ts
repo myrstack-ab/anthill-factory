@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /**
@@ -109,9 +109,14 @@ export function projectVars(project: ProjectConfig): Record<string, string> {
   };
 }
 
-/** The task's id, title, type and description as a data block. */
-export function taskBlock(task: Task): string {
-  return dataBlock('task', `Id: ${task.id}\nTitle: ${task.title}\nType: ${task.type}\n\nDescription:\n${task.description}`);
+/**
+ * The task's id, title, type and description as a data block. With an intent (FAC-39) the block holds
+ * the intent in place of the description.
+ */
+export function taskBlock(task: Task, options: { intent?: string } = {}): string {
+  const head = `Id: ${task.id}\nTitle: ${task.title}\nType: ${task.type}`;
+  if (options.intent !== undefined) return dataBlock('task', `${head}\n\nIntent:\n${options.intent}`);
+  return dataBlock('task', `${head}\n\nDescription:\n${task.description}`);
 }
 
 /** The task's acceptance criteria, one `<n>. [<method>] <text>` line each, as a data block. */
@@ -121,7 +126,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the

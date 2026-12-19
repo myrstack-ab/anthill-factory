@@ -3,10 +3,10 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
-import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
-import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
+import { MAX_INTENT_CHARS, approvedSketchCriterion, readIntentSlot, readSignoffSlot, renderIntentSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { stepTimeoutMs } from './gates.js';
 import { openPullRequestUrl } from './revision.js';
@@ -24,6 +24,10 @@ export const judgeSchema = z.object({
   plan: z.object({ sketch: z.enum(SKETCH_PLANS), reason: z.string() }),
   /** The flow (FACTORY_SPEC §4.2): the sequence of steps the task runs. */
   flow: z.object({ name: z.enum(FLOW_NAMES), reason: z.string() }),
+  /** The request as an intent (FAC-39): a non-technical paraphrase or a verbatim copy; used when no ideation runs. */
+  intent: z.string().optional(),
+  /** Whether an ideation stage must write the intent (FAC-39); never needed for one-shot. */
+  ideation: z.object({ needed: z.boolean(), reason: z.string() }).optional(),
   /** Unsupervised mode (FACTORY_SPEC §4.5): requested only when the thread explicitly asks; `quote` holds those words. */
   unsupervised: z.object({ requested: z.boolean(), quote: z.string() }).optional(),
 });
@@ -47,6 +51,10 @@ export interface JudgeArtifact {
   plan: { sketch?: SketchPlan; written: PlanDecision | null };
   /** The flow on the task after the step, what this run wrote, and the agent's own answer. */
   flow: { name?: FlowName; written: FlowDecision | null; agent?: { name: FlowName; reason: string } };
+  /** The intent the step wrote to the `intent` slot this run (a request intent), when it wrote one. */
+  intent?: string;
+  /** The `ideation` field after the step, what this run wrote, and the agent's own answer. */
+  ideation: { on: boolean; written: IdeationDecision | null; agent?: { needed: boolean; reason: string } };
   /** Unsupervised mode after the step, what this run wrote, and the agent's own answer. */
   unsupervised: { on: boolean; written: UnsupervisedDecision | null; agent?: { requested: boolean; quote: string } };
 }
@@ -85,6 +93,34 @@ export function unsupervisedPlanAnswer(answer: PlanAnswer | undefined, on: boole
   return { sketch: 'none', reason: `unsupervised mode: no mock-ups to sign off; the judge said: ${reason}` };
 }
 
+/** The `ideation` field one `judge` run wrote to a task, and the Plan entry it appended. */
+export interface IdeationDecision {
+  ideation: boolean;
+  entry: string;
+}
+
+/**
+ * The plan field `ideation` `judge` writes (FAC-39): only while it is undecided. Unsupervised mode
+ * forces `no`, since nobody answers questions. The Plan entry reads `ideation: yes|no — <reason>`.
+ */
+export function ideationDecision(
+  task: Pick<Task, 'ideation'>,
+  answer: { needed: boolean; reason: string } | undefined,
+  unsupervisedOn: boolean,
+): IdeationDecision | undefined {
+  if (task.ideation !== undefined) return undefined;
+  if (unsupervisedOn) return { ideation: false, entry: 'ideation: no — unsupervised mode: nobody answers questions' };
+  if (answer === undefined) return undefined;
+  const reason = answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+  return { ideation: answer.needed, entry: `ideation: ${answer.needed ? 'yes' : 'no'} — ${reason}` };
+}
+
+/** The intent `judge` writes when no ideation runs: the agent's, trimmed and cut at `MAX_INTENT_CHARS`; the description when blank. */
+export function judgeIntent(output: { intent?: string | undefined }, description: string): string {
+  const own = (output.intent ?? '').trim().slice(0, MAX_INTENT_CHARS).trim();
+  return own !== '' ? own : description.trim();
+}
+
 /** The flow one `judge` run wrote to a task. */
 export interface FlowDecision {
   flow: FlowName;
@@ -101,6 +137,7 @@ export function flowDecision(
   answer: { name: FlowName; reason: string } | undefined,
   sketch: SketchPlan | undefined,
   prUrl?: string,
+  ideation?: boolean,
 ): FlowDecision | undefined {
   // A task with an open pull request runs the revision flow or nothing (FAC-24), even over a decided flow.
   if (task.status === 'validation' && prUrl !== undefined) {
@@ -110,8 +147,8 @@ export function flowDecision(
   if (task.flow !== undefined || answer === undefined) return undefined;
   const reason = answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
   if (answer.name === 'revision') return { flow: 'solution', reason: 'no open pull request to revise' };
-  if (answer.name === 'one-shot' && (sketch === 'single' || sketch === 'options' || task.signoff === true)) {
-    return { flow: 'solution', reason: `mock-ups or a sign-off are due, which one-shot skips; the judge said: ${reason}` };
+  if (answer.name === 'one-shot' && (sketch === 'single' || sketch === 'options' || task.signoff === true || ideation === true)) {
+    return { flow: 'solution', reason: `mock-ups, a sign-off or ideation are due, which one-shot skips; the judge said: ${reason}` };
   }
   return { flow: answer.name, reason };
 }
@@ -166,7 +203,7 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'unsupervised'>, limits?: SizeLimits, prUrl?: string): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'unsupervised'> & { ideation?: boolean }, limits?: SizeLimits, prUrl?: string): string {
   const size = (flow: FlowName): string => {
     const l = flowLimits(flow, limits!);
     return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
@@ -178,6 +215,9 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'un
     task.sketch === undefined
       ? '- `sketch`: undecided — decide it.'
       : `- \`sketch\`: ${task.sketch} — decided; it stands whatever you answer.`,
+    task.ideation === undefined
+      ? '- `ideation`: undecided — decide it.'
+      : `- \`ideation\`: ${task.ideation ? 'yes' : 'no'} — decided; it stands whatever you answer.`,
     task.unsupervised === true
       ? '- `unsupervised`: yes — decided.'
       : task.unsupervised === undefined
@@ -292,7 +332,8 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const unsupervised = unsupervisedDecision(task, output.unsupervised, [{ text: task.description }, ...messages]);
       const unsupervisedOn = task.unsupervised === true || unsupervised !== undefined;
       const answer = unsupervisedPlanAnswer((output as Partial<JudgeOutput>).plan, unsupervisedOn);
-      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl);
+      const ideation = ideationDecision(task, output.ideation, unsupervisedOn);
+      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl, task.ideation ?? ideation?.ideation);
       const chosen = flow?.flow ?? task.flow;
       if (chosen === 'revision') return finishRevision(ctx, task, output, flow, agentFlow, called.costUsd);
       const override =
@@ -313,6 +354,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const plan = planDecision(task, answer);
       const planUpdate: TaskUpdate = plan !== undefined ? { sketch: plan.sketch } : {};
       const flowUpdate: TaskUpdate = flow !== undefined ? { flow: flow.flow } : {};
+      const ideationUpdate: TaskUpdate = ideation !== undefined ? { ideation: ideation.ideation } : {};
 
       await ctx.tasks.setAcceptance(task.id, criteria);
       await ctx.tasks.update(task.id, {
@@ -321,12 +363,27 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         ...planUpdate,
         ...(unsupervised !== undefined ? { unsupervised: true } : {}),
         ...flowUpdate,
+        ...ideationUpdate,
         ...(description !== undefined ? { description } : {}),
       });
       if (plan !== undefined) await ctx.tasks.appendPlan(task.id, plan.entry);
+      if (ideation !== undefined) await ctx.tasks.appendPlan(task.id, ideation.entry);
       if (description !== undefined) await ctx.tasks.appendLog(task.id, 'judge: description revised');
       if (unsupervised !== undefined) await ctx.tasks.appendLog(task.id, `judge: unsupervised — "${unsupervised.quote}"`);
       if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
+      if (ideation !== undefined) await ctx.tasks.appendLog(task.id, `judge: ${ideation.entry}`);
+      // The intent (FAC-39): without ideation, the request as an intent; with ideation, ideation writes it.
+      const ideationOn = (task.ideation ?? ideation?.ideation) === true && (flow?.flow ?? task.flow ?? DEFAULT_FLOW) === 'solution';
+      let intent: string | undefined;
+      if (ctx.work !== undefined && (chosen === 'one-shot' || chosen === 'solution' || chosen === undefined)) {
+        const held = await readIntentSlot(ctx.work);
+        if (ideationOn) {
+          if (held?.source === 'request') await ctx.work.discard('intent');
+        } else if (held?.source !== 'ideation') {
+          intent = judgeIntent(output, description ?? task.description);
+          await ctx.work.write('intent', renderIntentSlot(task.id, { round: 1, source: 'request', body: intent }));
+        }
+      }
       ctx.task = await ctx.tasks.appendLog(task.id, overruled && !output.auto ? `judge: overruled by the order of ${ctx.order!.requestedBy} — ${reason}` : auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
 
       const artifact: JudgeArtifact = {
@@ -344,6 +401,12 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
           ...(ctx.task.flow !== undefined ? { name: ctx.task.flow } : {}),
           written: flow ?? null,
           ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
+        },
+        ...(intent !== undefined ? { intent } : {}),
+        ideation: {
+          on: ideationOn,
+          written: ideation ?? null,
+          ...(output.ideation !== undefined ? { agent: output.ideation } : {}),
         },
         unsupervised: {
           on: unsupervisedOn,
@@ -387,6 +450,7 @@ async function finishRevision(
       written: flow ?? null,
       ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
     },
+    ideation: { on: false, written: null },
     unsupervised: { on: task.unsupervised === true, written: null },
   };
   await ctx.run.write('judge', artifact);

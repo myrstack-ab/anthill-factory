@@ -283,10 +283,10 @@ export async function readSketchesSlot(work: WorkDir): Promise<SketchesSlot | un
 // ---- signoff-plan, signoff-sketches ----
 
 /** What a sign-off gate asks a person to approve. */
-export type SignoffSubject = 'plan' | 'sketches';
+export type SignoffSubject = 'plan' | 'sketches' | 'intent';
 
 /** The decision slot of each sign-off subject. */
-export const SIGNOFF_SLOTS = { plan: 'signoff-plan', sketches: 'signoff-sketches' } as const satisfies Record<SignoffSubject, SlotName>;
+export const SIGNOFF_SLOTS = { plan: 'signoff-plan', sketches: 'signoff-sketches', intent: 'signoff-intent' } as const satisfies Record<SignoffSubject, SlotName>;
 export type SignoffSlotName = (typeof SIGNOFF_SLOTS)[SignoffSubject];
 
 /** The content of a sign-off slot: a person's approval (FACTORY_SPEC §4.5). */
@@ -355,7 +355,7 @@ export function parseSignoffSlot(text: string): SignoffRecord | undefined {
   const fields = new Map<string, string>();
   for (const match of head.matchAll(/^- ([A-Za-z]+): ?(.*)$/gm)) fields.set(match[1]!, match[2]!.trim());
   const subject = fields.get('Subject');
-  if (subject !== 'sketches' && subject !== 'plan') return undefined;
+  if (subject !== 'sketches' && subject !== 'plan' && subject !== 'intent') return undefined;
   const number = (key: string): number | undefined => {
     const value = Number(fields.get(key));
     return fields.has(key) && Number.isInteger(value) ? value : undefined;
@@ -388,4 +388,35 @@ export async function readSignoffSlot(work: WorkDir, slot: SignoffSlotName): Pro
 /** The `[human]` criterion an approved sketch adds to the task (FACTORY_SPEC §4.5). */
 export function approvedSketchCriterion(option: number, round: number): string {
   return `The result matches the approved sketch, option ${option} (round ${round})`;
+}
+
+// ---- intent ----
+
+/** The longest intent, in characters: about one A4 page of prose (FAC-39). */
+export const MAX_INTENT_CHARS = 3500;
+
+/** The content of the `intent` slot: what to build and why, not how (FAC-39). */
+export interface IntentSlot {
+  round: number;
+  /** `ideation`: written by the ideation step; `request`: a paraphrase or copy of the request by `judge`. */
+  source: 'ideation' | 'request';
+  body: string;
+}
+
+/** Renders the `intent` slot: `# Intent — <id>`, `- Round: k`, `- Source: ideation|request`, then the body. */
+export function renderIntentSlot(id: string, slot: IntentSlot): string {
+  return [`# Intent — ${flat(id)}`, '', `- Round: ${slot.round}`, `- Source: ${slot.source}`, '', slot.body.trim(), ''].join('\n');
+}
+
+/** Parses an `intent` slot; undefined when the text is not one. */
+export function parseIntentSlot(text: string): IntentSlot | undefined {
+  const match = /^# Intent[^\n]*\n\n- Round: (\d+)\n- Source: (ideation|request)\n\n([\s\S]*)$/.exec(text.replace(/\r\n/g, '\n'));
+  if (match === null) return undefined;
+  return { round: Number(match[1]), source: match[2] as IntentSlot['source'], body: match[3]!.trim() };
+}
+
+/** The `intent` slot of a work directory, parsed; undefined when it is empty or unreadable. */
+export async function readIntentSlot(work: WorkDir): Promise<IntentSlot | undefined> {
+  const text = await work.read('intent');
+  return text === undefined ? undefined : parseIntentSlot(text);
 }

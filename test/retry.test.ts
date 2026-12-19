@@ -147,7 +147,7 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', taskId, '2')));
     assert.deepEqual(
       (await (await openRunDir(second.runDir ?? '')).timeline()).map((entry) => entry.step),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
     );
     assert.ok(existsSync(join(second.runDir ?? '', 'report.md')));
     assert.equal((await (await openRunDir(join(fx.home, 'runs', taskId, '1'))).read<RunEnding>('ending')).kind, 'aborted', 'run 1 keeps its ending');

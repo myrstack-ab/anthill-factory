@@ -30,6 +30,8 @@ export interface ReportInput {
   threadLink: string;
   /** The run's `baseline` artifact; its flaky commands are named under the gate results. */
   baseline?: BaselineArtifact;
+  /** The task's intent (FAC-39): what to build and why; reviewers check the pull request against it. */
+  intent?: string;
   /** The `## Summary` of the task's spec (FACTORY_SPEC §4.5), when there is one. */
   specSummary?: string;
   /** The task's sign-offs (FACTORY_SPEC §4.5) in gate order (plan, then sketches); absent or empty when none. */
@@ -45,7 +47,9 @@ export function signoffLine(record: SignoffRecord): string {
   const what =
     record.subject === 'sketches'
       ? `option ${record.option ?? '?'}${record.title ? ` "${oneLine(record.title)}"` : ''} of sketch round ${record.round ?? '?'}`
-      : `the plan${record.round !== undefined ? ` (round ${record.round})` : ''}`;
+      : record.subject === 'intent'
+        ? `the intent${record.round !== undefined ? ` (round ${record.round})` : ''}`
+        : `the plan${record.round !== undefined ? ` (round ${record.round})` : ''}`;
   const link = record.link === '' ? '' : ` — ${record.link}`;
   return `Approved by Slack user ${record.by} on ${record.when}: ${what}${link}`;
 }
@@ -117,6 +121,9 @@ export function renderReport(input: ReportInput): string {
   out.push(`- Type: ${task.type}`);
   out.push(`- Slack thread: ${threadLink}`);
   out.push('');
+
+  const intent = input.intent?.trim() ?? '';
+  if (intent !== '') out.push('## Intent', '', intent, '');
 
   const specSummary = input.specSummary?.trim() ?? '';
   if (specSummary !== '') out.push('## Spec', '', specSummary, '');
