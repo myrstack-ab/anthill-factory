@@ -6,7 +6,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 | Step | Access | Output |
 |---|---|---|
-| `router` | none | `{ type: 'change' \| 'question' \| 'controller' \| 'debug'; reason: string }`; `debug` only in project `anthill-factory` (§4.2) |
+| `router` | none | `{ type: 'change' \| 'question' \| 'controller' \| 'debug' \| 'product-debug'; reason: string }`; `debug` only in project `anthill-factory`, `product-debug` only elsewhere (§4.2) |
 | `controller` | none, extra tools `get_task`, `list_tasks(includeClosed?)` (read-only, PR state through `gh pr view`), `update_task`, `resume_task`, `close_task`, `reopen_task` (status `discarded` / back to `triaged`; a close cancels a waiting or queued job, §4.2), `stop_task` (records a stop of a run in flight; carried out when the agent is done, §4.2), `shutdown_factory` (posts an "are you sure"; the confirmation is checked by code, §4.2) | `{ outcome: 'done' \| 'ask'; reply: string; keys?: string[] }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
@@ -22,7 +22,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `survey`, `plan`,
 `sketch`, `investigate`, `sign-off`, `router`, `controller` and `revise` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
-`haiku`, `sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`.
+`haiku`, `sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`; `product-debug` (read-only agent in a detached worktree at `base`, extra tool `git`; output `{ diagnosis, evidence, nextSteps }`) defaults to `sonnet`, overridden by a project's `debug.model`.
 
 **Reader agents.** A request with `readers: { model }` gives its agent one
 subagent, `reader`: a read-only code reader (`Read`, `Glob`, `Grep`, the

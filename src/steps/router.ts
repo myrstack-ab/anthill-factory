@@ -19,9 +19,12 @@ export function routerSchemaFor(isFactory: boolean) {
 /** The router rules of the request types that exist only in the factory's own project (FACTORY_DEBUG_SPEC.md §3). */
 export const FACTORY_TYPES_TEXT = `- \`debug\` (this project only): the request asks to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to a thread, or "this thread"): a failed run, a wrong answer, a stuck task, unexpected behaviour. A question about the factory's code that does not concern a specific interaction is \`question\`; a request to change how the factory behaves is \`change\`; a request to re-run or operate a filed task is \`controller\`.`;
 
-/** The `{{factoryTypes}}` prompt value: the factory-only rules (a line each) in the factory project, empty elsewhere. */
-export function factoryTypesText(isFactory: boolean): string {
-  return isFactory ? `${FACTORY_TYPES_TEXT}\n` : '';
+/** The router rule of the request type that exists only outside the factory's own project. */
+export const PRODUCT_TYPES_TEXT = `- \`product-debug\`: the request asks to debug, diagnose or find the cause of a problem in the product (a bug, an error, unexpected behaviour, a failing flow). A question about how something works is \`question\`; a request to change or fix something is \`change\`; a request to operate a filed task is \`controller\`.`;
+
+/** The `{{projectTypes}}` prompt value: the rule of the project's own debug type (a line), by project kind. */
+export function projectTypesText(isFactory: boolean): string {
+  return `${isFactory ? FACTORY_TYPES_TEXT : PRODUCT_TYPES_TEXT}\n`;
 }
 
 /** The `router` artifact: the chosen type, why, whether it is the fallback, and the cost. */
@@ -106,7 +109,7 @@ async function namedTasksOf(ctx: RunContext, keys: readonly string[]): Promise<N
 /**
  * The `router` step (FACTORY_SPEC §4.2): a haiku agent without tools classifies the request as
  * `change`, `question` or `controller`, and in the factory's own project also `debug`
- * (FACTORY_DEBUG_SPEC.md §3); a type the project does not have counts as an unusable answer. It is told which of the named keys are filed tasks. A failed
+ * (FACTORY_DEBUG_SPEC.md §3), in any other project `product-debug` instead; a type the project does not have counts as an unusable answer. It is told which of the named keys are filed tasks. A failed
  * or unusable answer falls back to `controller` when the message names a filed task of another thread
  * (a change request would file it again) or the controller waits for an answer in the thread, else to `change`. A `controller` answer stands
  * without a candidate task: a keyless request (a status report) runs the controller, which can read but change nothing.
@@ -141,7 +144,7 @@ export const routerStep: Step = {
           mention,
           named: named.length > 0 ? dataBlock('named', JSON.stringify(named, null, 2)) : 'None.',
           question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
-          factoryTypes: factoryTypesText(isFactory),
+          projectTypes: projectTypesText(isFactory),
         },
       });
       if (!called.ok) {

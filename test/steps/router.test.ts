@@ -168,3 +168,23 @@ describe('router — the debug request type (FACTORY_DEBUG_SPEC.md §2, §3)', (
     assert.equal(run.artifact.fallback, true);
   });
 });
+
+describe('router — the product-debug request type (mutually exclusive with debug)', () => {
+  const RULE = /`product-debug`/;
+
+  it('outside the factory the schema accepts product-debug, the prompt has its rule and the answer stands', async () => {
+    assert.equal(routerSchemaFor(false).safeParse({ type: 'product-debug', reason: 'r' }).success, true);
+    const run = await route(routed('product-debug', 'diagnose'), { mentionTs: TS2 });
+    assert.match(run.agents.calls[0]!.prompt, RULE);
+    assert.equal(run.ctx.requestType, 'product-debug');
+    assert.equal(run.artifact.fallback, false);
+  });
+
+  it('in anthill-factory the schema rejects product-debug, the prompt lacks its rule and the answer falls back', async () => {
+    assert.equal(routerSchemaFor(true).safeParse({ type: 'product-debug', reason: 'r' }).success, false);
+    const run = await route(routed('product-debug'), { project: 'anthill-factory', mentionTs: TS2 });
+    assert.doesNotMatch(run.agents.calls[0]!.prompt, RULE);
+    assert.equal(run.ctx.requestType, 'change');
+    assert.equal(run.artifact.fallback, true);
+  });
+});

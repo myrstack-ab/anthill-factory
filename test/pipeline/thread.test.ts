@@ -114,10 +114,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, router, extract, file, investigate, factory-debug, controller', () => {
+  it('is the ordered array read-thread, router, extract, file, investigate, factory-debug, product-debug, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'controller'],
+      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'product-debug', 'controller'],
     );
   });
 });
@@ -1834,5 +1834,25 @@ describe('threadReaction (FAC-36)', () => {
     assert.equal(threadReaction(ending('completed'), { startsHere: false, ownStatus: 'discarded' }), 'rejected');
     assert.equal(threadReaction(ending('completed'), { startsHere: false }), 'done');
     assert.equal(threadReaction(ending('stopped'), { startsHere: false }), 'rejected');
+  });
+});
+
+describe('thread pipeline — a product-debug request (FAC-40)', () => {
+  it('in a non-factory project runs read-thread, router, product-debug and files nothing', async () => {
+    const fx = await fixture('thread-product-debug');
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: '@bot why does the export crash?' }]);
+    const agents = scriptedAgents()
+      .queue('router', routed('product-debug'))
+      .queue('product-debug', okResultOf({ diagnosis: 'PRODUCT-DIAGNOSIS-1', evidence: ['a.ts:1'], nextSteps: [] }));
+    const taskPipeline = recordingTaskPipeline();
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents, fakeProject()), threadSteps({ remote: fx.origin }), taskPipeline);
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.deepEqual(agents.order(), ['router', 'product-debug']);
+    assert.deepEqual(result.filed, []);
+    assert.deepEqual(taskPipeline.ran, []);
+    const posts = postTexts(fx);
+    assert.equal(posts.length, 1);
+    assert.match(at(posts, 0), /PRODUCT-DIAGNOSIS-1/);
   });
 });

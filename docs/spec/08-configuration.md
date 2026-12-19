@@ -26,6 +26,7 @@ models:                # model per agent step
   router: haiku        # optional, default haiku (the request router, §4.2)
   controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
   revise: sonnet       # optional, default sonnet (the revision flow's agent, §4.2)
+  product-debug: sonnet # optional, default sonnet (the product-debug thread step and its readers; a project's debug.model wins)
   factory-debug: opus  # optional, default opus (the factory-debug thread step and its readers, §4.2; anthill-factory only)
   reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
 dry-run: false         # true: open-pr writes the report and skips push and PR
@@ -98,11 +99,19 @@ limits:                       # files and lines are raised by the `solution` flo
   rewinds: 2
   step-timeout-minutes: 20
   revision-rounds: 3          # optional, default 3: rounds per sign-off gate
+debug:                        # optional: the product-debug workflow (§4.2; not in anthill-factory)
+  context: |                  # optional free text injected into the debugger's prompt
+    Read docs/ARCHITECTURE.md first. Reproduce with the test suite before guessing.
+  model: sonnet               # optional; else models.product-debug, else sonnet
 github-issues:                # optional: absent means GitHub issues sync is off
   enabled: true               # required inside the block
   label: READY                # optional, default READY: only open issues with this label are imported
   interval-minutes: 5         # optional, default 5: minutes between two polls
 ```
+
+`debug` configures the `product-debug` workflow, which is mutually exclusive with `factory-debug` (it exists only
+in projects other than `anthill-factory`). `context` holds project-specific instructions for the debugger agent
+(files to read, techniques to use); `model` overrides the debugger's model. Unknown keys in the block are rejected.
 
 `github-issues` turns on the GitHub issues intake of §3: `factory slack` polls the project's repository
 (`repo`) every `interval-minutes` and imports each open issue that has `label`. Unknown keys in the block are

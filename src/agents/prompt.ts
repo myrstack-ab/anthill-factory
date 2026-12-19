@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /**
@@ -155,6 +155,8 @@ export interface AgentCall<T> {
    */
   as?: string;
   access: AgentAccess;
+  /** The model, used after a run order's override and before the step's configured model. */
+  model?: string;
   cwd?: string;
   /** Extra directories the read tools may reach (`AgentRequest.readRoots`). */
   readRoots?: string[];
@@ -208,7 +210,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.gitReadOnly === true ? { gitReadOnly: true } : {}),
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     schema: call.schema,
-    model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? stepModel(ctx.factory, call.step),
+    model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? call.model ?? stepModel(ctx.factory, call.step),
     ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),
     transcriptPath: ctx.run.transcriptPath(call.as ?? call.step),
     onAttempt: (usage) => ctx.metrics?.recordAgent(call.as ?? call.step, usage),
