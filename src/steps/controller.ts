@@ -21,6 +21,7 @@ import { listOpenTasks } from './open-tasks.js';
 import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './router.js';
 import { parseTaskSource } from './file.js';
+import type { StatusReaction } from '../channel/status.js';
 import type { ThreadArtifact } from './read-thread.js';
 
 /**
@@ -455,6 +456,17 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  /** Shows the status on the task's own thread; a failure goes to the task log and fails nothing. */
+  const showStatus = async (task: Task, status: StatusReaction): Promise<void> => {
+    const source = parseTaskSource(task.source);
+    if (source === undefined) return;
+    try {
+      await ctx.channel.setStatus?.(source.thread, status);
+    } catch (err) {
+      await ctx.tasks.appendLog(task.id, `status reaction failed: ${err instanceof Error ? err.message : String(err)}`).catch(() => undefined);
+    }
+  };
+
   const closeTask = tool(
     'close_task',
     'Closes a task: sets its status to discarded, so that it is not implemented. It takes effect at once and stands, also when you finish with outcome ask. A waiting or queued run is cancelled. Refuses a task with a run in flight (stop it first), in validation (close its pull request first) or done. Close only tasks the person confirmed by key.',
@@ -476,6 +488,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const reason = oneLine(args.reason, 400).trim();
       if (reason === '') return fail('give a reason');
       await ctx.tasks.update(task.id, { status: 'discarded' });
+      await showStatus(task, 'rejected');
       await clearSuspended(createWorkDir(ctx.factory.home, task.id));
       const cancelled = ctx.cancelJob?.(task.id) === true;
       await ctx.tasks.appendLog(task.id, `controller: closed — ${reason}, asked by ${session.requestedBy}`);
@@ -503,6 +516,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const reason = oneLine(args.reason, 400).trim();
       if (reason === '') return fail('give a reason');
       await ctx.tasks.update(task.id, { status: 'triaged' });
+      await showStatus(task, 'reported');
       await ctx.tasks.appendLog(task.id, `controller: reopened — ${reason}, asked by ${session.requestedBy}`);
       session.updates.push(`${task.id}: reopened (was discarded)`);
       return ok(`${task.id}: reopened (was discarded)`);

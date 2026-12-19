@@ -87,6 +87,9 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
       async add() {
         return { ok: true };
       },
+      async remove() {
+        return { ok: true };
+      },
     },
     files: {
       async uploadV2(args: UploadCall) {

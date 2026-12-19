@@ -321,7 +321,7 @@ async function slackCommand(args: string[]): Promise<number> {
         `mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}` +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
       );
-      await listener.channel.ack(mention.thread, mention.messageTs);
+      await listener.channel.setStatus?.(mention.thread, 'reported');
     },
     async onMention(mention) {
       const name = factory.slack.channels[mention.thread.channel];

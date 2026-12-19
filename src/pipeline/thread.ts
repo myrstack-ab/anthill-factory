@@ -1,4 +1,5 @@
 import type { Channel, ThreadRef } from '../channel/channel.js';
+import { taskStatusReaction, type StatusReaction } from '../channel/status.js';
 import type { TaskStore } from '../tasks/store.js';
 import type { ButtonClick } from '../channel/slack.js';
 import { handleButton } from './buttons.js';
@@ -26,7 +27,7 @@ import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
 import { DEFAULT_REQUEST_TYPE, SEQUENCES } from '../types.js';
-import type { RequestType, RunContext, RunEnding, Step, Task } from '../types.js';
+import type { RequestType, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
 import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
 import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from './task.js';
@@ -86,6 +87,21 @@ export function threadEndingMessage(ending: RunEnding): string | undefined {
     case 'suspended':
       return `Waiting at ${ending.step} — ${flat(ending.reason)}`;
   }
+}
+
+/**
+ * The status reaction a thread run leaves on the thread's top-level message. The first rule that
+ * matches decides: an abort is `failed`, a suspend `waiting`; tasks starting in this thread are
+ * `reported` (their runs set `working`); the thread's newest own task gives its status; a completed
+ * run is `done`; a stop is `rejected`.
+ */
+export function threadReaction(ending: RunEnding, opts: { startsHere: boolean; ownStatus?: TaskStatus }): StatusReaction {
+  if (ending.kind === 'aborted') return 'failed';
+  if (ending.kind === 'suspended') return 'waiting';
+  if (opts.startsHere) return 'reported';
+  if (opts.ownStatus !== undefined) return taskStatusReaction(opts.ownStatus);
+  if (ending.kind === 'completed') return 'done';
+  return 'rejected';
 }
 
 /**
@@ -360,6 +376,18 @@ export function createThreadPipeline(
         if (filedTasks.length > 0) await post(filedMessage(filedTasks));
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
         for (const note of notes) await post(note);
+      }
+
+      try {
+        const startsHere =
+          controller !== undefined
+            ? controller.resumes.some((resume) => !elsewhere(resume, thread))
+            : (toStart ?? [...filed, ...retried]).length > 0;
+        const own = await existingTasksOf(deps.factory.home, tasks, thread);
+        const ownStatus = own.length > 0 ? own[own.length - 1]!.status : undefined;
+        await deps.channel.setStatus?.(thread, threadReaction(ending, { startsHere, ...(ownStatus === undefined ? {} : { ownStatus }) }));
+      } catch (err) {
+        errors.push(`set status reaction: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       const results: TaskRunResult[] = [];

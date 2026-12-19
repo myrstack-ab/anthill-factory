@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import type { Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
+import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 const threadFileSchema = z.array(z.object({ ts: z.string(), user: z.string(), text: z.string() }));
 
@@ -9,8 +10,8 @@ export interface ConsoleChannel extends Channel {
   posts: { thread: ThreadRef; text: string }[];
   /** Every `postFiles`, in order. */
   filePosts: { thread: ThreadRef; text: string; files: ChannelFile[] }[];
-  /** Every `ack`, in order. */
-  acks: { thread: ThreadRef; messageTs: string }[];
+  /** Every `setStatus`, in order. */
+  statuses: { thread: ThreadRef; status: StatusReaction }[];
 }
 
 /**
@@ -32,7 +33,7 @@ function createTsClock(now: () => number = Date.now): () => string {
 /**
  * A Channel for running without Slack. `readThread` returns the messages of
  * the JSON file `threadFile` (an array of `{ ts, user, text }`), whatever the
- * thread asked for; `ack` and `post` write one line each to `out`; `postFiles` writes the text line
+ * thread asked for; `setStatus` and `post` write one line each to `out`; `postFiles` writes the text line
  * and one line per file (title and path). `post` and `postFiles` resolve with a clock-based ts in
  * Slack's `<seconds>.<microseconds>` form, strictly increasing within one channel.
  */
@@ -44,10 +45,10 @@ export function createConsoleChannel(
   const channel: ConsoleChannel = {
     posts: [],
     filePosts: [],
-    acks: [],
-    async ack(thread, messageTs) {
-      channel.acks.push({ thread, messageTs });
-      out(`[ack ${thread.channel}/${messageTs}]`);
+    statuses: [],
+    async setStatus(thread, status) {
+      channel.statuses.push({ thread, status });
+      out(`[status ${thread.channel}/${thread.threadTs} :${PRESENCE_REACTION}: :${STATUS_REACTIONS[status]}:]`);
     },
     async readThread(): Promise<ThreadMessage[]> {
       const parsed = threadFileSchema.safeParse(JSON.parse(await readFile(threadFile, 'utf8')));

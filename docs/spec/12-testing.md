@@ -18,10 +18,10 @@ against a fake Web API client, and `open-pr` always in dry-run.
 | Runner | every `StepResult` kind, the rewind budget, a thrown step, the timeline |
 | Task store, config, exec | file format round-trip, id allocation, invalid config keys, exit codes and timeouts |
 | Workspace and gates | worktrees and branches on a temp repo, every gate passing and failing, baseline retry, red/green proof in each outcome |
-| Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread |
+| Pipelines | every ending of §4.3, rewinds from gates, proof and review, re-runs on a later mention, `retry`, two tasks from one thread, the status reaction at each transition |
 | Metrics | per-step values and totals, usage read from a fake SDK stream, `metrics.json` of stopped and aborted runs, a failed write, the message text |
 | Web server | `GET /hello`, `GET /api/v1/overview`, the UI files and headers through `fastify.inject` (no port), `readOverview` for every state, the dashboard components, `fetchOverview` and `buildUi`, config exit codes, the `web` config defaults and errors, the watch's second child: start, restart on update, crash backoff, stop |
-| Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising, live mentions, `postFiles` |
+| Slack channel | thread reading with pagination, the bot's own messages dropped, outgoing-text neutralising, live mentions, `postFiles`, status reactions (add, remove, idempotence, one emoji) |
 | Route | plan fields decided and undecided, the `sketch ⇒ signoff` rule; sketch count check, retry and slot; sign-off on each decision, the rounds limit, the reminder; a fake run sketch → suspend → mention → approve → PR |
 
 Not covered by tests, verified only by live runs: the Claude Agent SDK binding

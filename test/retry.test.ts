@@ -176,7 +176,8 @@ describe('factory retry — a new run of a blocked or triaged task (spec §4.3, 
     assert.equal(posts.length, 1);
     assert.deepEqual(at(posts, 0).thread, CONSOLE_THREAD);
     assert.ok(at(posts, 0).text.includes(taskId), at(posts, 0).text);
-    const printed = at(rig.out, rig.out.length - 1);
+    // The exit routine then prints the status reaction (FAC-36).
+    const printed = at(rig.out.filter((line) => line.startsWith('[post ')), 0);
     assert.ok(printed.startsWith(`[post console/${TS1}] ${taskId}: `), printed);
   });
 

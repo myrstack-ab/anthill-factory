@@ -30,7 +30,7 @@ after(async () => {
 describe('console channel (spec §11)', () => {
   it('is a Channel', () => {
     const channel: Channel = createConsoleChannel(threadFile, () => {});
-    assert.equal(typeof channel.ack, 'function');
+    assert.equal(typeof channel.setStatus, 'function');
     assert.equal(typeof channel.readThread, 'function');
     assert.equal(typeof channel.post, 'function');
     assert.equal(typeof channel.postFiles, 'function');
@@ -125,10 +125,12 @@ describe('console channel (spec §11)', () => {
     for (let i = 1; i < micros.length; i++) assert.ok(micros[i]! > micros[i - 1]!, `${seen[i]} after ${seen[i - 1]}`);
   });
 
-  it('ack resolves and is recorded, and is not a post', async () => {
-    const channel = createConsoleChannel(threadFile, () => {});
-    await channel.ack(THREAD, '1734251033.004500');
-    assert.deepEqual(channel.acks, [{ thread: THREAD, messageTs: '1734251033.004500' }]);
+  it('setStatus is recorded in statuses, printed, and is not a post', async () => {
+    const lines: string[] = [];
+    const channel = createConsoleChannel(threadFile, (line) => lines.push(line));
+    await channel.setStatus?.(THREAD, 'working');
+    assert.deepEqual(channel.statuses, [{ thread: THREAD, status: 'working' }]);
+    assert.deepEqual(lines, [`[status ${THREAD.channel}/${THREAD.threadTs} :ant: :wrench:]`]);
     assert.deepEqual(channel.posts, []);
   });
 });

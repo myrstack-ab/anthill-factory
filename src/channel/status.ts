@@ -1,0 +1,44 @@
+import type { RunEnding, TaskStatus } from '../types.js';
+
+/** The reaction that stays on a thread's top-level message in every state: the factory is involved. */
+export const PRESENCE_REACTION = 'ant';
+
+/** The status reactions: exactly one of them is shown beside the presence reaction. */
+export const STATUS_REACTIONS = {
+  reported: 'mailbox',
+  working: 'wrench',
+  waiting: 'question',
+  verifying: 'mag',
+  failed: 'bug',
+  rejected: 'x',
+  done: 'white_check_mark',
+} as const;
+
+export type StatusReaction = keyof typeof STATUS_REACTIONS;
+
+/** The reaction for a stored task status. */
+export function taskStatusReaction(status: TaskStatus): StatusReaction {
+  switch (status) {
+    case 'new':
+    case 'triaged':
+      return 'reported';
+    case 'in-progress':
+      return 'working';
+    case 'waiting':
+      return 'waiting';
+    case 'validation':
+      return 'verifying';
+    case 'blocked':
+      return 'failed';
+    case 'discarded':
+      return 'rejected';
+    case 'done':
+      return 'done';
+  }
+}
+
+/** The reaction for a task run's ending and the status the exit routine set. A stop on request is a rejection. */
+export function runEndingReaction(ending: RunEnding, status: TaskStatus): StatusReaction {
+  if (ending.kind === 'stopped' && status === 'blocked') return 'rejected';
+  return taskStatusReaction(status);
+}

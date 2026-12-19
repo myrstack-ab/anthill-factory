@@ -672,7 +672,7 @@ describe('createSignOffGate — the bot\'s own messages are not answers (FACTORY
           return { ok: true, ts: '1734252300.000000' };
         },
       },
-      reactions: { add: async () => ({ ok: true }) },
+      reactions: { add: async () => ({ ok: true }), remove: async () => ({ ok: true }) },
       files: { uploadV2: async () => ({ ok: true, files: [] }) },
     } as unknown as SlackWebApi;
 

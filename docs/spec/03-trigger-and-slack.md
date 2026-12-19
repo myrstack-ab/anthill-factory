@@ -4,10 +4,27 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 - The bot acts only on an `app_mention` event in a channel listed in the
   factory config. It reads no other messages.
-- On a mention it adds a reaction to the mentioning message (acknowledgement),
-  then reads the whole thread the mention is in (or the single message when
+- On a mention it sets the status reaction `:mailbox:` (with `:ant:`) on the
+  thread's top-level message, then reads the whole thread the mention is in (or the single message when
   the mention is not in a thread).
 - All bot replies go to that thread.
+- Status reactions (`Channel.setStatus`): the thread's top-level message always
+  carries `:ant:` (the factory is involved) and exactly one status reaction;
+  a change adds the new reaction and removes the previous one, and a reaction
+  already present or absent is not an error. The mapping:
+
+  | Reaction | State |
+  |---|---|
+  | `:mailbox:` | reported and can be acted on (a mention received, a task filed or reopened) |
+  | `:wrench:` | a task run picked up, or resumed after input |
+  | `:question:` | awaiting user input (a task run suspended) |
+  | `:mag:` | pull request submitted, task in verification |
+  | `:bug:` | failed or crashed (an abort) |
+  | `:x:` | rejected, closed, stopped on request, or concluded without carrying out the request |
+  | `:white_check_mark:` | completed (an investigation concluded, a retry submitted) |
+
+  A failing reaction call never fails a run: it is logged or reported in the run's errors.
+
 - A mention runs only the thread pipeline, so a task exists as soon as it is
   filed. Running filed or retried tasks is the job of the **dispatcher**: a
   FIFO queue in the `factory slack` process that runs at most
