@@ -17,3 +17,7 @@ limits:
   lines: 400
   rewinds: 2
   step-timeout-minutes: 20
+github-issues:
+  enabled: true
+  label: READY
+  interval-minutes: 1
