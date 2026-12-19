@@ -1,8 +1,9 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, taskBlock } from '../agents/prompt.js';
-import type { ThreadMessage } from '../channel/channel.js';
+import { planButtons } from '../channel/buttons.js';
+import type { Button, ThreadMessage } from '../channel/channel.js';
 import { revisionRoundsOf } from '../config.js';
 import { slackMessageLink } from '../report.js';
 import { taskKeysIn } from './router.js';
@@ -91,6 +92,37 @@ export interface SignOffGate {
   options(input: GateInput): Promise<number[]>;
   /** What to write on approval. */
   approved(input: GateInput, decision: GateApproval): Promise<GateApproved>;
+  /** Optional: a short second message with buttons, posted right after the subject (the plan gate only). */
+  buttons?(task: Task, postedAt: string): { text: string; buttons: Button[] };
+}
+
+/** A button decision waiting for the gate: `<work>/signoff-click.json`, written by the click handler. */
+export interface SignOffClick {
+  step: string;
+  postedAt: string;
+  decision: 'approve' | 'reject';
+  by: string;
+  at: string;
+}
+
+const CLICK_FILE = 'signoff-click.json';
+
+export async function readSignOffClick(work: WorkDir): Promise<SignOffClick | undefined> {
+  try {
+    return JSON.parse(await readFile(join(work.path, CLICK_FILE), 'utf8')) as SignOffClick;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
+  }
+}
+
+export async function writeSignOffClick(work: WorkDir, click: SignOffClick): Promise<void> {
+  await mkdir(work.path, { recursive: true });
+  await writeFile(join(work.path, CLICK_FILE), `${JSON.stringify(click, null, 2)}\n`, 'utf8');
+}
+
+export async function clearSignOffClick(work: WorkDir): Promise<void> {
+  await rm(join(work.path, CLICK_FILE), { force: true });
 }
 
 /** The `<gate>` artifact: what this run of the gate did. */
@@ -285,12 +317,23 @@ export function createSignOffGate(gate: SignOffGate): Step {
           ...(requester !== undefined ? { requester } : {}),
         };
         await ctx.run.write(gate.name, artifact);
+        if (gate.buttons !== undefined) {
+          try {
+            const extra = gate.buttons(task, ts);
+            await ctx.channel.post(ctx.thread, extra.text, { buttons: extra.buttons });
+          } catch (err) {
+            ctx.task = await ctx.tasks.appendLog(task.id, `${gate.name}: could not post the buttons — ${oneLine(err instanceof Error ? err.message : String(err), 300)}`);
+          }
+        }
         return { kind: 'suspend', waitingFor, postedAt: ts, round };
       }
 
       // ---- resume: classify the answers ----
       const postedAt = suspended.postedAt;
-      const answers = messages.filter((m) => tsAfter(m.ts, postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const click = await readSignOffClick(work);
+      if (click !== undefined) await clearSignOffClick(work);
+      const clicked = click !== undefined && click.step === gate.name && click.postedAt === postedAt ? click : undefined;
+      const answers = clicked !== undefined ? [] : messages.filter((m) => tsAfter(m.ts, postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix)).map(({ ts, user, text }) => ({ ts, user, text }));
       let agent: SignOffOutput | undefined;
       let costUsd = 0;
       if (answers.length > 0) {
@@ -313,7 +356,8 @@ export function createSignOffGate(gate: SignOffGate): Step {
         agent = called.output;
         costUsd = called.costUsd;
       }
-      const acted = agent === undefined ? { decision: 'none' as const } : effectiveDecision(agent, options);
+      const acted: { decision: SignOffDecision; option?: number; invalidOption?: number } =
+        clicked !== undefined ? { decision: clicked.decision } : agent === undefined ? { decision: 'none' as const } : effectiveDecision(agent, options);
       const artifact: SignOffArtifact = {
         phase: 'resumed',
         subject: gate.subject,
@@ -328,16 +372,16 @@ export function createSignOffGate(gate: SignOffGate): Step {
       await ctx.run.write(gate.name, artifact);
 
       const message = decidingMessage(answers, agent?.by, agent?.quote);
-      const quote = (agent?.quote ?? '').trim() || message?.text.trim() || '';
-      const by = message?.user ?? agent?.by ?? 'unknown';
+      const quote = clicked !== undefined ? (clicked.decision === 'approve' ? 'Go button' : 'Abandon button') : (agent?.quote ?? '').trim() || message?.text.trim() || '';
+      const by = clicked?.by ?? message?.user ?? agent?.by ?? 'unknown';
 
       switch (acted.decision) {
         case 'approve': {
           const approval: GateApproval = {
             ...(acted.option !== undefined ? { option: acted.option } : {}),
             by,
-            when: message !== undefined ? tsToIso(message.ts) : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-            link: message !== undefined ? slackMessageLink(ctx.thread.channel, message.ts, ctx.thread.threadTs) : '',
+            when: clicked !== undefined ? clicked.at : message !== undefined ? tsToIso(message.ts) : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+            link: clicked !== undefined ? slackMessageLink(ctx.thread.channel, postedAt, ctx.thread.threadTs) : message !== undefined ? slackMessageLink(ctx.thread.channel, message.ts, ctx.thread.threadTs) : '',
             quote: quote || '(no message)',
           };
           const approved = await gate.approved(input, approval);
@@ -436,6 +480,10 @@ export const planSignOffGate: SignOffGate = {
       files: [{ path: file, title: `${task.id} spec, round ${round}` }],
     };
   },
+  buttons: (task, postedAt) => ({
+    text: `${task.id}: sign off the plan here or reply in the thread.`,
+    buttons: planButtons(task.id, postedAt),
+  }),
   async approved({ work }, decision) {
     const round = (await requireSpec(work)).round ?? 1;
     return {

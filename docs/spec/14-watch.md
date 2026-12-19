@@ -8,7 +8,7 @@ checkout's upstream branch: it fetches every `watch.interval-minutes`,
 verifies a new upstream sha (`npm ci`, `npm run typecheck`, `npm test`) in a
 temporary worktree, drains the listener (the run in flight finishes, queued
 mentions go to `<home>/deferred-mentions.jsonl` and queued task jobs to
-`<home>/deferred-tasks.jsonl`; both are replayed on the next start), fast-forwards the checkout and starts the listener again. A sha that
+`<home>/deferred-tasks.jsonl`; both are replayed on the next start), fast-forwards the checkout and starts the listener again. A button click (FAC-33) arriving while the listener drains is dropped, not saved; the buttons stay on the message and work after the restart. A sha that
 fails verification is refused and never retried. The watch restarts a crashed
 listener with backoff, holds a single-instance lock in `<home>/watch/`, and
 posts update notices to `watch.notify`. It also runs a Fastify web server

@@ -331,6 +331,16 @@ async function slackCommand(args: string[]): Promise<number> {
       });
       out(runLine(mention, result));
     },
+    async onClick(click) {
+      const name = factory.slack.channels[click.thread.channel];
+      const pipeline = name === undefined ? undefined : pipelines.get(name);
+      if (pipeline === undefined) throw new Error(`no project for channel ${click.thread.channel}`);
+      const outcome = await pipeline.click(click, {
+        dispatch: submit,
+        dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+      });
+      out(`click ${click.actionId} ${click.thread.channel}/${click.thread.threadTs} by ${click.user} → ${outcome}`);
+    },
   }, replay);
   out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
 

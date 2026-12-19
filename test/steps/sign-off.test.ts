@@ -32,6 +32,7 @@ import {
   tsToIso,
   waitingForText,
 } from '../../src/steps/sign-off.js';
+import { readSignOffClick, writeSignOffClick } from '../../src/steps/sign-off.js';
 import type { GateApproval, GateInput, SignOffArtifact, SignOffGate } from '../../src/steps/sign-off.js';
 import type { SketchPlan, Step, StepResult } from '../../src/types.js';
 import {
@@ -733,8 +734,14 @@ describe('plan-sign-off — first entry posts the plan with the spec attached (F
     result = await planSignOffStep.run(r.ctx);
   });
 
-  it('posts one message: the ping, the heading line, Summary, Implications, Risks, Changes, the go/no-go line', () => {
-    assert.equal(r.channel.sent.length, 1);
+  it('posts the plan message (ping, heading line, Summary, Implications, Risks, Changes, go/no-go line), then the Go/Abandon button message', () => {
+    assert.equal(r.channel.sent.length, 2);
+    const buttons = r.channel.sent[1]!;
+    assert.equal(buttons.kind, 'post');
+    assert.deepEqual((buttons.options?.buttons ?? []).map((b) => b.label), ['Go', 'Abandon']);
+    const ids = (buttons.options?.buttons ?? []).map((b) => b.actionId);
+    assert.deepEqual(ids, ['factory.plan.go', 'factory.plan.abandon']);
+    assert.deepEqual(JSON.parse(buttons.options?.buttons?.[0]?.value ?? '{}'), { task: r.taskId, postedAt: r.channel.sent[0]!.ts });
     const sent = r.channel.sent[0]!;
     assert.equal(sent.kind, 'postFiles');
     assert.equal(
@@ -1155,5 +1162,41 @@ describe('sign-off gates — unsupervised mode (FACTORY_SPEC §4.5)', () => {
     const r = await rig({ signoff: true, spec: (id) => specDoc(id) });
     assert.equal((await planSignOffStep.run(r.ctx)).kind, 'suspend');
     assert.ok(r.channel.sent.length > 0);
+  });
+});
+
+describe('plan-sign-off — resume from a button click record (FAC-33)', () => {
+  async function postedPlan(): Promise<{ r: Rig; postedAt: string }> {
+    const r = await rig({ signoff: true, spec: (id) => specDoc(id, 1) });
+    const { postedAt } = await firstEntry(planSignOffStep, r);
+    return { r, postedAt };
+  }
+
+  it('a Go record approves without calling the agent, fills signoff-plan and clears the record', async () => {
+    const { r, postedAt } = await postedPlan();
+    await writeSignOffClick(r.ctx.work!, { step: 'plan-sign-off', postedAt, decision: 'approve', by: REQUESTER, at: '2026-12-19T10:00:00Z' });
+    const res = await resume(planSignOffStep, r, []);
+    assert.deepEqual(res.result, { kind: 'continue' });
+    assert.equal(res.agents.calls.length, 0);
+    const slot = parseSignoffSlot((await r.ctx.work!.read('signoff-plan')) ?? '');
+    assert.equal(slot?.by, REQUESTER);
+    assert.equal(slot?.quote, 'Go button');
+    assert.equal(await readSignOffClick(r.ctx.work!), undefined);
+  });
+
+  it('an Abandon record stops the task as discarded, without the agent', async () => {
+    const { r, postedAt } = await postedPlan();
+    await writeSignOffClick(r.ctx.work!, { step: 'plan-sign-off', postedAt, decision: 'reject', by: REQUESTER, at: '2026-12-19T10:00:00Z' });
+    const res = await resume(planSignOffStep, r, []);
+    assert.ok(res.result.kind === 'stop' && res.result.status === 'discarded', JSON.stringify(res.result));
+    assert.equal(res.agents.calls.length, 0);
+  });
+
+  it('a record for another message is cleared and ignored', async () => {
+    const { r } = await postedPlan();
+    await writeSignOffClick(r.ctx.work!, { step: 'plan-sign-off', postedAt: '1.000001', decision: 'approve', by: REQUESTER, at: '2026-12-19T10:00:00Z' });
+    const res = await resume(planSignOffStep, r, []);
+    assert.equal(res.result.kind, 'suspend');
+    assert.equal(await readSignOffClick(r.ctx.work!), undefined);
   });
 });

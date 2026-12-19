@@ -171,7 +171,7 @@ describe('route end to end — mention 1: filed, judged, planned, waiting for th
 
   it('the thread got the filed note and the plan pinging the requester, with the spec attached', () => {
     const sent = channel.sent.slice(0, sentAfterFirst);
-    assert.equal(sent.length, 2, sent.map((s) => s.text).join('\n---\n'));
+    assert.equal(sent.length, 3, sent.map((s) => s.text).join('\n---\n'));
     assert.match(sent[0]!.text, /^Filed 1 task:/);
     assert.match(sent[1]!.text, /^<@U1> FAC-1: plan for "Greet the whole world" — round 1\. I start once you sign off\./);
     assert.ok(sent[1]!.text.includes(SPEC_SUMMARY));

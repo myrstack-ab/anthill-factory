@@ -686,13 +686,20 @@ export interface SentMessage {
 /** The fixture's console channel, also recording the `PostOptions` of every post (the console ignores them). */
 export interface RecordingChannel extends ConsoleChannel {
   sent: SentMessage[];
+  /** Calls of `update`: the message ts and its new text. */
+  updates: { ts: string; text: string }[];
 }
 
 export function recordingChannel(inner: ConsoleChannel): RecordingChannel {
   const sent: SentMessage[] = [];
+  const updates: { ts: string; text: string }[] = [];
   return {
     ...inner,
     sent,
+    updates,
+    async update(_thread, ts, text) {
+      updates.push({ ts, text });
+    },
     async post(thread, text, options) {
       const { ts } = await inner.post(thread, text, options);
       sent.push({ kind: 'post', text, ...(options !== undefined ? { options } : {}), ts });

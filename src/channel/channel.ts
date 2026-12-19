@@ -16,6 +16,14 @@ export interface ChannelFile {
   title: string;
 }
 
+/** A button attached to a posted message. */
+export interface Button {
+  actionId: string;
+  label: string;
+  value?: string;
+  style?: 'primary' | 'danger';
+}
+
 /** Options of a posted message. */
 export interface PostOptions {
   /**
@@ -23,6 +31,8 @@ export interface PostOptions {
    * other `<…>` in the text is neutralised (Slack).
    */
   mentions?: readonly string[];
+  /** Buttons shown under the text (Slack). Other channels ignore them. */
+  buttons?: readonly Button[];
 }
 
 export interface Channel {
@@ -33,4 +43,6 @@ export interface Channel {
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   /** Posts the text with the files attached as one reply in the thread; resolves with the ts of that message. */
   postFiles(thread: ThreadRef, text: string, files: ChannelFile[], options?: PostOptions): Promise<{ ts: string }>;
+  /** Replaces the text of a message the bot posted and drops its buttons. Optional: callers skip it when absent. */
+  update?(thread: ThreadRef, ts: string, text: string, options?: PostOptions): Promise<void>;
 }

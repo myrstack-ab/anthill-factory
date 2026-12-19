@@ -21,7 +21,7 @@ settings:
     bot_events:
       - app_mention
   interactivity:
-    is_enabled: false
+    is_enabled: true    # buttons on the plan sign-off and shutdown messages; Socket Mode needs no request URL
   org_deploy_enabled: false
   socket_mode_enabled: true
   token_rotation_enabled: false
