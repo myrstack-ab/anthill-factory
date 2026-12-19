@@ -187,7 +187,7 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
       if (ending.status === 'discarded') return `${taskId}: discarded — ${flat(ending.reason)}`;
       return (
         `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}` +
-        (ending.step === 'judge' ? `\nMention me here with an answer to have it judged again, or with "force ${taskId}" to build it anyway.` : '')
+        (ending.step === 'judge' || ending.step === 'plan' ? `\nMention me here with an answer to have it judged again, or with "force ${taskId}" to build it anyway.` : '')
       );
     case 'aborted': {
       const block = ending.detail === undefined ? undefined : abortDetailBlock(ending.detail);
@@ -312,6 +312,8 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
 export interface TaskRunOptions {
   startAt?: string;
   keepResults?: boolean;
+  /** Run the task in unsupervised mode (FACTORY_SPEC §4.5): no person sign-off. Sets the task field. */
+  unsupervised?: boolean;
 }
 
 export interface TaskPipeline {
@@ -346,6 +348,11 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       try {
         let task = await tasks.read(taskId);
         logStart = task.log.length;
+        if (options.unsupervised === true && task.unsupervised !== true) {
+          await tasks.update(taskId, { unsupervised: true });
+          await tasks.appendLog(taskId, 'run: unsupervised mode set by the caller');
+          task = await tasks.read(taskId);
+        }
         const work = createWorkDir(deps.factory.home, taskId);
         if (options.startAt !== undefined) {
           if (options.keepResults === true) await clearSuspended(work);

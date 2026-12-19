@@ -1127,3 +1127,19 @@ describe('sketch-sign-off — resume: the other decisions (FACTORY_SPEC §4.5)',
     assert.equal(r.agents.calls.length, 0);
   });
 });
+
+describe('sign-off gates — unsupervised mode (FACTORY_SPEC §4.5)', () => {
+  it('both gates continue without posting when unsupervised is on', async () => {
+    const r = await rig({ signoff: true, sketch: 'options', slot: THREE, files: THREE_FILES, spec: (id) => specDoc(id) });
+    r.ctx.task = await fx.tasks.update(r.taskId, { unsupervised: true });
+    assert.deepEqual(await planSignOffStep.run(r.ctx), { kind: 'continue' });
+    assert.deepEqual(await sketchSignOffStep.run(r.ctx), { kind: 'continue' });
+    assert.equal(r.channel.sent.length, 0);
+  });
+
+  it('without it a due plan sign-off still posts and suspends', async () => {
+    const r = await rig({ signoff: true, spec: (id) => specDoc(id) });
+    assert.equal((await planSignOffStep.run(r.ctx)).kind, 'suspend');
+    assert.ok(r.channel.sent.length > 0);
+  });
+});

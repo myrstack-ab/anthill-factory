@@ -14,6 +14,7 @@ auto: yes
 flow: solution                  # optional: one-shot, solution or investigate (§4.2); judge sets it when undecided
 sketch: none
 signoff: no
+unsupervised: yes             # optional: no person sign-off; set only on an explicit request or by a caller (§4.5)
 project: spark
 source: slack:C0123ABCD/1734251000.001200/1734251033.004500
 ---
@@ -46,6 +47,7 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `auto` | `yes`, `no`; absent until `judge` has run |
 | `sketch` | plan field: `none`, `single`, `options`; absent until `judge` decides it (§4.5) |
 | `signoff` | plan field: `yes`, `no`; absent until `plan` decides it (§4.5) |
+| `unsupervised` | `yes`; absent unless asked for explicitly: no person signs anything off and the run goes straight to the pull request (§4.5) |
 | `project` | the project config name |
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
 

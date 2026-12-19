@@ -125,6 +125,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         context: 'None.',
         previous: 'None. This is the first round.',
         signoffRule: 'The plan field `signoff` is undecided.',
+        unsupervisedRule: 'Leave `stop` out.',
         notes: 'None.',
       },
       sketch: {

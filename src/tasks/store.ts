@@ -17,7 +17,7 @@ export interface NewTask {
 
 /** The fields `update` can change; a key set to undefined is left as it is. */
 export type TaskUpdate = Partial<
-  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'flow' | 'sketch' | 'signoff' | 'project' | 'source' | 'description'>
+  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'flow' | 'sketch' | 'signoff' | 'unsupervised' | 'project' | 'source' | 'description'>
 >;
 
 export interface TaskStore {
@@ -59,6 +59,7 @@ const frontmatterSchema = z.object({
   flow: z.enum(FLOW_NAMES).optional(),
   sketch: z.enum(SKETCH_PLANS).optional(),
   signoff: z.enum(['yes', 'no']).optional(),
+  unsupervised: z.enum(['yes', 'no']).optional(),
   project: z.string(),
   source: z.string(),
 });
@@ -94,6 +95,7 @@ export function renderTask(task: Task): string {
       ...(task.flow === undefined ? {} : { flow: task.flow }),
       ...(task.sketch === undefined ? {} : { sketch: task.sketch }),
       ...(task.signoff === undefined ? {} : { signoff: task.signoff ? 'yes' : 'no' }),
+      ...(task.unsupervised === undefined ? {} : { unsupervised: task.unsupervised ? 'yes' : 'no' }),
       project: task.project,
       source: task.source,
     },
@@ -124,7 +126,7 @@ export function parseTask(text: string): Task {
     const issue = parsed.error.issues[0]!;
     throw new Error(`task file: frontmatter ${issue.path.join('.')}: ${issue.message}`);
   }
-  const { auto, flow, sketch, signoff, ...fields } = parsed.data;
+  const { auto, flow, sketch, signoff, unsupervised, ...fields } = parsed.data;
 
   // The headings, in order; each section runs to the next heading found. An optional section may be absent.
   const found: { name: SectionName; at: number }[] = [];
@@ -159,6 +161,7 @@ export function parseTask(text: string): Task {
     ...(flow === undefined ? {} : { flow }),
     ...(sketch === undefined ? {} : { sketch }),
     ...(signoff === undefined ? {} : { signoff: signoff === 'yes' }),
+    ...(unsupervised === undefined ? {} : { unsupervised: unsupervised === 'yes' }),
     description: body('Description'),
     ...(plan.length === 0 ? {} : { plan }),
     acceptance,

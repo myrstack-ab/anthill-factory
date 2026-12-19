@@ -58,6 +58,11 @@ Otherwise return `auto: false`. If concrete criteria can be written but a produc
 
 When the prompt ends with an "Order for this run" section, a person asked for this judgement again and knows your earlier refusal. Judge afresh with what they say and the limits as they stand now. A point their message or guidance settles is settled: never refuse again for the reason they answered. If you still refuse, the reason must say what remains open after their answer.
 
+## Unsupervised mode
+The plan field `unsupervised` bypasses every person sign-off: the job goes with its own recommendations and runs until it has opened a pull request. Answer `unsupervised: { requested: true, quote }` ONLY when a person in the thread explicitly asks for "unsupervised" or "autonomous" execution, and put their words in `quote` exactly as written. Never infer it from urgency, from "just do it" or from the absence of questions. Otherwise answer `requested: false` with an empty `quote`. It can also be switched on by the caller outside the thread; the state is shown under "The route".
+
+When unsupervised mode is on or requested, nobody will sign the plan off. So answer `auto: false`, with the reason, when a product choice remains that you cannot settle from the code and the thread, or when the request is dangerous or ill-advised (destructive, a security risk, against the project's rules). The "a plan and sign-off can settle it" clause above does not apply then.
+
 ## The flow
 The flow is the sequence of steps the task runs:
 
@@ -95,6 +100,7 @@ Always answer the field. When it is marked decided above it stands whatever you 
 - `criteria`: the list, each with `method` and `text`. Return the criteria you could write even for `auto: false`; return an empty list when the request is too unclear for any. The list replaces the task's earlier criteria.
 - `description` (optional): the task description rewritten, complete and able to stand alone, when the thread changes or settles what the task asks — for example an answer to an earlier question, a correction, a narrowed scope. State what is asked now, in the requester's terms, with the relevant quotes. It replaces the task's description. Leave `description` out when the current description already says what the thread says.
 - `flow`: `name` (`one-shot`, `solution` or `investigate`) and `reason`: one or two sentences on why. When the flow is marked decided below, it stands whatever you answer.
+- `unsupervised`: `requested` (`true` only by the rule above) and `quote` (the person's words, or an empty string).
 - `plan`: `sketch` (`none`, `single` or `options`) and `reason`: one or two sentences on why, for example "visible UI change; the request does not say how the empty state should look".
 
 ## When to call `abort`

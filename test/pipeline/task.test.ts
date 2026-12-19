@@ -51,6 +51,7 @@ import {
   planned,
   postTexts,
   request,
+  recordingChannel,
   reviewed,
   scriptedAgents,
   SUMMARY_MARKER,
@@ -1922,5 +1923,86 @@ describe('waiting, resume and discard in the task pipeline (ROUTE_SPEC §3, §7)
       taskEndingMessage('FAC-7', { kind: 'stopped', step: 'sign-off', reason: 'rejected', status: 'discarded' }),
       'FAC-7: discarded — rejected',
     );
+  });
+});
+
+describe('unsupervised mode (FACTORY_SPEC §4.5)', () => {
+  const signedOffRoute = (): AgentScript => {
+    const base = okResult({
+      auto: true,
+      reason: 'A routine change.',
+      criteria: DEFAULT_CRITERIA,
+      plan: { sketch: 'options', reason: 'Visible.' },
+      flow: { name: 'solution', reason: 'x' },
+    });
+    return base;
+  };
+
+  async function unsupervisedRun(script: (agents: ScriptedAgents) => void, options: { fields?: { unsupervised?: boolean }; run?: { unsupervised?: boolean } } = {}) {
+    const fx = await fixture('unsupervised');
+    await writeThread(fx, defaultThread());
+    const task = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: 'd' });
+    if (options.fields !== undefined) await fx.tasks.update(task.id, options.fields);
+    const agents = scriptedAgents();
+    script(agents);
+    const deps = pipelineDeps(fx, agents);
+    const channel = recordingChannel(fx.channel);
+    const sent = channel.sent;
+    const run = await createTaskPipeline({ ...deps, channel }).run(task.id, THREAD, options.run ?? {});
+    return { fx, task, run, sent, work: createWorkDir(fx.home, task.id), stored: await fx.tasks.read(task.id) };
+  }
+
+  it('skips both sign-offs and runs to the pull request with no wait', async () => {
+    const r = await unsupervisedRun(
+      (agents) =>
+        agents.queue('judge', signedOffRoute()).queue('plan', planned({ needed: true })).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed()),
+      { fields: { unsupervised: true } },
+    );
+    assert.equal(r.run.ending.kind, 'completed', JSON.stringify(r.run.ending));
+    assert.equal(r.stored.sketch, 'none');
+    assert.equal(r.stored.signoff, true);
+    assert.equal(await readSuspended(r.work), undefined);
+    assert.equal(r.sent.length, 1, 'only the final report is posted');
+    assert.match(r.sent[0]!.text, /dry run/);
+    const timeline = await (await openRunDir(r.run.runDir ?? '')).timeline();
+    assert.ok(timeline.every((e) => e.result.kind === 'continue'));
+  });
+
+  it('TaskRunOptions.unsupervised sets the field before judge and logs it', async () => {
+    const r = await unsupervisedRun(
+      (agents) =>
+        agents.queue('judge', signedOffRoute()).queue('plan', planned({ needed: true })).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed()),
+      { run: { unsupervised: true } },
+    );
+    assert.equal(r.run.ending.kind, 'completed', JSON.stringify(r.run.ending));
+    assert.equal(r.stored.unsupervised, true);
+    assert.ok(r.stored.log.some((l) => l.includes('run: unsupervised mode set by the caller')));
+  });
+
+  it('without it, a due plan sign-off suspends the run', async () => {
+    const r = await unsupervisedRun((agents) => agents.queue('judge', signedOffRoute()).queue('plan', planned({ needed: true })));
+    assert.equal(r.run.ending.kind, 'suspended', JSON.stringify(r.run.ending));
+  });
+
+  it('a judge auto: false stops at judge with the reason', async () => {
+    const r = await unsupervisedRun((agents) => agents.queue('judge', judged(false, DEFAULT_CRITERIA, 'REASON-DANGER')), { fields: { unsupervised: true } });
+    assert.equal(r.run.ending.kind, 'stopped');
+    assert.equal(r.run.ending.step, 'judge');
+    assert.match(r.run.ending.reason, /REASON-DANGER/);
+  });
+
+  it('a plan stop ends the run and the thread message carries the reason and the mention hint', async () => {
+    const base = planned({ needed: true });
+    const stopping: AgentScript = async (req) => {
+      const out = (await (base as unknown as (r: AnyAgentRequest) => Promise<{ output: object }>)(req));
+      return { ...out, output: { ...out.output, stop: { reason: 'Which greeting is meant?' } } } as never;
+    };
+    const r = await unsupervisedRun((agents) => agents.queue('judge', signedOffRoute()).queue('plan', stopping), { fields: { unsupervised: true } });
+    assert.equal(r.run.ending.kind, 'stopped');
+    assert.equal(r.run.ending.step, 'plan');
+    const message = taskEndingMessage('FAC-1', r.run.ending) ?? '';
+    assert.match(message, /^FAC-1: filed, not implemented automatically — Which greeting is meant\?/);
+    assert.match(message, /Mention me here with an answer/);
+    assert.equal(r.stored.auto, false);
   });
 });

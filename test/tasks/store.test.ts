@@ -152,6 +152,16 @@ describe('task store — create, read, update (spec §5, §6)', () => {
     assert.equal((await store.read(created.id)).auto, false);
   });
 
+  it('unsupervised is written as `unsupervised: yes` and read back as true; absent stays undefined', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    assert.equal((await store.read(created.id)).unsupervised, undefined);
+    assert.doesNotMatch(await taskFile(created.id), /unsupervised/);
+    await store.update(created.id, { unsupervised: true });
+    assert.match(await taskFile(created.id), /^unsupervised: yes$/m);
+    assert.equal((await store.read(created.id)).unsupervised, true);
+  });
+
   it('every status of the closed set round-trips', async () => {
     const store = createTaskStore(home, 'FAC');
     const created = await store.create(newTask());
