@@ -35,6 +35,9 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   the `controller` agent, and the harness starts the runs it records (§4.2). The
   task may be named by key, e.g. `FAC-12`, from any thread of the channel, or
   be one of the thread's own ("force it").
+- A status request ("what's blocked?", "which PRs need merging?") is a controller
+  request that starts nothing: the agent reports on the open tasks and files and
+  changes nothing (§4.2).
 - When the `controller` needs an answer it asks in the thread and starts
   nothing. A later mention in that thread that the router takes as the answer
   goes back to it; a mention classified as anything else drops the question.

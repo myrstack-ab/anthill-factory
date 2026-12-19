@@ -4,6 +4,8 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
 import type { AgentCall } from '../agents/prompt.js';
+import { createPullRequestStatusReader } from '../git/github.js';
+import type { PullRequestStatusReader } from '../git/github.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
@@ -13,6 +15,7 @@ import type { RunOrder } from '../work/order.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
 import type { WorkDir } from '../work/workdir.js';
 import { autoOverride, keepApprovedSketch } from './judge.js';
+import { listOpenTasks } from './open-tasks.js';
 import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './router.js';
 import { parseTaskSource } from './file.js';
@@ -170,8 +173,13 @@ export async function decisionProblems(task: Task, step: string, work: WorkDir, 
   return problems;
 }
 
-/** The three tools of the controller agent: `get_task`, `update_task`, `resume_task`. */
-export function createControllerTools(ctx: RunContext, session: ControllerSession): SdkTool[] {
+/** Read-only access to GitHub for `list_tasks`; default the GitHub CLI. Tests pass a fake. */
+export interface ControllerOptions {
+  pullRequestStatus?: PullRequestStatusReader;
+}
+
+/** The four tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`. */
+export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const prefix = ctx.factory.taskPrefix;
 
   /** The task `key` names, or the error text. Normalising the key rules out paths. */
@@ -249,6 +257,16 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
           2,
         ),
       );
+    },
+  );
+
+  const listTasks = tool(
+    'list_tasks',
+    'Lists the open tasks of this project (not done or discarded): key, title, status, whether a run is in flight (active), what each waits for from a person (waitsFor, detail) and, for a task with a pull request, its failing checks and merge conflicts. Read-only.',
+    {},
+    async () => {
+      const reader = options.pullRequestStatus ?? createPullRequestStatusReader(ctx.project.repo);
+      return ok(JSON.stringify(await listOpenTasks(ctx, reader), null, 2));
     },
   );
 
@@ -391,7 +409,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, updateTask, resumeTask] as unknown as SdkTool[];
+  return [getTask, listTasks, updateTask, resumeTask] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */
@@ -399,11 +417,12 @@ export function buildControllerCall(
   ctx: RunContext,
   session: ControllerSession,
   input: { message: unknown; thread: unknown; question: string | undefined; keys: string[] },
+  options: ControllerOptions = {},
 ): AgentCall<z.infer<typeof controllerSchema>> {
   return {
     step: 'controller',
     access: 'none',
-    tools: createControllerTools(ctx, session),
+    tools: createControllerTools(ctx, session, options),
     schema: controllerSchema,
     vars: {
       ...projectVars(ctx.project),
@@ -472,13 +491,14 @@ export function resumeLines(resume: ResumeRequest): string[] {
 }
 
 /**
- * The `controller` step: an agent whose only tools are `get_task`, `update_task` and `resume_task`
- * operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
+ * The `controller` step: an agent whose only tools are `get_task`, `list_tasks`, `update_task` and
+ * `resume_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
  * with outcome `done` the step applies each decision and writes each order, and the thread pipeline
  * starts the runs. With outcome `ask` nothing recorded is carried out and the question is kept, so
  * that the answer in the thread comes back here (FACTORY_SPEC §4.2).
  */
-export const controllerStep: Step = {
+export function createControllerStep(options: ControllerOptions = {}): Step {
+  return {
   name: 'controller',
   async run(ctx: RunContext): Promise<StepResult> {
     const thread = await ctx.run.read<ThreadArtifact>('thread');
@@ -488,7 +508,7 @@ export const controllerStep: Step = {
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
     const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map() };
 
-    const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }));
+    const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }, options));
     if (!called.ok) {
       const result = called.result;
       if (result.kind === 'abort' && session.updates.length > 0) {
@@ -507,7 +527,10 @@ export const controllerStep: Step = {
     await ctx.run.write('controller', artifact);
     return { kind: 'continue' };
   },
-};
+  };
+}
+
+export const controllerStep: Step = createControllerStep();
 
 /** The thread message for a controller run: the reply, each change, each run started. */
 export function controllerMessage(artifact: ControllerArtifact, current: { channel: string; threadTs: string }): string {

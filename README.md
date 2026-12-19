@@ -212,7 +212,10 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
 | "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request. |
+| "what's blocked?", "which PRs need merging?", "status of FAC-6" | A status report: the controller reads the open tasks with its `list_tasks` tool and lists what each needs from you (a sign-off, an answer, a merge, a failed run), with failing checks and merge conflicts of open pull requests. "Just tell me what's blocked" leaves out tasks whose runs are in flight. It starts nothing and changes nothing. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
+
+A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent itself has no `gh` or token.
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own
 thread.

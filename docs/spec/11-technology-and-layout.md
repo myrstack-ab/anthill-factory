@@ -42,7 +42,8 @@ src/
   agents/prompt.ts      prompt loading and rendering, data blocks, the shared agent call
   steps/<name>.ts       one file per step in §4.2
   steps/router.ts       classify a mention: change, question, controller or (factory only) debug
-  steps/controller.ts   the controller agent, its three tools, the thread message
+  steps/controller.ts   the controller agent, its four tools, the thread message
+  steps/open-tasks.ts   the open tasks and what each waits for, for the controller's list_tasks
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review
   prompts/<step>.md     router, controller, extract, judge, plan, sketch, sign-off, implement, review, investigate

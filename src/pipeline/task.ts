@@ -13,7 +13,7 @@ import { gatesStep } from '../steps/gates.js';
 import { implementStep } from '../steps/implement.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createJudgeStep } from '../steps/judge.js';
-import type { PullRequestReader } from '../git/github.js';
+import type { PullRequestReader, PullRequestStatusReader } from '../git/github.js';
 import { openPrStep } from '../steps/open-pr.js';
 import type { PrArtifact } from '../steps/open-pr.js';
 import { createPrepareStep } from '../steps/prepare.js';
@@ -47,6 +47,8 @@ export interface PipelineDeps {
   remote?: string;
   /** Reads pull requests for the `revision` flow; default the GitHub CLI. Tests pass a fake. */
   pullRequests?: PullRequestReader;
+  /** Reads PR checks and mergeability for the controller's `list_tasks`; default the GitHub CLI. Tests pass a fake. */
+  pullRequestStatus?: PullRequestStatusReader;
   /** The factory's commit recorded in the `factory` artifact of a run. Default: HEAD of the factory checkout. */
   factoryCommit?: () => Promise<string | null>;
 }
