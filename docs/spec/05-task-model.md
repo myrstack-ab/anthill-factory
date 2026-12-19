@@ -51,6 +51,7 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `unsupervised` | `yes`; absent unless asked for explicitly: no person signs anything off and the run goes straight to the pull request (§4.5) |
 | `project` | the project config name |
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
+| `issue` | optional: `<owner>/<repo>#<number>` of the GitHub issue the task was imported from (§3); fixed at creation |
 
 Status meanings: `new` filed; `triaged` judged; `in-progress` a run holds it;
 `validation` a pull request is open (only the `revision` flow runs on such a task, §4.2); `done` the pull request merged, or an `investigate` question answered;

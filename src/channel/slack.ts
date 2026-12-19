@@ -259,7 +259,20 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     return { ts: result.ts ?? before };
   }
 
+  async function open(channel: string, text: string, options: PostOptions = {}): Promise<ThreadRef> {
+    const before = clockTs();
+    const result = await client.chat.postMessage({
+      channel,
+      text: outgoing(text, options),
+      link_names: false,
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    return { channel, threadTs: result.ts ?? before };
+  }
+
   return {
+    open,
     async ack(thread: ThreadRef, messageTs: string): Promise<void> {
       try {
         await client.reactions.add({ channel: thread.channel, timestamp: messageTs, name: ACK_REACTION });

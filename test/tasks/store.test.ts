@@ -668,3 +668,19 @@ describe('task store — after (FAC-30)', () => {
     assert.deepEqual((await store.update(second.id, { status: 'blocked' })).after, ['FAC-1']);
   });
 });
+
+describe('issue (FAC-35)', () => {
+  it('round-trips through create and read, and a file without it parses', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask({ issue: 'owner/repo#7' }));
+    assert.equal(created.issue, 'owner/repo#7');
+    assert.match(await taskFile('FAC-1'), /^issue: owner\/repo#7$/m);
+    assert.equal((await store.read('FAC-1')).issue, 'owner/repo#7');
+    assert.equal((await store.update('FAC-1', { status: 'blocked' })).issue, 'owner/repo#7');
+
+    const plain = await store.create(newTask());
+    assert.equal(plain.issue, undefined);
+    assert.doesNotMatch(await taskFile('FAC-2'), /^issue:/m);
+    assert.equal(parseTask(SPEC_SAMPLE).issue, undefined);
+  });
+});

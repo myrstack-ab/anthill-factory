@@ -98,6 +98,14 @@ limits:                       # files and lines are raised by the `solution` flo
   rewinds: 2
   step-timeout-minutes: 20
   revision-rounds: 3          # optional, default 3: rounds per sign-off gate
+github-issues:                # optional: absent means GitHub issues sync is off
+  enabled: true               # required inside the block
+  label: READY                # optional, default READY: only open issues with this label are imported
+  interval-minutes: 5         # optional, default 5: minutes between two polls
 ```
+
+`github-issues` turns on the GitHub issues intake of §3: `factory slack` polls the project's repository
+(`repo`) every `interval-minutes` and imports each open issue that has `label`. Unknown keys in the block are
+rejected.
 
 A run order can change the limits and the models for one task (§4.2).

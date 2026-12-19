@@ -35,5 +35,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   job waits for input nothing starts: a deadlock until someone answers.
 - **Pull request follow-up.** Nothing watches CI or the merge: a task stays
   `validation` until a person changes it.
+- **GitHub issues intake.** It polls: an issue is picked up at the next poll, up to
+  `interval-minutes` after it gets the label, and a poll reads at most 100 issues. Edits to an issue after
+  import are ignored. The GitHub CLI login of the host needs rights to create labels, edit and comment on issues.
 - **Detail lines.** Each line of an abort detail in a thread message is cut at
   300 characters; the `ending` artifact holds the full text.

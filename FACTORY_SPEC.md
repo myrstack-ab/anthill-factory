@@ -7,7 +7,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 |---|---|---|---|
 | 1 | Purpose | [01-purpose.md](docs/spec/01-purpose.md) | What the factory does: Slack feedback in, verified pull requests out |
 | 2 | Principles | [02-principles.md](docs/spec/02-principles.md) | Design rules: the harness decides the sequence, agents do bounded work, evidence over claims |
-| 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, acknowledgement, thread reading and replies, button clicks (`block_actions`) |
+| 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, acknowledgement, thread reading and replies, button clicks (`block_actions`), GitHub issue intake by polling (`github-issues`) |
 | 4 | Runs, steps and outcomes | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | Section heading; content is in §4.1–§4.5 |
 | 4.1 | Step contract | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | The `Step` interface, `RunContext`, `StepResult` outcomes |
 | 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router and request types (`debug` in `anthill-factory`, [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md)), flows (`one-shot`, `solution`, `investigate`, `revision`), thread pipeline, controller (operates tasks and reports on open tasks and their pull requests, read-only; stops a running task and sets it blocked until a controller request resumes it; shuts the factory watch down after a deterministic "yes" confirmation), judge, run order, task pipeline steps |

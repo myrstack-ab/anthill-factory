@@ -1,4 +1,5 @@
-import type { ThreadRef } from '../channel/channel.js';
+import type { Channel, ThreadRef } from '../channel/channel.js';
+import type { TaskStore } from '../tasks/store.js';
 import type { ButtonClick } from '../channel/slack.js';
 import { handleButton } from './buttons.js';
 import type { ButtonOutcome } from './buttons.js';
@@ -129,6 +130,42 @@ export interface ThreadRunOptions {
 /** The thread message for a task the dispatcher refused. */
 export function fullMessage(taskId: string, ongoing: number, concurrency: number, pending: number): string {
   return `*${taskId} not started: the factory has ${ongoing} jobs ongoing (limit ${concurrency} running + ${pending} pending). Mention me in this thread again to retry.*`;
+}
+
+/**
+ * Hands a task to the dispatcher. A `full` outcome leaves the task `blocked` and tells the thread.
+ * Never throws; failures to block or post come back in `errors`.
+ */
+export async function startTask(
+  deps: {
+    dispatch: (job: TaskJob) => SubmitOutcome;
+    dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
+    tasks: Pick<TaskStore, 'update' | 'appendLog'>;
+    channel: Pick<Channel, 'post'>;
+  },
+  job: TaskJob,
+): Promise<{ outcome: SubmitOutcome; errors: string[] }> {
+  const errors: string[] = [];
+  const { taskId, thread } = job;
+  const outcome = deps.dispatch(job);
+  if (outcome !== 'full') return { outcome, errors };
+  const state = deps.dispatchState?.();
+  const line = state === undefined ? 'not started: the factory is full' : `not started: ${state.ongoing} jobs ongoing (limit ${state.concurrency} + ${state.pending})`;
+  try {
+    await deps.tasks.update(taskId, { status: 'blocked' });
+    await deps.tasks.appendLog(taskId, line);
+  } catch (err) {
+    errors.push(`block ${taskId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  try {
+    await deps.channel.post(
+      thread,
+      state === undefined ? `*${taskId} not started: the factory is full. Mention me in this thread again to retry.*` : fullMessage(taskId, state.ongoing, state.concurrency, state.pending),
+    );
+  } catch (err) {
+    errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { outcome, errors };
 }
 
 export interface ThreadPipeline {
@@ -332,25 +369,10 @@ export function createThreadPipeline(
           results.push(await taskPipeline.run(taskId, taskThread, taskOptions));
           return;
         }
-        const outcome = options.dispatch({ taskId, thread: taskThread, ...(taskOptions ? { options: taskOptions } : {}) });
-        dispatched.push({ taskId, outcome });
-        if (outcome !== 'full') return;
-        const state = options.dispatchState?.();
-        const line = state === undefined ? 'not started: the factory is full' : `not started: ${state.ongoing} jobs ongoing (limit ${state.concurrency} + ${state.pending})`;
-        try {
-          await tasks.update(taskId, { status: 'blocked' });
-          await tasks.appendLog(taskId, line);
-        } catch (err) {
-          errors.push(`block ${taskId}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        try {
-          await deps.channel.post(
-            taskThread,
-            state === undefined ? `*${taskId} not started: the factory is full. Mention me in this thread again to retry.*` : fullMessage(taskId, state.ongoing, state.concurrency, state.pending),
-          );
-        } catch (err) {
-          errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
-        }
+        const job: TaskJob = { taskId, thread: taskThread, ...(taskOptions ? { options: taskOptions } : {}) };
+        const started = await startTask({ dispatch: options.dispatch, dispatchState: options.dispatchState, tasks, channel: deps.channel }, job);
+        dispatched.push({ taskId, outcome: started.outcome });
+        errors.push(...started.errors);
       };
       if (controller !== undefined) {
         // Each run starts at the step the controller recorded, in the thread the task was filed from.

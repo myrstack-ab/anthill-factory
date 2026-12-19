@@ -103,6 +103,8 @@ export interface Task {
   project: string;
   /** `slack:<channel>/<thread-ts>/<message-ts>` */
   source: string;
+  /** The GitHub issue the task was imported from, `<owner>/<repo>#<number>` (FAC-35). */
+  issue?: string;
   description: string;
   /**
    * Plan section entries without the leading `- `, e.g. `2026-12-16 sketch: options, signoff: yes — …`
