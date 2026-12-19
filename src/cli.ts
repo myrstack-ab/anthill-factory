@@ -32,7 +32,7 @@ import { createTaskStore } from './tasks/store.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { IssuePoller } from './intake/github-issues.js';
 import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues } from './git/issues.js';
-import { announce, offlineAnnouncements, onlineAnnouncements } from './channel/presence.js';
+import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
 import { stopListener } from './listener-stop.js';
 import { realTimers } from './watch/supervisor.js';
 import { GitHubAppConfigError, registerGitHubAppFromEnv } from './git/github-app.js';
@@ -400,7 +400,8 @@ async function slackCommand(args: string[]): Promise<number> {
     pollers.push(startIssuePolling(importer, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
   }
 
-  await announce(listener.channel, onlineAnnouncements(factory.slack.channels, projects, process.env), logErr);
+  const identity = processIdentity();
+    await announce(listener.channel, onlineAnnouncements(factory.slack.channels, projects, process.env, identity), logErr);
 
   // Started by `factory watch` with an IPC channel (WATCH_SPEC.md §2).
   const parent = process.send === undefined ? undefined : process;
@@ -423,7 +424,7 @@ async function slackCommand(args: string[]): Promise<number> {
     deferredTasksFile,
     out,
     sendToParent,
-    announceOffline: () => announce(listener.channel, offlineAnnouncements(factory.slack.channels), logErr),
+    announceOffline: () => announce(listener.channel, offlineAnnouncements(factory.slack.channels, identity), logErr),
   });
   if (process.connected) process.disconnect?.();
   return 0;

@@ -2,7 +2,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 ## 14. Watch
 
-A self-update drain tells the listener it is a restart (`restart: true`) and the respawned listener gets `FACTORY_LISTENER_RESTART=update`, so neither posts the online/offline messages of §3; stopping the watch (Ctrl+C, SIGTERM, a shutdown request) makes the listener post `factory offline`.
+A self-update drain tells the listener it is a restart (`restart: true`) and the respawned listener gets `FACTORY_LISTENER_RESTART=update`, so neither posts the online/offline messages of §3; stopping the watch (Ctrl+C, SIGTERM, a shutdown request) makes the listener post `Anthill factory offline. Was running on <user>@<host>`.
 
 `npm run watch [-- --config <factory.yml>]` runs `factory slack` as a child
 process with an IPC channel and keeps it on the newest verified commit of the
