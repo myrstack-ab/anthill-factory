@@ -159,3 +159,41 @@ describe('dispatcher (FAC-20)', () => {
     });
   });
 });
+
+describe('cancel (FAC-31)', () => {
+  it('removes a waiting job, frees its slot, and a later submit is queued', async () => {
+    const r = rig(1, 0);
+    r.dispatcher.submit(job('A'));
+    await r.tick();
+    await r.finish('A', 'waiting');
+    assert.equal(r.dispatcher.waiting, 1);
+    assert.equal(r.dispatcher.cancel('A'), true);
+    assert.equal(r.dispatcher.waiting, 0);
+    assert.equal(r.dispatcher.ongoing, 0);
+    assert.equal(r.dispatcher.submit(job('A')), 'queued');
+  });
+
+  it('removes a queued job so it never runs, and idle resolves when the running job ends', async () => {
+    const r = rig(1, 5);
+    r.dispatcher.submit(job('A'));
+    r.dispatcher.submit(job('B'));
+    await r.tick();
+    assert.equal(r.dispatcher.cancel('B'), true);
+    assert.equal(r.dispatcher.queued, 0);
+    let idle = false;
+    void r.dispatcher.idle().then(() => (idle = true));
+    await r.finish('A');
+    await r.tick();
+    assert.equal(idle, true);
+    assert.deepEqual(r.started, ['A']);
+  });
+
+  it('leaves a running or unknown job alone', async () => {
+    const r = rig(1, 5);
+    r.dispatcher.submit(job('A'));
+    await r.tick();
+    assert.equal(r.dispatcher.cancel('A'), false);
+    assert.equal(r.dispatcher.cancel('Z'), false);
+    assert.equal(r.dispatcher.running, 1);
+  });
+});

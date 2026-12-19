@@ -11,8 +11,10 @@ import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { activeTasks } from '../../src/runs/diagnosis.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { PullRequestStatus, PullRequestStatusReader } from '../../src/git/github.js';
-import { readShutdown, writeOrder } from '../../src/work/order.js';
-import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
+import { readQuestion, readShutdown, writeOrder } from '../../src/work/order.js';
+import { controllableKeys } from '../../src/steps/router.js';
+import { createDispatcher } from '../../src/dispatch/dispatcher.js';
+import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
@@ -25,7 +27,7 @@ interface Rig {
   fx: Fixture;
   ctx: TaskRunContext;
   session: ControllerSession;
-  call(tool: 'get_task' | 'update_task' | 'resume_task' | 'stop_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  call(tool: 'get_task' | 'update_task' | 'resume_task' | 'stop_task' | 'close_task' | 'reopen_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
 async function rig(label: string, keys = ['FAC-1']): Promise<Rig> {
@@ -325,14 +327,14 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task and shutdown_factory', async () => {
+  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task, close_task, reopen_task and shutdown_factory', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'shutdown_factory']);
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory']);
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
 
@@ -657,5 +659,193 @@ describe('controller — stop_task (FAC-28)', () => {
     } finally {
       activeTasks.delete('FAC-1');
     }
+  });
+});
+
+describe('controller — close_task and reopen_task (FAC-31)', () => {
+  it('closes a blocked candidate, logs it and shows it in the message', async () => {
+    const r = await rig('ctl-close');
+    await setup(r, { status: 'blocked' });
+    const result = await r.call('close_task', { key: 'fac-1', reason: 'duplicate of FAC-2' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal((await r.fx.tasks.read('FAC-1')).status, 'discarded');
+    assert.match(await fileOf(r), /controller: closed — duplicate of FAC-2, asked by U9/);
+    assert.deepEqual(r.session.updates, ['FAC-1: closed (was blocked)']);
+    const message = controllerMessage({ outcome: 'done', reply: 'ok', updates: r.session.updates, resumes: [], stops: [], costUsd: 0 }, THREAD);
+    assert.match(message, /- Changed FAC-1: closed \(was blocked\)/);
+  });
+
+  it('cancels the suspended run of a waiting task', async () => {
+    const r = await rig('ctl-close-waiting');
+    await setup(r, { status: 'waiting' });
+    const work = createWorkDir(r.fx.home, 'FAC-1');
+    await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'sign-off' });
+    const cancelled: string[] = [];
+    r.ctx.cancelJob = (id) => (cancelled.push(id), true);
+    const result = await r.call('close_task', { key: 'FAC-1', reason: 'not wanted' });
+    assert.equal(result.isError, false, result.text);
+    assert.match(result.text, /cancelled/);
+    assert.equal((await r.fx.tasks.read('FAC-1')).status, 'discarded');
+    assert.equal(await readSuspended(work), undefined);
+    assert.deepEqual(cancelled, ['FAC-1']);
+    assert.match(await fileOf(r), /pending run cancelled/);
+    assert.deepEqual(r.session.updates, ['FAC-1: closed (was waiting)']);
+  });
+
+  it('frees the slot of a waiting job in a real dispatcher', async () => {
+    const r = await rig('ctl-close-dispatcher');
+    await setup(r, { status: 'waiting' });
+    const dispatcher = createDispatcher({
+      limits: { concurrency: 1, pending: 0 },
+      run: async () => ({ status: 'waiting' }) as never,
+      onError: (err) => { throw err; },
+      schedule: (fn) => void queueMicrotask(fn),
+    });
+    const job = (taskId: string) => ({ taskId, thread: THREAD });
+    assert.equal(dispatcher.submit(job('FAC-1')), 'queued');
+    await dispatcher.idle();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(dispatcher.waiting, 1);
+    assert.equal(dispatcher.submit(job('FAC-9')), 'full');
+    r.ctx.cancelJob = (id) => dispatcher.cancel(id);
+    const result = await r.call('close_task', { key: 'FAC-1', reason: 'not wanted' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal(dispatcher.waiting, 0);
+    assert.equal(dispatcher.ongoing, 0);
+    assert.equal(dispatcher.submit(job('FAC-9')), 'queued');
+  });
+
+  it('closes a waiting task without a dispatcher and clears the suspended record', async () => {
+    const r = await rig('ctl-close-nodispatch');
+    await setup(r, { status: 'waiting' });
+    const work = createWorkDir(r.fx.home, 'FAC-1');
+    await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'sign-off' });
+    const result = await r.call('close_task', { key: 'FAC-1', reason: 'not wanted' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal(await readSuspended(work), undefined);
+    assert.doesNotMatch(await fileOf(r), /pending run cancelled/);
+  });
+
+  it('refuses what it cannot close and changes nothing', async () => {
+    const calls: string[] = [];
+    const check = async (label: string, keys: string[], status: Task['status'], expect: RegExp, isError: boolean, prepare?: (r: Rig) => Promise<void>, live = false) => {
+      const r = await rig(`ctl-close-${label}`, keys);
+      await setup(r, { status });
+      r.ctx.cancelJob = (id) => (calls.push(id), true);
+      await prepare?.(r);
+      if (live) activeTasks.add('FAC-1');
+      try {
+        const result = await r.call('close_task', { key: 'FAC-1', reason: 'because' });
+        assert.equal(result.isError, isError, `${label}: ${result.text}`);
+        assert.match(result.text, expect, label);
+      } finally {
+        activeTasks.delete('FAC-1');
+      }
+      assert.equal((await r.fx.tasks.read('FAC-1')).status, status, label);
+      assert.deepEqual(r.session.updates, [], label);
+    };
+    await check('not-candidate', [], 'blocked', /not named/, true);
+    await check('live', ['FAC-1'], 'blocked', /run in flight/, true, undefined, true);
+    await check('validation', ['FAC-1'], 'validation', /close its pull request first/, true);
+    await check('done', ['FAC-1'], 'done', /done/, true);
+    await check('discarded', ['FAC-1'], 'discarded', /nothing changed/, false);
+    await check('resume', ['FAC-1'], 'blocked', /resume recorded/, true, async (r) => {
+      const resumed = await r.call('resume_task', { key: 'FAC-1', step: 'judge' });
+      assert.equal(resumed.isError, false, resumed.text);
+    });
+    assert.deepEqual(calls, []);
+  });
+
+  it('reopens a discarded task as triaged and logs it', async () => {
+    const r = await rig('ctl-reopen');
+    await setup(r, { status: 'discarded' });
+    const result = await r.call('reopen_task', { key: 'FAC-1', reason: 'wanted after all' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal((await r.fx.tasks.read('FAC-1')).status, 'triaged');
+    assert.match(await fileOf(r), /controller: reopened — wanted after all, asked by U9/);
+    assert.deepEqual(r.session.updates, ['FAC-1: reopened (was discarded)']);
+  });
+
+  it('reopen_task on a task that is not discarded changes nothing', async () => {
+    const r = await rig('ctl-reopen-noop');
+    await setup(r, { status: 'blocked' });
+    const result = await r.call('reopen_task', { key: 'FAC-1', reason: 'x' });
+    assert.match(result.text, /nothing changed/);
+    assert.equal((await r.fx.tasks.read('FAC-1')).status, 'blocked');
+    assert.deepEqual(r.session.updates, []);
+  });
+
+  it('resume_task still runs a discarded task', async () => {
+    const r = await rig('ctl-resume-discarded');
+    await setup(r, { status: 'discarded' });
+    const result = await r.call('resume_task', { key: 'FAC-1', step: 'plan', decision: WHOLE });
+    assert.equal(result.isError, false, result.text);
+    assert.ok(r.session.resumes.has('FAC-1'));
+  });
+});
+
+describe('controller — list_tasks includeClosed (FAC-31)', () => {
+  it('lists closed tasks only on request', async () => {
+    const fx = await makeFixture('ctl-list-closed');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map() };
+    const tool = createControllerTools(ctx, session, { pullRequestStatus: async () => { throw new Error('unused'); } }).find((t) => t.name === 'list_tasks')!;
+    const mk = (title: string, status: Task['status']) => fx.tasks.create({ title, type: 'tweak', project: 'fake', source: 'manual', description: 'd', status });
+    const gone = await mk('gone', 'discarded');
+    const done = await mk('done', 'done');
+    const blocked = await mk('blocked', 'blocked');
+    const list = async (args: Record<string, unknown>): Promise<Record<string, any>[]> =>
+      JSON.parse(((await tool.handler(args, {})) as { content: { text: string }[] }).content[0]!.text);
+    for (const args of [{}, { includeClosed: false }]) {
+      const keys = (await list(args)).map((e) => e.key);
+      assert.ok(!keys.includes(gone.id));
+      assert.ok(keys.includes(blocked.id));
+    }
+    const entries = await list({ includeClosed: true });
+    const closed = entries.find((e) => e.key === gone.id)!;
+    assert.equal(closed.status, 'discarded');
+    assert.equal(closed.waitsFor, 'none');
+    assert.equal(closed.detail, 'closed');
+    assert.ok(entries.some((e) => e.key === blocked.id));
+    assert.ok(!entries.some((e) => e.key === done.id));
+  });
+});
+
+describe('controller — ask keys (FAC-31)', () => {
+  async function stepRig(label: string) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const agents = scriptedAgents();
+    ctx.agents = agents;
+    ctx.mentionTs = TS1;
+    const thread: ThreadArtifact = { channel: THREAD.channel, threadTs: THREAD.threadTs, messages: [{ ts: TS1, user: 'U7', text: 'close everything up to FAC-7' }] };
+    await ctx.run.write('thread', thread);
+    return { fx, ctx, agents };
+  }
+  const mk = (fx: Fixture, project: string) => fx.tasks.create({ title: 't', type: 'tweak', project, source: 'manual', description: 'd', status: 'blocked' });
+
+  it('stores the proposed keys that exist in this project', async () => {
+    const { fx, ctx, agents } = await stepRig('ctl-ask-keys');
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push((await mk(fx, 'fake')).id);
+    const other = await mk(fx, 'other-project');
+    const [a, b] = ids.slice(-2) as [string, string];
+    agents.queue('controller', okResult({ outcome: 'ask', reply: `Close ${a} and ${b}?`, keys: [a, b.toLowerCase(), 'FAC-999', other.id, 'nope'] }));
+    assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
+    const asked = (await readQuestion(fx.home, THREAD))!;
+    assert.ok(asked.keys.includes(a) && asked.keys.includes(b) && asked.keys.includes('FAC-1'));
+    for (const bad of ['FAC-999', other.id, 'nope']) assert.ok(!asked.keys.includes(bad), bad);
+    const next = { ts: '1734251000.009000', user: 'U7', text: 'yes' };
+    const keys = await controllableKeys(ctx, [next], next, asked);
+    assert.ok(keys.includes(a) && keys.includes(b));
+  });
+
+  it('ignores keys with outcome done', async () => {
+    const { fx, ctx, agents } = await stepRig('ctl-done-keys');
+    agents.queue('controller', okResult({ outcome: 'done', reply: 'ok', keys: ['FAC-1'] }));
+    await controllerStep.run(ctx);
+    assert.equal(await readQuestion(fx.home, THREAD), undefined);
   });
 });

@@ -13,7 +13,7 @@ import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowL
 import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
-import { createWorkDir, readSuspended } from '../work/workdir.js';
+import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { WorkDir } from '../work/workdir.js';
 import { autoOverride, keepApprovedSketch } from './judge.js';
 import { listOpenTasks } from './open-tasks.js';
@@ -112,7 +112,11 @@ export interface ControllerArtifact {
   costUsd: number;
 }
 
-export const controllerSchema = z.object({ outcome: z.enum(['done', 'ask']), reply: z.string().trim().min(1) });
+export const controllerSchema = z.object({
+  outcome: z.enum(['done', 'ask']),
+  reply: z.string().trim().min(1),
+  keys: z.array(z.string()).optional().describe('With outcome ask only: the exact task keys the question proposes to act on.'),
+});
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: true };
 const ok = (text: string): ToolResult => ({ content: [{ type: 'text', text }] });
@@ -194,24 +198,25 @@ export interface ControllerOptions {
 export const SHUTDOWN_QUESTION =
   'Are you sure you want to shut down the factory watch process completely? Reply "yes" and mention me in this thread to confirm. Any other reply cancels.';
 
-/** The six tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `shutdown_factory`. */
-export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
+/** The task `raw` names in this project, or the error text. Normalising the key rules out paths. */
+async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | { error: string }> {
   const prefix = ctx.factory.taskPrefix;
+  const match = new RegExp(`^${prefix}-(\\d+)$`, 'i').exec(raw.trim());
+  if (match === null) return { error: `not a task key: ${raw} (expected ${prefix}-<number>)` };
+  const key = `${prefix.toUpperCase()}-${Number(match[1])}`;
+  let task: Task;
+  try {
+    task = await ctx.tasks.read(key);
+  } catch {
+    return { error: `task not found: ${key}` };
+  }
+  if (task.project !== ctx.project.name) return { error: `task not found: ${key}` };
+  return { task };
+}
 
-  /** The task `key` names, or the error text. Normalising the key rules out paths. */
-  const lookup = async (raw: string): Promise<{ task: Task } | { error: string }> => {
-    const match = new RegExp(`^${prefix}-(\\d+)$`, 'i').exec(raw.trim());
-    if (match === null) return { error: `not a task key: ${raw} (expected ${prefix}-<number>)` };
-    const key = `${prefix.toUpperCase()}-${Number(match[1])}`;
-    let task: Task;
-    try {
-      task = await ctx.tasks.read(key);
-    } catch {
-      return { error: `task not found: ${key}` };
-    }
-    if (task.project !== ctx.project.name) return { error: `task not found: ${key}` };
-    return { task };
-  };
+/** The eight tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `shutdown_factory`. */
+export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
+  const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
   /** Extra checks for a tool that changes something. */
   const mutable = async (task: Task, options: { resume?: boolean } = {}): Promise<string | undefined> => {
@@ -280,11 +285,11 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
 
   const listTasks = tool(
     'list_tasks',
-    'Lists the open tasks of this project (not done or discarded): key, title, status, whether a run is in flight (active), what each waits for from a person (waitsFor, detail) and, for a task with a pull request, its failing checks and merge conflicts. Read-only.',
-    {},
-    async () => {
+    'Lists the open tasks of this project (not done; closed (discarded) tasks only with includeClosed true): key, title, status, whether a run is in flight (active), what each waits for from a person (waitsFor, detail) and, for a task with a pull request, its failing checks and merge conflicts. Read-only.',
+    { includeClosed: z.boolean().optional().describe('true to list closed (discarded) tasks too; default false.') },
+    async (args) => {
       const reader = options.pullRequestStatus ?? createPullRequestStatusReader(ctx.project.repo);
-      return ok(JSON.stringify(await listOpenTasks(ctx, reader), null, 2));
+      return ok(JSON.stringify(await listOpenTasks(ctx, reader, { includeClosed: args.includeClosed === true }), null, 2));
     },
   );
 
@@ -449,6 +454,60 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const closeTask = tool(
+    'close_task',
+    'Closes a task: sets its status to discarded, so that it is not implemented. It takes effect at once and stands, also when you finish with outcome ask. A waiting or queued run is cancelled. Refuses a task with a run in flight (stop it first), in validation (close its pull request first) or done. Close only tasks the person confirmed by key.',
+    { key: z.string().describe('The task key, for example FAC-12.'), reason: z.string().describe('Why the task is closed, in one sentence.') },
+    async (args) => {
+      const found = await lookup(args.key);
+      if ('error' in found) return fail(found.error);
+      const { task } = found;
+      if (!session.keys.includes(task.id)) {
+        return fail(`${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`);
+      }
+      if (task.status === 'discarded') return ok(`${task.id} is already discarded; nothing changed`);
+      if (task.status === 'validation') return fail(`${task.id} is in validation: it has an open pull request; close its pull request first`);
+      if (task.status === 'done') return fail(`${task.id} is done; nothing to close`);
+      const refused = await mutable(task);
+      if (refused !== undefined) return fail(refused);
+      if (session.resumes.has(task.id)) return fail(`${task.id} already has a resume recorded; close and resume are separate requests`);
+      if (session.stops.has(task.id)) return fail(`${task.id} has a stop recorded; close and stop are separate requests`);
+      const reason = oneLine(args.reason, 400).trim();
+      if (reason === '') return fail('give a reason');
+      await ctx.tasks.update(task.id, { status: 'discarded' });
+      await clearSuspended(createWorkDir(ctx.factory.home, task.id));
+      const cancelled = ctx.cancelJob?.(task.id) === true;
+      await ctx.tasks.appendLog(task.id, `controller: closed — ${reason}, asked by ${session.requestedBy}`);
+      if (cancelled) await ctx.tasks.appendLog(task.id, 'controller: pending run cancelled, its slot freed');
+      session.updates.push(`${task.id}: closed (was ${task.status})`);
+      return ok(`${task.id}: closed (was ${task.status})${cancelled ? '; its suspended or queued run is cancelled' : ''}`);
+    },
+  );
+
+  const reopenTask = tool(
+    'reopen_task',
+    'Sets a closed (discarded) task back to triaged. It starts no run; use resume_task to run it.',
+    { key: z.string().describe('The task key, for example FAC-12.'), reason: z.string().describe('Why the task is reopened, in one sentence.') },
+    async (args) => {
+      const found = await lookup(args.key);
+      if ('error' in found) return fail(found.error);
+      const { task } = found;
+      if (!session.keys.includes(task.id)) {
+        return fail(`${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`);
+      }
+      if (task.status !== 'discarded') return ok(`${task.id} is ${task.status}, not discarded; nothing changed`);
+      const refused = await mutable(task);
+      if (refused !== undefined) return fail(refused);
+      if (session.resumes.has(task.id)) return fail(`${task.id} already has a resume recorded; reopen and resume are separate requests`);
+      const reason = oneLine(args.reason, 400).trim();
+      if (reason === '') return fail('give a reason');
+      await ctx.tasks.update(task.id, { status: 'triaged' });
+      await ctx.tasks.appendLog(task.id, `controller: reopened — ${reason}, asked by ${session.requestedBy}`);
+      session.updates.push(`${task.id}: reopened (was discarded)`);
+      return ok(`${task.id}: reopened (was discarded)`);
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -461,7 +520,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask, stopTask, shutdownFactory] as unknown as SdkTool[];
+  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, shutdownFactory] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */
@@ -558,7 +617,7 @@ export function resumeLines(resume: ResumeRequest): string[] {
 
 /**
  * The `controller` step: an agent whose only tools are `get_task`, `list_tasks`, `update_task`,
- * `resume_task` and `stop_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
+ * `resume_task`, `stop_task`, `close_task` and `reopen_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
  * with outcome `done` the step applies each decision and writes each order, and the thread pipeline
  * starts the runs. With outcome `ask` nothing recorded is carried out and the question is kept, so
  * that the answer in the thread comes back here (FACTORY_SPEC §4.2).
@@ -588,7 +647,14 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
     const stops = outcome === 'ask' ? [] : [...session.stops.values()];
     for (const stop of stops) await applyStop(ctx, stop);
     for (const resume of resumes) await applyResume(ctx, resume);
-    if (outcome === 'ask') await writeQuestion(ctx.factory.home, ctx.thread, { question: reply, keys });
+    if (outcome === 'ask') {
+      const proposed: string[] = [];
+      for (const k of called.output.keys ?? []) {
+        const found = await findTask(ctx, k);
+        if ('task' in found) proposed.push(found.task.id.toUpperCase());
+      }
+      await writeQuestion(ctx.factory.home, ctx.thread, { question: reply, keys: [...new Set([...keys, ...proposed])] });
+    }
     else await clearQuestion(ctx.factory.home, ctx.thread);
 
     const artifact: ControllerArtifact = { outcome, reply, updates: session.updates, resumes, stops, costUsd: called.costUsd };

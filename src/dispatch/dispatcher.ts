@@ -32,6 +32,8 @@ export interface Dispatcher {
   readonly ongoing: number;
   /** Resolves when nothing is running and nothing is queued. */
   idle(): Promise<void>;
+  /** Removes a waiting or queued job (a running one is untouched); true when one was removed. */
+  cancel(taskId: string): boolean;
   /** Stops starting jobs and returns the queued ones, removed. Irreversible. */
   drain(): TaskJob[];
   readonly draining: boolean;
@@ -110,6 +112,16 @@ export function createDispatcher(options: DispatcherOptions): Dispatcher {
       queue.push(job);
       schedule(pump);
       return wasWaiting ? 'resumed' : 'queued';
+    },
+    cancel(taskId) {
+      let removed = waiting.delete(taskId);
+      const at = queue.findIndex((q) => q.taskId === taskId);
+      if (at >= 0) {
+        queue.splice(at, 1);
+        removed = true;
+      }
+      if (removed) checkIdle();
+      return removed;
     },
     get running() {
       return running.size;
