@@ -262,6 +262,18 @@ waits; the task's status is `waiting`. Anyone in the thread answers by mentionin
 round of the plan or the mock-ups; *no-go* discards the task. The pull request's report carries
 the spec's summary and names who approved what, with a link to their message.
 
+When several tasks of one thread wait for an answer, a plain *go* is not applied to any of them: the
+bot lists the waiting tasks by id and asks which one. Name the task (*go FAC-31*) or link to its plan
+message to answer just that one; other tasks of the thread are left alone.
+
+### Several tasks from one thread
+
+When one request is split into parts that build on each other, each later task records `after:
+[FAC-31]` and is announced as "after FAC-31". It is held (`blocked`) while a task it comes after is
+not `done` or `discarded`; mention the bot with *go FAC-32* to start it anyway, or again once the
+earlier task is done. Parts that rely on a concept that does not exist yet are filed as one broader
+task instead. Details: FACTORY_SPEC §4.6.
+
 ### Unsupervised mode
 
 Ask for "unsupervised" or "autonomous" execution in the thread and the job skips every sign-off:

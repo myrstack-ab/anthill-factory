@@ -15,6 +15,7 @@ flow: solution                  # optional: one-shot, solution, investigate or r
 sketch: none
 signoff: no
 unsupervised: yes             # optional: no person sign-off; set only on an explicit request or by a caller (§4.5)
+after: [FAC-11]               # optional: tasks that must be done or discarded before this one starts on its own; extract records it (§4.6)
 project: spark
 source: slack:C0123ABCD/1734251000.001200/1734251033.004500
 ---

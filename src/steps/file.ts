@@ -87,22 +87,27 @@ export const fileStep: Step = {
     const retry = rerunTasksOf(all, ctx.thread, (id) => isStopped(ctx.factory.home, id));
 
     const artifact: FiledArtifact = { taskIds: [], skipped: [], retry };
+    const idAt: string[] = [];
     for (const request of requests) {
       const source = taskSource(ctx.thread, request.sourceTs);
       const taskId = existing.get(source);
       if (taskId !== undefined) {
         artifact.skipped.push({ source, taskId, title: request.title });
+        idAt.push(taskId);
         continue;
       }
+      const after = (request.after ?? []).map((i) => idAt[i]).filter((id): id is string => id !== undefined);
       const task = await ctx.tasks.create({
         title: request.title,
         type: request.type,
         project: ctx.project.name,
         source,
         description: request.description,
+        ...(after.length > 0 ? { after } : {}),
       });
-      await ctx.tasks.appendLog(task.id, 'filed by extract');
+      await ctx.tasks.appendLog(task.id, after.length > 0 ? `filed by extract; after ${after.join(', ')}` : 'filed by extract');
       artifact.taskIds.push(task.id);
+      idAt.push(task.id);
     }
 
     await ctx.run.write('filed', artifact);

@@ -11,6 +11,8 @@ export interface NewTask {
   project: string;
   source: string;
   description: string;
+  /** Ids of the tasks this one comes after (FAC-30). */
+  after?: string[];
   /** Default `new`. */
   status?: TaskStatus;
 }
@@ -60,6 +62,7 @@ const frontmatterSchema = z.object({
   sketch: z.enum(SKETCH_PLANS).optional(),
   signoff: z.enum(['yes', 'no']).optional(),
   unsupervised: z.enum(['yes', 'no']).optional(),
+  after: z.array(z.string()).optional(),
   project: z.string(),
   source: z.string(),
 });
@@ -96,6 +99,7 @@ export function renderTask(task: Task): string {
       ...(task.sketch === undefined ? {} : { sketch: task.sketch }),
       ...(task.signoff === undefined ? {} : { signoff: task.signoff ? 'yes' : 'no' }),
       ...(task.unsupervised === undefined ? {} : { unsupervised: task.unsupervised ? 'yes' : 'no' }),
+      ...(task.after === undefined || task.after.length === 0 ? {} : { after: task.after }),
       project: task.project,
       source: task.source,
     },
@@ -245,6 +249,7 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
         project: input.project,
         source: input.source,
         description: input.description.trim(),
+        ...(input.after !== undefined && input.after.length > 0 ? { after: input.after } : {}),
         acceptance: [],
         evidence: '',
         log: [],

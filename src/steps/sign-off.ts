@@ -5,6 +5,7 @@ import { callAgent, criteriaBlock, dataBlock, oneLine, taskBlock } from '../agen
 import type { ThreadMessage } from '../channel/channel.js';
 import { revisionRoundsOf } from '../config.js';
 import { slackMessageLink } from '../report.js';
+import { taskKeysIn } from './router.js';
 import type { CriterionMethod, RunContext, Step, StepResult, Task } from '../types.js';
 import {
   approvedSketchCriterion,
@@ -151,16 +152,23 @@ export function numbersText(numbers: readonly number[]): string {
 }
 
 /** How to answer: the closing line of every subject message. */
-export function howToAnswer(options: readonly number[]): string {
+export function howToAnswer(options: readonly number[], taskId?: string): string {
+  const several = taskId === undefined ? '' : ` (or *go ${taskId}* when several tasks wait here)`;
   return options.length > 0
-    ? 'Mention me with the option number, *no-go*, or what to change.'
-    : 'Mention me with *go*, *no-go*, or what to change.';
+    ? `Mention me with the option number${taskId === undefined ? '' : ` (or *${taskId} option n* when several tasks wait here)`}, *no-go*, or what to change.`
+    : `Mention me with *go*${several}, *no-go*, or what to change.`;
+}
+
+/** False when the text names task keys and none of them is `taskId`: the message is for another task (FAC-30). */
+export function addressedTo(text: string, taskId: string, prefix: string): boolean {
+  const keys = taskKeysIn(text, prefix);
+  return keys.length === 0 || keys.includes(taskId.toUpperCase());
 }
 
 /** The subject message as posted: the requester's ping (when known), the gate's text, how to answer. */
-export function gateMessage(text: string, requester: string | undefined, options: readonly number[]): string {
+export function gateMessage(text: string, requester: string | undefined, options: readonly number[], taskId?: string): string {
   const ping = requester === undefined ? '' : `<@${requester}> `;
-  return `${ping}${text.replace(/\s+$/, '')}\n\n${howToAnswer(options)}`;
+  return `${ping}${text.replace(/\s+$/, '')}\n\n${howToAnswer(options, taskId)}`;
 }
 
 /** The one-line reminder posted when the answers so far decide nothing. */
@@ -282,7 +290,7 @@ export function createSignOffGate(gate: SignOffGate): Step {
 
       // ---- resume: classify the answers ----
       const postedAt = suspended.postedAt;
-      const answers = messages.filter((m) => tsAfter(m.ts, postedAt)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const answers = messages.filter((m) => tsAfter(m.ts, postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix)).map(({ ts, user, text }) => ({ ts, user, text }));
       let agent: SignOffOutput | undefined;
       let costUsd = 0;
       if (answers.length > 0) {

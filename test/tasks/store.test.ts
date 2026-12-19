@@ -655,3 +655,16 @@ describe('task store — appendPlan (ROUTE_SPEC §2)', () => {
     await assert.rejects(store.appendPlan('FAC-99', 'sketch: none'));
   });
 });
+
+describe('task store — after (FAC-30)', () => {
+  it('after round-trips; a file without it loads unchanged', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const first = await store.create(newTask());
+    assert.equal(first.after, undefined);
+    assert.ok(!(await taskFile('FAC-1')).includes('after:'));
+    const second = await store.create({ ...newTask(), after: ['FAC-1'] });
+    assert.ok((await taskFile('FAC-2')).includes('after:\n  - FAC-1'));
+    assert.deepEqual((await store.read(second.id)).after, ['FAC-1']);
+    assert.deepEqual((await store.update(second.id, { status: 'blocked' })).after, ['FAC-1']);
+  });
+});

@@ -15,7 +15,7 @@ import type { FiledArtifact } from '../../src/steps/file.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import { createThreadRunDir, openRunDir } from '../../src/runs/rundir.js';
 import type { RunEnding, Step, TaskStatus } from '../../src/types.js';
-import { createWorkDir, readSuspended } from '../../src/work/workdir.js';
+import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   dataBlocks,
   DEFAULT_DESCRIPTION,
@@ -1722,5 +1722,105 @@ describe('thread pipeline — dispatch hand-off (FAC-20)', () => {
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
     const second = await pipeline.run(THREAD, { runTs: TS3, dispatch: () => 'resumed' });
     assert.deepEqual(second.dispatched, [{ taskId: 'FAC-1', outcome: 'resumed' }]);
+  });
+});
+
+describe('several tasks in one thread (FAC-30)', () => {
+  /** Files FAC-1 (TS1) and FAC-2 (TS2); both then wait for a plan sign-off, each with a posted message. */
+  async function twoWaiting(label: string, mention: string): Promise<FilingRig> {
+    const rig = await filingRig(label, TWO_MESSAGES);
+    rig.agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    await rig.pipeline.run(THREAD);
+    for (const [id, postedAt] of [['FAC-1', '1734251100.000100'], ['FAC-2', '1734251200.000200']] as const) {
+      await rig.fx.tasks.update(id, { status: 'waiting' });
+      await writeSuspended(createWorkDir(rig.fx.home, id), { step: 'plan-sign-off', waitingFor: 'plan sign-off', postedAt });
+    }
+    await writeThread(rig.fx, [...TWO_MESSAGES, { ts: TS3, user: 'U1', text: mention }]);
+    rig.agents.queue('extract', extracted());
+    return rig;
+  }
+
+  it('a bare go with two tasks waiting starts neither and asks which one', async () => {
+    const { fx, pipeline, taskPipeline } = await twoWaiting('several-bare', '<@UBOT> go');
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, []);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
+    const posts = postTexts(fx).slice(1);
+    assert.equal(posts.length, 1, posts.join('\n---\n'));
+    assert.match(at(posts, 0), /FAC-1: Greet the whole world/);
+    assert.match(at(posts, 0), /FAC-2: Mention the greeting in the README/);
+    assert.match(at(posts, 0), /go FAC-1/);
+  });
+
+  it('go FAC-2 starts only FAC-2', async () => {
+    const { fx, pipeline, taskPipeline } = await twoWaiting('several-named', '<@UBOT> go FAC-2');
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, ['FAC-2']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'waiting');
+    assert.equal((await readSuspended(createWorkDir(fx.home, 'FAC-1')))?.postedAt, '1734251100.000100');
+  });
+
+  it('a link to the plan message of FAC-1 starts only FAC-1', async () => {
+    const { pipeline, taskPipeline } = await twoWaiting('several-link', '<@UBOT> go https://x.slack.com/archives/C0123ABCD/p1734251100000100');
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, ['FAC-1']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
+  });
+
+  it('one waiting task still starts on a bare go', async () => {
+    const { fx, pipeline, taskPipeline } = await twoWaiting('several-one', '<@UBOT> go');
+    await fx.tasks.update('FAC-2', { status: 'done' });
+    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(second.retried, ['FAC-1']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
+  });
+
+  describe('ordering', () => {
+    async function ordered(label: string, mention?: string): Promise<FilingRig> {
+      const rig = await filingRig(label, TWO_MESSAGES);
+      rig.agents.queue('extract', extracted(request(TS1), { ...README_REQUEST, after: [0] }));
+      const first = await rig.pipeline.run(THREAD);
+      assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
+      if (mention !== undefined) {
+        await writeThread(rig.fx, [...TWO_MESSAGES, { ts: TS3, user: 'U1', text: mention }]);
+        rig.agents.queue('extract', extracted());
+      }
+      return rig;
+    }
+
+    it('files the order, starts only the first task and holds the dependent', async () => {
+      const { fx, taskPipeline } = await ordered('order-file');
+      assert.deepEqual((await fx.tasks.read('FAC-2')).after, ['FAC-1']);
+      assert.equal((await fx.tasks.read('FAC-1')).after, undefined);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1']);
+      assert.equal((await fx.tasks.read('FAC-2')).status, 'blocked');
+      const posts = postTexts(fx);
+      assert.match(at(posts, 0), /FAC-2 \(feature\): Mention the greeting in the README — after FAC-1/);
+      assert.match(at(posts, 1), /FAC-2 waits for FAC-1 \(new\)/);
+    });
+
+    it('a plain mention keeps it held while the first task is unfinished', async () => {
+      const { fx, pipeline, taskPipeline } = await ordered('order-plain', '<@UBOT> go');
+      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      assert.deepEqual(second.retried, []);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1']);
+      assert.equal((await fx.tasks.read('FAC-2')).status, 'blocked');
+    });
+
+    it('naming the task starts it anyway', async () => {
+      const { pipeline, taskPipeline } = await ordered('order-named', '<@UBOT> go FAC-2');
+      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      assert.deepEqual(second.retried, ['FAC-2']);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
+    });
+
+    it('a plain mention starts it once the first task is done', async () => {
+      const { fx, pipeline, taskPipeline } = await ordered('order-done', '<@UBOT> go');
+      await fx.tasks.update('FAC-1', { status: 'done' });
+      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      assert.deepEqual(second.retried, ['FAC-2']);
+      assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
+    });
   });
 });

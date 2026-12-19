@@ -14,6 +14,8 @@ export const extractSchema = z.object({
       title: z.string(),
       type: z.enum(TASK_TYPES),
       description: z.string(),
+      /** 0-based indexes of earlier requests in this output that must be finished first (FAC-30). */
+      after: z.array(z.number().int().nonnegative()).optional(),
     }),
   ),
 });
@@ -107,11 +109,17 @@ export const extractStep: Step = {
     const known = new Set(thread.messages.map((m) => m.ts));
     const requests: ExtractedRequest[] = [];
     const dropped: ExtractedRequest[] = [];
-    for (const request of called.output.requests) {
+    // Position in the kept list of each output index; `after` keeps only earlier kept requests (no cycles).
+    const keptAt = new Map<number, number>();
+    called.output.requests.forEach((request, index) => {
       const sourceTs = request.sourceTs.trim();
-      if (known.has(sourceTs) && request.title.trim() !== '') requests.push({ ...request, sourceTs });
-      else dropped.push(request);
-    }
+      if (known.has(sourceTs) && request.title.trim() !== '') {
+        const after = [...new Set((request.after ?? []).filter((i) => i < index).map((i) => keptAt.get(i)).filter((i): i is number => i !== undefined))];
+        const { after: _unused, ...rest } = request;
+        keptAt.set(index, requests.length);
+        requests.push({ ...rest, sourceTs, ...(after.length > 0 ? { after } : {}) });
+      } else dropped.push(request);
+    });
 
     const artifact: RequestsArtifact = { requests, dropped };
     await ctx.run.write('requests', artifact);

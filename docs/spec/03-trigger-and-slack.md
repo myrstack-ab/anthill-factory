@@ -25,7 +25,10 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   task from that thread that is `blocked` or `waiting`, or `triaged` with
   `auto: no`, except a task a controller request stopped (`stopped.json`, §4.2), which
   only a controller `resume_task` starts. A `waiting` task's run starts at the step it is suspended at
-  (§4.1). A thread with neither ends with `stop` ("no new requests").
+  (§4.1), except that a mention naming a task (`go FAC-31`, or a link to its plan
+  message) starts only that task, several waiting tasks with none named start
+  none (the factory asks which one), and a task whose `after` is unfinished is
+  held (§4.6). A thread with neither ends with `stop` ("no new requests").
   A mention that answers an existing task (a sign-off answer, a reply to an
   `auto: no` question) files nothing: `extract` sees the thread's tasks and
   does not list answers to them as requests; the answer reaches the task

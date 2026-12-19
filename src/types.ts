@@ -98,6 +98,8 @@ export interface Task {
   signoff?: boolean;
   /** `unsupervised: yes`: no person signs anything off and the run goes straight to the pull request (FACTORY_SPEC §4.5). */
   unsupervised?: boolean;
+  /** Ids of the tasks that must be finished (`done` or `discarded`) before this one starts on its own (FAC-30). */
+  after?: string[];
   project: string;
   /** `slack:<channel>/<thread-ts>/<message-ts>` */
   source: string;
