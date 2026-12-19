@@ -4,7 +4,8 @@ import { factoryCommit } from '../runs/factory-commit.js';
 import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
-import { controllerMessage, controllerStep, elsewhere, resumeLines } from '../steps/controller.js';
+import type { PullRequestStatusReader } from '../git/github.js';
+import { controllerMessage, createControllerStep, elsewhere, resumeLines } from '../steps/controller.js';
 import type { ControllerArtifact } from '../steps/controller.js';
 import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
@@ -24,9 +25,9 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
  * investigate, factory-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(options: { remote?: string } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
-  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), controllerStep];
+  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createControllerStep(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {})];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */

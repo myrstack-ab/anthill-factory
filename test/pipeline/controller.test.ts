@@ -1,7 +1,10 @@
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+import type { PullRequestStatus } from '../../src/git/github.js';
 
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
@@ -486,5 +489,39 @@ describe('controller — a task in validation is revised (FAC-24)', () => {
     const timeline = await (await openRunDir(task?.runDir ?? '')).timeline();
     assert.deepEqual(timeline.map((e) => e.step), ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision']);
     assert.equal((await fx.tasks.read('FAC-1')).acceptance.length, DEFAULT_CRITERIA.length);
+  });
+});
+
+describe('controller — a status report (FAC-25)', () => {
+  it('a report answered done starts no run and changes no task', async () => {
+    const fx = await makeFixture('ctl-report');
+    fixtures.push(fx);
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' }]);
+    const agents = scriptedAgents().queue('extract', extracted(request(TS1))).queue('judge', judgedNo);
+    const status = async (): Promise<PullRequestStatus> => {
+      throw new Error('not expected: no task has a pull request');
+    };
+    const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents), pullRequestStatus: status });
+    await pipeline.run(THREAD);
+    const before = await fx.tasks.list();
+    const files = await readFile(join(fx.home, 'tasks', 'FAC-1.md'), 'utf8');
+    await writeThread(fx, [{ ts: TS2, user: 'U2', text: 'Just tell me what is blocked' }]);
+    let listed = '';
+    agents.queue('router', toController).queue('controller', async (req) => {
+      const tool = (req.tools as SdkTool[]).find((t) => t.name === 'list_tasks')!;
+      listed = ((await tool.handler({}, {})) as { content: { text: string }[] }).content[0]!.text;
+      return okResult({ outcome: 'done', reply: 'REPORT FAC-1 waits for an answer.' });
+    });
+    const result = await pipeline.run(THREAD, { runTs: TS2 });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.match(listed, /FAC-1/);
+    assert.deepEqual(result.retried, []);
+    assert.deepEqual(result.tasks, []);
+    const artifact = await (await openRunDir(result.runDir ?? '')).read<{ resumes: unknown[]; updates: unknown[] }>('controller');
+    assert.deepEqual([artifact.resumes, artifact.updates], [[], []]);
+    assert.equal(existsSync(join(fx.home, 'work', 'FAC-1', 'order.json')), false);
+    assert.deepEqual(await fx.tasks.list(), before);
+    assert.equal(await readFile(join(fx.home, 'tasks', 'FAC-1.md'), 'utf8'), files);
+    assert.match(postTexts(fx).at(-1) ?? '', /REPORT FAC-1/);
   });
 });

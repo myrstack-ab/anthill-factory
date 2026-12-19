@@ -160,3 +160,83 @@ export function createPullRequestReader(repo: string): PullRequestReader {
     };
   };
 }
+
+/** A pull request's state for a status report: checks and mergeability, read-only. */
+export interface PullRequestStatus {
+  url: string;
+  number: number;
+  state: string;
+  draft: boolean;
+  /** `CONFLICTING` is true, `MERGEABLE` is false, anything else (often `UNKNOWN` right after a push) is `unknown`. */
+  conflicts: boolean | 'unknown';
+  mergeState: string;
+  reviewDecision: string | null;
+  /** Check names. */
+  checks: { failing: string[]; pending: string[]; passed: number };
+}
+
+/** Reads a pull request's checks and mergeability. Tests replace it with a fake. */
+export type PullRequestStatusReader = (url: string, cwd: string, timeoutMs: number) => Promise<PullRequestStatus>;
+
+export const PULL_REQUEST_STATUS_FIELDS = 'number,url,state,isDraft,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup';
+
+const statusViewSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  state: z.string(),
+  isDraft: z.boolean().nullish(),
+  mergeable: z.string().nullish(),
+  mergeStateStatus: z.string().nullish(),
+  reviewDecision: z.string().nullish(),
+  statusCheckRollup: z
+    .array(
+      z.object({
+        name: z.string().nullish(),
+        context: z.string().nullish(),
+        status: z.string().nullish(),
+        conclusion: z.string().nullish(),
+        state: z.string().nullish(),
+      }),
+    )
+    .nullish(),
+});
+
+const FAILING_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+
+/** Classifies the JSON of a `pr view --json PULL_REQUEST_STATUS_FIELDS` read. Pure. */
+export function summarizePullRequestStatus(raw: unknown): PullRequestStatus {
+  const pr = statusViewSchema.parse(raw);
+  const checks = { failing: [] as string[], pending: [] as string[], passed: 0 };
+  for (const check of pr.statusCheckRollup ?? []) {
+    const name = check.name ?? check.context ?? 'unnamed check';
+    const conclusion = (check.conclusion ?? '').toUpperCase();
+    const state = (check.state ?? '').toUpperCase();
+    const status = (check.status ?? '').toUpperCase();
+    if (FAILING_CONCLUSIONS.includes(conclusion) || state === 'FAILURE' || state === 'ERROR') checks.failing.push(name);
+    else if ((status !== '' && status !== 'COMPLETED') || state === 'PENDING' || state === 'EXPECTED') checks.pending.push(name);
+    else checks.passed += 1;
+  }
+  const mergeable = (pr.mergeable ?? '').toUpperCase();
+  return {
+    url: pr.url,
+    number: pr.number,
+    state: pr.state,
+    draft: pr.isDraft ?? false,
+    conflicts: mergeable === 'CONFLICTING' ? true : mergeable === 'MERGEABLE' ? false : 'unknown',
+    mergeState: pr.mergeStateStatus ?? 'UNKNOWN',
+    reviewDecision: pr.reviewDecision === undefined || pr.reviewDecision === null || pr.reviewDecision === '' ? null : pr.reviewDecision,
+    checks,
+  };
+}
+
+/** Reads a pull request's status with one read-only call of the GitHub CLI. Throws on failure. */
+export function createPullRequestStatusReader(
+  repo: string,
+  run: (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult> = exec,
+): PullRequestStatusReader {
+  return async (url, cwd, timeoutMs) => {
+    const view = await run(`gh pr view ${quoteArg(url)} --repo ${quoteArg(repo)} --json ${PULL_REQUEST_STATUS_FIELDS}`, { cwd, timeoutMs });
+    if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
+    return summarizePullRequestStatus(JSON.parse(view.output));
+  };
+}

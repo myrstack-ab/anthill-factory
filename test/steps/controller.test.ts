@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { controllerMessage, controllerStep, createControllerTools, startStepFor } from '../../src/steps/controller.js';
 import type { ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
-import type { RunContext, SdkTool } from '../../src/types.js';
+import type { RunContext, SdkTool, Task } from '../../src/types.js';
+import { activeTasks } from '../../src/runs/diagnosis.js';
+import { openRunDir } from '../../src/runs/rundir.js';
+import type { PullRequestStatus, PullRequestStatusReader } from '../../src/git/github.js';
 import { writeOrder } from '../../src/work/order.js';
-import { createWorkDir } from '../../src/work/workdir.js';
-import { openPrBranch, logTexts, makeFixture, newRun, okResult, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
+import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -321,14 +324,14 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, update_task and resume_task', async () => {
+  it('gets access none, no cwd and exactly get_task, list_tasks, update_task and resume_task', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'update_task', 'resume_task']);
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task']);
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], costUsd: 0.01 });
   });
 
@@ -446,5 +449,94 @@ describe('controller — resume_task on a task in validation (FAC-24)', () => {
     assert.equal(startStepFor('revision', 'push-revision'), 'pr-checkout');
     assert.equal(startStepFor('revision', 'pr-checkout'), 'pr-checkout');
     assert.equal(startStepFor('revision', 'judge'), 'judge');
+  });
+});
+
+describe('controller — list_tasks (FAC-25)', () => {
+  const status = (over: Partial<PullRequestStatus> = {}): PullRequestStatus => ({
+    url: PR_URL,
+    number: 7,
+    state: 'OPEN',
+    draft: false,
+    conflicts: false,
+    mergeState: 'CLEAN',
+    reviewDecision: null,
+    checks: { failing: [], pending: [], passed: 1 },
+    ...over,
+  });
+
+  async function listing(label: string, reader: PullRequestStatusReader = async () => status()) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map() };
+    const tool = createControllerTools(ctx, session, { pullRequestStatus: reader }).find((t) => t.name === 'list_tasks')!;
+    const mk = (title: string, st: Task['status'], project = 'fake') =>
+      fx.tasks.create({ title, type: 'tweak', project, source: 'manual', description: 'd', status: st });
+    const list = async (): Promise<Record<string, any>[]> =>
+      JSON.parse((((await tool.handler({}, {})) as { content: { text: string }[] }).content[0]!.text));
+    return { fx, mk, list };
+  }
+
+  it('leaves out finished tasks and marks what each waits for', async () => {
+    const { fx, mk, list } = await listing('ctl-list');
+    const done = await mk('done one', 'done');
+    const gone = await mk('discarded one', 'discarded');
+    const foreign = await mk('foreign', 'new', 'other-project');
+    const blocked = await mk('blocked one', 'blocked');
+    const waiting = await mk('waiting one', 'waiting');
+    await writeSuspended(createWorkDir(fx.home, waiting.id), { step: 'plan-sign-off', waitingFor: 'sign-off of the plan' });
+    const refused = await mk('refused one', 'triaged');
+    await fx.tasks.update(refused.id, { auto: false });
+    const fresh = await mk('fresh one', 'new');
+    const running = await mk('running one', 'new');
+    const before = await Promise.all((await fx.tasks.list()).map((t) => readFile(join(fx.home, 'tasks', `${t.id}.md`), 'utf8')));
+    activeTasks.add(running.id);
+    let entries: Record<string, any>[];
+    try {
+      entries = await list();
+    } finally {
+      activeTasks.delete(running.id);
+    }
+    const byKey = new Map(entries.map((e) => [e.key as string, e]));
+    for (const finished of [done, gone, foreign]) assert.equal(byKey.has(finished.id), false, finished.id);
+    assert.equal(byKey.get(running.id)?.active, true);
+    assert.equal(byKey.get(running.id)?.waitsFor, 'none');
+    assert.equal(byKey.get(waiting.id)?.waitsFor, 'sign-off');
+    assert.equal(byKey.get(waiting.id)?.detail, 'sign-off of the plan');
+    assert.equal(byKey.get(refused.id)?.waitsFor, 'answer');
+    assert.equal(byKey.get(blocked.id)?.waitsFor, 'failed run');
+    assert.equal(byKey.get(fresh.id)?.waitsFor, 'start');
+    assert.equal(byKey.get(fresh.id)?.active, false);
+    const after = await Promise.all((await fx.tasks.list()).map((t) => readFile(join(fx.home, 'tasks', `${t.id}.md`), 'utf8')));
+    assert.deepEqual(after, before);
+  });
+
+  async function inValidation(reader: PullRequestStatusReader) {
+    const r = await listing('ctl-list-pr', reader);
+    const task = await r.mk('with a pr', 'validation');
+    await (await openRunDir(join(r.fx.home, 'runs', task.id, '1'))).write('pr', { url: PR_URL });
+    return { ...r, task };
+  }
+
+  it('reports a pull request with its failing checks and merge conflict', async () => {
+    const { list, task } = await inValidation(async () => status({ conflicts: true, checks: { failing: ['ci'], pending: [], passed: 0 } }));
+    const entry = (await list()).find((e) => e.key === task.id)!;
+    assert.equal(entry.waitsFor, 'pull request fix');
+    assert.deepEqual(entry.pullRequest.checks.failing, ['ci']);
+    assert.equal(entry.pullRequest.conflicts, true);
+  });
+
+  it('drops a merged pull request, reports a clean one as waiting for a merge, and survives a failed read', async () => {
+    const merged = await inValidation(async () => status({ state: 'MERGED' }));
+    assert.deepEqual((await merged.list()).filter((e) => e.key === merged.task.id), []);
+    const clean = await inValidation(async () => status());
+    assert.equal((await clean.list()).find((e) => e.key === clean.task.id)?.waitsFor, 'merge');
+    const broken = await inValidation(async () => {
+      throw new Error('network down');
+    });
+    const entry = (await broken.list()).find((e) => e.key === broken.task.id)!;
+    assert.equal(entry.waitsFor, 'merge');
+    assert.match(entry.pullRequest.error, /network down/);
   });
 });
