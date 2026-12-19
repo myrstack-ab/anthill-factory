@@ -26,6 +26,7 @@ import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 import { createTaskStore } from './tasks/store.js';
+import { GitHubAppConfigError, registerGitHubAppFromEnv } from './git/github-app.js';
 import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
 
 const USAGE = `Usage:
@@ -66,14 +67,22 @@ function summarise(result: ThreadRunResult, out: (line: string) => void): void {
   for (const task of result.tasks) taskSummaryLines(task).forEach(out);
 }
 
+/** Loads `./.env` into the environment once, when it exists. */
+let envLoaded = false;
+function loadDotEnv(): void {
+  if (envLoaded) return;
+  envLoaded = true;
+  const envFile = resolve('.env');
+  if (existsSync(envFile)) process.loadEnvFile(envFile);
+}
+
 /**
  * Takes the Slack token variables out of the environment (after loading `./.env` when it exists)
  * and returns them: commands and agents the harness starts inherit this process's environment,
  * and the tokens stay out of it.
  */
 function takeSlackEnv(): Record<string, string | undefined> {
-  const envFile = resolve('.env');
-  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  loadDotEnv();
   const taken = {
     [SLACK_BOT_TOKEN]: process.env[SLACK_BOT_TOKEN],
     [SLACK_APP_TOKEN]: process.env[SLACK_APP_TOKEN],
@@ -375,6 +384,11 @@ function sendToParent(message: ListenerMessage): Promise<void> {
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
+    if (command === 'run' || command === 'slack' || command === 'retry') {
+      // The GitHub App (GITHUB_APP_SPEC.md); its variables leave the environment here.
+      loadDotEnv();
+      if (registerGitHubAppFromEnv()) console.error('factory: GitHub access as the GitHub App');
+    }
     switch (command) {
       case 'run':
         return await runCommand(rest);
@@ -402,7 +416,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`factory: ${err.message}\n\n${USAGE}`);
       return 2;
     }
-    if (err instanceof ConfigError || err instanceof SlackConfigError) {
+    if (err instanceof ConfigError || err instanceof SlackConfigError || err instanceof GitHubAppConfigError) {
       console.error(`factory: ${err.message}`);
       return 2;
     }

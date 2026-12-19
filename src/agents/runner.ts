@@ -47,12 +47,16 @@ export function outputJsonSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
-/** The agent's environment: the given one without `GH_TOKEN` and `GITHUB_TOKEN` (any letter case). */
+/**
+ * The agent's environment: the given one without `GH_TOKEN`, `GITHUB_TOKEN`, the GitHub App variables and
+ * git's environment config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`), any letter case.
+ */
 export function agentEnv(env: Readonly<Record<string, string | undefined>> = process.env): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
     const upper = key.toUpperCase();
-    if (upper === 'GH_TOKEN' || upper === 'GITHUB_TOKEN') continue;
+    if (upper === 'GH_TOKEN' || upper === 'GITHUB_TOKEN' || upper.startsWith('GITHUB_APP_')) continue;
+    if (upper === 'GIT_CONFIG_COUNT' || upper.startsWith('GIT_CONFIG_KEY_') || upper.startsWith('GIT_CONFIG_VALUE_')) continue;
     out[key] = value;
   }
   return out;

@@ -1,7 +1,22 @@
 import { z } from 'zod';
 import { exec } from '../exec.js';
-import type { ExecResult } from '../exec.js';
+import type { ExecOptions, ExecResult } from '../exec.js';
+import { githubEnv, repoOwner } from './github-app.js';
 import { DEFAULT_GIT_TIMEOUT_MS, quoteArg } from './workspace.js';
+
+/**
+ * Runs a command that talks to GitHub with the registered GitHub App's credentials (GITHUB_APP_SPEC.md),
+ * `GH_TOKEN` for `owner` included. Never throws: a failure to get the credentials is exit code -1.
+ */
+async function execAsApp(command: string, options: ExecOptions, owner?: string): Promise<ExecResult> {
+  let env: Record<string, string>;
+  try {
+    env = await githubEnv(owner);
+  } catch (err) {
+    return { exitCode: -1, output: `${err instanceof Error ? err.message : String(err)}\n`, timedOut: false };
+  }
+  return exec(command, { ...options, env: { ...options.env, ...env } });
+}
 
 /** Pushes the branch to `origin` and sets its upstream: `git push -u origin <branch>`, run in the worktree. */
 export function pushBranch(
@@ -9,7 +24,7 @@ export function pushBranch(
   branch: string,
   timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS,
 ): Promise<ExecResult> {
-  return exec(`git push -u origin ${quoteArg(branch)}`, { cwd: worktree, timeoutMs });
+  return execAsApp(`git push -u origin ${quoteArg(branch)}`, { cwd: worktree, timeoutMs });
 }
 
 export interface OpenPullRequestOptions {
@@ -53,10 +68,11 @@ export function parsePullRequestUrl(output: string): string | undefined {
 
 /** Opens a pull request with `gh pr create`. Never throws on a non-zero exit. */
 export async function openPullRequest(options: OpenPullRequestOptions): Promise<OpenPullRequestResult> {
-  const result = await exec(pullRequestCommand(options), {
-    cwd: options.cwd,
-    timeoutMs: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
-  });
+  const result = await execAsApp(
+    pullRequestCommand(options),
+    { cwd: options.cwd, timeoutMs: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS },
+    repoOwner(options.repo),
+  );
   const url = result.exitCode === 0 ? parsePullRequestUrl(result.output) : undefined;
   return url === undefined
     ? { exitCode: result.exitCode, output: result.output }
@@ -122,10 +138,10 @@ export type PullRequestReader = (url: string, cwd: string, timeoutMs: number) =>
 export function createPullRequestReader(repo: string): PullRequestReader {
   return async (url, cwd, timeoutMs) => {
     const fields = 'number,url,state,title,body,headRefName,headRefOid,baseRefName,isCrossRepository,comments,reviews';
-    const view = await exec(`gh pr view ${quoteArg(url)} --repo ${quoteArg(repo)} --json ${fields}`, { cwd, timeoutMs });
+    const view = await execAsApp(`gh pr view ${quoteArg(url)} --repo ${quoteArg(repo)} --json ${fields}`, { cwd, timeoutMs }, repoOwner(repo));
     if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
     const pr = prViewSchema.parse(JSON.parse(view.output));
-    const api = await exec(`gh api ${quoteArg(`repos/${repo}/pulls/${pr.number}/comments`)} --paginate`, { cwd, timeoutMs });
+    const api = await execAsApp(`gh api ${quoteArg(`repos/${repo}/pulls/${pr.number}/comments`)} --paginate`, { cwd, timeoutMs }, repoOwner(repo));
     if (api.exitCode !== 0) throw new Error(`gh api failed (exit ${api.exitCode}): ${api.output.trim().slice(-500)}`);
     // `--paginate` prints one JSON array per page, back to back.
     const text = api.output.trim().replace(/\]\s*\[/g, ',');

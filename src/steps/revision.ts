@@ -17,6 +17,7 @@ import {
   git,
   gitRaw,
   gitSnapshot,
+  identityFlags,
   isClean,
   quoteArg,
   unmergedPaths,
@@ -79,8 +80,6 @@ export async function openPullRequestUrl(home: string, taskId: string): Promise<
   }
   return undefined;
 }
-
-const IDENTITY = `-c ${quoteArg('user.name=Anthill Factory')} -c ${quoteArg('user.email=factory@localhost')}`;
 
 /** The description file: title, URL, branches and body. */
 export function descriptionText(pr: PullRequestInfo): string {
@@ -159,7 +158,7 @@ export function createPrCheckoutStep(options: PrCheckoutOptions = {}): Step {
       ctx.task = await ctx.tasks.update(id, { status: 'in-progress' });
 
       // The merge of the base branch: a clean merge is committed, a conflict stays for `revise`.
-      const merged = await gitRaw(workspace.path, `${IDENTITY} merge --no-edit ${quoteArg(`origin/${pr.baseRefName}`)}`, timeoutMs);
+      const merged = await gitRaw(workspace.path, `${await identityFlags(workspace.path)}merge --no-edit ${quoteArg(`origin/${pr.baseRefName}`)}`, timeoutMs);
       let conflicts: string[] = [];
       if (merged.exitCode !== 0) {
         conflicts = await unmergedPaths(workspace.path);
@@ -270,7 +269,7 @@ export function createReviseStep(): Step {
       await commitAll(workspace.path, `${task.id}: revision`);
       // A conflict resolved to the branch's own content leaves nothing to commit but the merge itself.
       if ((await gitRaw(workspace.path, 'rev-parse -q --verify MERGE_HEAD')).exitCode === 0) {
-        await git(workspace.path, `${IDENTITY} commit --no-edit`);
+        await git(workspace.path, `${await identityFlags(workspace.path)}commit --no-edit`);
       }
       const unmerged = await unmergedPaths(workspace.path);
       const dirty = (await git(workspace.path, 'status --porcelain')).split(/\r?\n/).filter((l) => l !== '');
