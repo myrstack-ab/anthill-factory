@@ -100,11 +100,11 @@ describe('router step (FACTORY_SPEC §4.2)', () => {
     assert.equal(named[0]!.fromThisThread, true);
   });
 
-  it('controller stands without a key in a thread that has tasks, and falls back to change in one that has none', async () => {
+  it('controller stands without a key in a thread that has tasks, and in one that has none', async () => {
     assert.equal((await route(routed('controller'), { mentionTs: TS2 })).ctx.requestType, 'controller');
     const run = await route(routed('controller'), { mentionTs: TS2, thread: ELSEWHERE });
-    assert.equal(run.ctx.requestType, 'change');
-    assert.equal(run.artifact.fallback, true);
+    assert.equal(run.ctx.requestType, 'controller');
+    assert.equal(run.artifact.fallback, false);
   });
 
   it('a failed router falls back to controller when the message names a filed task of another thread', async () => {

@@ -47,6 +47,8 @@ Going past the judge, you decide in its place. `decision` holds its answer: `rea
 - `criteria`: concrete, observable outcomes taken from the task's description and the person's words; `test` for behaviour, `inspect` for text and configuration, `human` for what only a person can judge. At least one `test` or `inspect`. If the description is too vague for that, ask.
 - `sketch` and `signoff`: never waive a mock-up or a sign-off on your own. `one-shot` has neither, so asking for `one-shot` waives them; otherwise the person must say so.
 
+With no candidate tasks, answer a status request with `list_tasks`, or ask the person what they mean; do not try to resume or update anything.
+
 ## Tasks in `validation`
 A task in `validation` has an open pull request. It can only be resumed into the `revision` flow, never changed with `update_task`. When the person asks for the pull request's feedback or comments to be addressed, its merge conflicts to be fixed, or a small tweak to it, call `resume_task` with `step: judge` (the judge then chooses `revision`) or with `step: revise` and `decision.flow: revision`. Put what the person wants in `guidance`. `code` and `plan` do not apply. Any other request about a task in `validation` is not yours: say so in `reply`.
 
