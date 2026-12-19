@@ -10,11 +10,23 @@ import { parseArgs } from 'node:util';
 import { SLACK_BOT_TOKEN } from '../channel/slack.js';
 import { ConfigError, loadFactoryConfig, watchSettings } from '../config.js';
 import { exec } from '../exec.js';
+import type { ExecOptions, ExecResult } from '../exec.js';
+import { GitHubAppConfigError, githubEnv, registerGitHubAppFromEnv } from '../git/github-app.js';
 import { createNotifier } from './notify.js';
 import { createListenerSupervisor, realTimers, spawnListenerProcess, spawnWebProcess } from './supervisor.js';
 import type { ListenerSupervisor, SpawnListener, Timers } from './supervisor.js';
 import { createUpdater, runUpdateCycle, watchDir } from './updater.js';
 import type { Updater } from './updater.js';
+
+/** `exec`, with the GitHub App's credentials added to `git fetch` (GITHUB_APP_SPEC.md). */
+async function fetchAsApp(command: string, options: ExecOptions): Promise<ExecResult> {
+  if (!/^git\s+fetch\b/.test(command)) return exec(command, options);
+  try {
+    return await exec(command, { ...options, env: { ...options.env, ...(await githubEnv()) } });
+  } catch (err) {
+    return { exitCode: -1, output: `${err instanceof Error ? err.message : String(err)}\n`, timedOut: false };
+  }
+}
 
 const USAGE = `Usage:
   npm run watch [-- --config <factory.yml>]
@@ -322,8 +334,16 @@ export async function main(argv: string[]): Promise<number> {
   try {
     const envFile = join(CHECKOUT_ROOT, '.env');
     if (existsSync(envFile)) process.loadEnvFile(envFile);
+    // A copy: the listener inherits the GitHub App variables and registers the app itself.
+    try {
+      if (registerGitHubAppFromEnv({ ...process.env }, CHECKOUT_ROOT)) log('fetching as the GitHub App');
+    } catch (err) {
+      if (!(err instanceof GitHubAppConfigError)) throw err;
+      console.error(`watch: ${err.message}`);
+      return 2;
+    }
     const notifier = createNotifier({ channel: settings.notify, token: process.env[SLACK_BOT_TOKEN], log });
-    const updater = createUpdater({ root: CHECKOUT_ROOT, home: factory.home, exec, log });
+    const updater = createUpdater({ root: CHECKOUT_ROOT, home: factory.home, exec: fetchAsApp, log });
 
     return await new Promise<number>((finish) => {
       log(

@@ -14,8 +14,9 @@ After this, you'll be able to use the fgit function to use git with the apps cre
 ## Prerequisites
 
 - Node.js 22 or later, and `npm install` run in this directory.
-- `git` on the PATH, able to clone and push to the project repositories.
-- The GitHub CLI `gh`, authenticated (`gh auth status`) with push and pull-request rights on them.
+- `git` and the GitHub CLI `gh` on the PATH.
+- GitHub access to the project repositories: a GitHub App (below), or the machine's own git and
+  `gh` authentication (`gh auth status`) with push and pull-request rights on them.
 - Claude Code logged in on this machine, or `ANTHROPIC_API_KEY` set in the environment.
 - Headless Chromium for rendering pictures: `npx playwright install chromium` in this directory.
   On Linux and WSL, once per machine, also its system libraries:
@@ -78,6 +79,33 @@ thread under the message. Edits, bot posts and thread replies never trigger. Res
 
 The bot acts only on a mention (or a matching trigger rule) in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.
+
+## GitHub App
+
+With a GitHub App the factory clones, fetches, pushes and opens pull requests as the app, and
+commits as its bot user (`<app-slug>[bot]`), without anyone's personal credentials on the machine.
+
+1. In the app's settings, give it the repository permissions **Contents** (read and write),
+   **Pull requests** (read and write), **Issues** (read and write, for the GitHub issues sync) and
+   **Metadata** (read); add **Workflows** (read and write)
+   if tasks may change `.github/workflows/`.
+2. Install it on the owner of every project repository, and of this checkout for `npm run watch`.
+3. **General → Private keys → Generate a private key**; keep the `.pem` outside the repository.
+4. Add to `.env`:
+
+   ```
+   GITHUB_APP_ID=123456
+   GITHUB_APP_PRIVATE_KEY_PATH=/path/to/app.private-key.pem
+   ```
+
+   A relative key path is resolved against this directory. On start the factory logs
+   `GitHub access as the GitHub App`.
+
+The factory mints hour-long installation tokens itself and passes them only to its own clone,
+fetch and push commands and `gh` calls; project commands and agents never see them. SSH remotes
+(`git@github.com:<owner>/…`) of an owner the app is installed on go over HTTPS with the token;
+repositories of other owners use the machine's authentication. Details:
+[GITHUB_APP_SPEC.md](GITHUB_APP_SPEC.md).
 
 ## Configuration
 

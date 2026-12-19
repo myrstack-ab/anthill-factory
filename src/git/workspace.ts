@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.js';
 import type { ExecResult } from '../exec.js';
+import { githubAppIdentity, githubEnv } from './github-app.js';
 
 /** Timeout for git commands that do not take one from the caller. */
 export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -53,6 +54,16 @@ export function gitRaw(cwd: string, args: string, timeoutMs: number = DEFAULT_GI
 /** Runs `git <args>` in `cwd` and returns its output; throws `GitError` on a non-zero exit. */
 export async function git(cwd: string, args: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
   const result = await gitRaw(cwd, args, timeoutMs);
+  if (result.exitCode !== 0) throw new GitError(`git ${args}`, result);
+  return result.output;
+}
+
+/**
+ * Runs a git command that talks to GitHub (clone, fetch, push) with the registered GitHub App's
+ * credentials (GITHUB_APP_SPEC.md); throws `GitError` on a non-zero exit.
+ */
+export async function networkGit(cwd: string, args: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
+  const result = await exec(`git ${args}`, { cwd, timeoutMs, env: await githubEnv() });
   if (result.exitCode !== 0) throw new GitError(`git ${args}`, result);
   return result.output;
 }
@@ -144,13 +155,13 @@ export async function ensureClone(options: EnsureCloneOptions): Promise<string> 
   const parent = dirname(path);
   await mkdir(parent, { recursive: true });
   const source = options.remote ?? githubRemote(options.repo);
-  await withRepoLock(path, () => git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs));
+  await withRepoLock(path, () => networkGit(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs));
   return path;
 }
 
 /** `git fetch origin --prune` in the clone. */
 export async function fetchOrigin(repo: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
-  await withRepoLock(repo, () => git(repo, 'fetch origin --prune', timeoutMs));
+  await withRepoLock(repo, () => networkGit(repo, 'fetch origin --prune', timeoutMs));
 }
 
 /** Resolves a revision to its full commit sha. */
@@ -212,8 +223,14 @@ export async function removeWorktree(repo: string, path: string): Promise<void> 
 
 // ---- Commit ----
 
-/** The `-c` flags that name a committer when git has none configured; empty otherwise. */
-async function identityFlags(worktree: string): Promise<string> {
+/**
+ * The `-c` flags naming the committer of a factory commit or merge, each followed by a space: the
+ * registered GitHub App's bot user; else none when git has `user.email` configured, else
+ * `Anthill Factory <factory@localhost>`.
+ */
+export async function identityFlags(worktree: string): Promise<string> {
+  const app = await githubAppIdentity();
+  if (app !== undefined) return `-c ${quoteArg(`user.name=${app.name}`)} -c ${quoteArg(`user.email=${app.email}`)} `;
   const identity = await gitRaw(worktree, 'config user.email');
   return identity.exitCode === 0 && identity.output.trim() !== ''
     ? ''
@@ -311,7 +328,7 @@ function unquotePath(path: string): string {
 
 /** `git fetch origin <branches>` in the clone, so `origin/<branch>` is current. */
 export async function fetchBranches(repo: string, branches: readonly string[], timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
-  await withRepoLock(repo, () => git(repo, `fetch origin ${branches.map(quoteArg).join(' ')}`, timeoutMs));
+  await withRepoLock(repo, () => networkGit(repo, `fetch origin ${branches.map(quoteArg).join(' ')}`, timeoutMs));
 }
 
 export interface CreatePrWorktreeOptions {
