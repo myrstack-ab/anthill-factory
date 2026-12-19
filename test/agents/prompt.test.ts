@@ -77,7 +77,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -109,6 +109,20 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         packageDir: '/runs/threads/1.2/debug-package',
       },
       investigate: { task: taskBlock(TASK) },
+      ideation: {
+        clone: '/clone',
+        task: taskBlock(TASK),
+        criteria: dataBlock('criteria', '(none)'),
+        context: 'None.',
+        brief: 'None.',
+        thread: dataBlock('thread', '[]'),
+        transcript: 'None.',
+        previous: 'None.',
+        feedback: 'None.',
+        questionsLeft: '3',
+        maxQuestionRounds: '3',
+        maxIntentChars: '3,500',
+      },
       survey: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
@@ -283,5 +297,24 @@ describe('projectVars — what every agent step is told about the project (spec 
     assert.ok(withTest.includes('node run-tests.js'));
     assert.notEqual(withTest, withoutTest);
     assert.match(withoutTest, /no test command/i);
+  });
+});
+
+describe('intent and ideation prompts (FAC-39)', () => {
+  for (const step of ['ideation', 'judge'] as const) {
+    it(`${step}.md says intent is non-technical (what and why, not how) and prescriptive details only when explicit`, async () => {
+      const template = await loadPrompt(step);
+      const text = `${template.system}\n${template.prompt}`;
+      assert.match(text, /non-technical/);
+      assert.match(text, /what and why, not how/);
+      assert.match(text, /only when the requester (explicitly )?stated them( explicitly)?/);
+    });
+  }
+
+  it('taskBlock with an intent shows the intent in place of the description', () => {
+    const block = taskBlock(TASK, { intent: 'INTENT-TEXT' });
+    assert.match(block, /Intent:\nINTENT-TEXT/);
+    assert.doesNotMatch(block, /Description:/);
+    assert.match(taskBlock(TASK), /Description:/);
   });
 });

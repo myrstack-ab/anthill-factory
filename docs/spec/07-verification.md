@@ -119,8 +119,9 @@ the failing criteria and blocking findings as text.
 - the task: id, title, type, a link to the Slack thread;
 - one table row per criterion: method, verdict, evidence;
 - manual check steps for `human` criteria, as a checklist;
+- the task's intent, under `## Intent`, before the spec, so reviewers can check whether the pull request satisfies it (§4.5);
 - the spec's summary, when the task has a spec (§4.5);
-- each sign-off a person gave before the build (§4.5), plan first: who (Slack
+- each sign-off a person gave before the build (§4.5), intent first, then plan: who (Slack
   user id), when, the plan round or the option and sketch round, a link to
   their message, and their message quoted;
 - gate results (command, exit code) and the red/green result;

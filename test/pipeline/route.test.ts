@@ -145,7 +145,7 @@ describe('route end to end — mention 1: filed, judged, planned, waiting for th
   });
 
   it('the timeline is judge, plan, plan-sign-off', async () => {
-    assert.deepEqual(await timeline(first.tasks[0]!.runDir), ['judge:continue', 'survey:continue', 'plan:continue', 'plan-sign-off:suspend']);
+    assert.deepEqual(await timeline(first.tasks[0]!.runDir), ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:suspend']);
   });
 
   it('judge wrote sketch: options; plan wrote signoff: yes; each with its Plan entry', async () => {

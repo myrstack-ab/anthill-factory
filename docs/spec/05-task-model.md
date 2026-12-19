@@ -14,6 +14,7 @@ auto: yes
 flow: solution                  # optional: one-shot, solution, investigate or revision (§4.2); judge sets it when undecided
 sketch: none
 signoff: no
+ideation: no                  # optional: yes when an ideation stage writes the intent (§4.5); judge sets it when undecided
 unsupervised: yes             # optional: no person sign-off; set only on an explicit request or by a caller (§4.5)
 after: [FAC-11]               # optional: tasks that must be done or discarded before this one starts on its own; extract records it (§4.6)
 project: spark
@@ -26,6 +27,7 @@ What was asked, in the requester's terms, with the relevant quotes.
 ## Plan
 - 2026-12-15 sketch: none — a copy fix with no visible design choice.
 - 2026-12-15 signoff: no — a routine change whose design follows from the request.
+- 2026-12-15 ideation: no — the request says what and why.
 
 ## Acceptance
 1. [test] Visiting /projects with no projects shows a "Create project" button.

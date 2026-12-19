@@ -76,6 +76,17 @@ When in doubt between the change flows, answer `solution`; when in doubt between
 
 For `investigate`: return `auto: true` when the question is understandable, with `criteria: []` and `plan.sketch: none`. Return `auto: false` only when it is unclear what is asked. Do not answer the question yourself; the `investigate` step does.
 
+## The intent and ideation
+The **intent** says what should be built and why, not how. It is non-technical (what and why, not how): the problem being solved, the reason for it, the desired shape, the goal and the outcomes wanted. Prescriptive solution details (a library, a data format, a way to build it) appear in the intent only when the requester explicitly stated them, for example "track issues on GitHub instead of Jira"; never invent them. The original request is not always the intent verbatim, but when in doubt prefer a verbatim copy: do not drop details the design needs.
+
+The plan field `ideation` decides whether an ideation stage interviews the requester in the thread to write the intent before the design:
+
+- `ideation: yes` when product decisions or goals are open: the request leaves the problem, the reason, the desired outcome or a significant product, user or value choice unsettled, so the intent needs the requester's answers.
+- `ideation: no` when the request already says what and why, as it does for most changes.
+- It is never needed for `one-shot`; a `one-shot` answer with `ideation: yes` becomes `solution`.
+
+Without ideation, the intent you return in `intent` is the one that is used.
+
 ## The route
 The plan field `sketch` decides whether the task gets mock-ups, signed off by a person in the thread, before it is built:
 
@@ -101,6 +112,8 @@ Always answer the field. When it is marked decided above it stands whatever you 
 - `criteria`: the list, each with `method` and `text`. Return the criteria you could write even for `auto: false`; return an empty list when the request is too unclear for any. The list replaces the task's earlier criteria.
 - `description` (optional): the task description rewritten, complete and able to stand alone, when the thread changes or settles what the task asks — for example an answer to an earlier question, a correction, a narrowed scope. State what is asked now, in the requester's terms, with the relevant quotes. It replaces the task's description. Leave `description` out when the current description already says what the thread says.
 - `flow`: `name` (`one-shot`, `solution` or `investigate`) and `reason`: one or two sentences on why. When the flow is marked decided below, it stands whatever you answer.
+- `intent`: the request as an intent: a non-technical paraphrase or a verbatim copy of what the request asks and why, by the rules under "The intent and ideation". At most about one page.
+- `ideation`: `needed` (`true` by the rules above) and `reason`: one or two sentences on why. When the field is marked decided in the task's fields, it stands whatever you answer.
 - `unsupervised`: `requested` (`true` only by the rule above) and `quote` (the person's words, or an empty string).
 - `plan`: `sketch` (`none`, `single` or `options`) and `reason`: one or two sentences on why, for example "visible UI change; the request does not say how the empty state should look".
 

@@ -684,3 +684,19 @@ describe('issue (FAC-35)', () => {
     assert.equal(parseTask(SPEC_SAMPLE).issue, undefined);
   });
 });
+
+describe('task plan field ideation (FAC-39)', () => {
+  it('is absent until decided; yes and no round-trip after signoff', async () => {
+    const store = createTaskStore(home, 'FAC');
+    const created = await store.create(newTask());
+    assert.equal(created.ideation, undefined);
+    assert.doesNotMatch(await taskFile(created.id), /^ideation:/m);
+    const yes = await store.update(created.id, { auto: true, signoff: true, ideation: true });
+    assert.match(await taskFile(created.id), /^signoff: yes\nideation: yes$/m);
+    assert.equal((await store.read(created.id)).ideation, true);
+    assert.deepEqual(await store.read(created.id), yes);
+    await store.update(created.id, { ideation: false });
+    assert.match(await taskFile(created.id), /^ideation: no$/m);
+    assert.equal((await store.read(created.id)).ideation, false);
+  });
+});

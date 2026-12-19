@@ -5,7 +5,7 @@ import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } 
 import { readerModel, revisionRoundsOf } from '../config.js';
 import { revParse } from '../git/workspace.js';
 import type { AgentActivity, RunContext, Step, StepResult, Task } from '../types.js';
-import { changeBodyLines, parseChangeLine, parseSpecSlot, renderSpecSlot, SPEC_SECTIONS, specDocumentOf } from '../work/slots.js';
+import { changeBodyLines, parseChangeLine, readIntentSlot, parseSpecSlot, renderSpecSlot, SPEC_SECTIONS, specDocumentOf } from '../work/slots.js';
 import type { SpecDocument } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { briefBlock } from './brief.js';
@@ -249,6 +249,7 @@ export function createPlanStep(options: PlanOptions = {}): Step {
       await mkdir(draftDir, { recursive: true });
       await writeFile(specFile, planDraftText(task.id, round, previous), 'utf8');
       const context = await work.read('context');
+      const intent = await readIntentSlot(work);
       const chosen = await stepSession(ctx, 'plan', feedback !== undefined, (record) => samePath(record.cwd, clone), now());
       const followupVars: Record<string, string> = chosen.followup
         ? {
@@ -273,7 +274,7 @@ export function createPlanStep(options: PlanOptions = {}): Step {
           clone,
           workDir: work.path,
           specFile,
-          task: taskBlock(task),
+          task: taskBlock(task, intent !== undefined ? { intent: intent.body } : {}),
           planEntries: planEntriesText(task),
           criteria: criteriaBlock(task),
           brief: await briefBlock(work, clone),

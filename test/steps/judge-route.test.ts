@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { judgeSchema, createJudgeStep, flowDecision, planDecision, planFieldsText, unsupervisedDecision } from '../../src/steps/judge.js';
+import { judgeSchema, createJudgeStep, flowDecision, ideationDecision, judgeIntent, planDecision, planFieldsText, unsupervisedDecision } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { TaskUpdate } from '../../src/tasks/store.js';
 import type { StepResult } from '../../src/types.js';
-import { approvedSketchCriterion, renderSignoffSlot } from '../../src/work/slots.js';
+import { approvedSketchCriterion, MAX_INTENT_CHARS, readIntentSlot, renderIntentSlot, renderSignoffSlot } from '../../src/work/slots.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import {
   DEFAULT_CRITERIA,
@@ -545,5 +545,97 @@ describe('judge — the revision flow (FAC-24)', () => {
   it('a task with no pull request that is answered revision runs solution', async () => {
     const run = await runJudge(answer('revision'));
     assert.equal((await fx.tasks.read(run.ctx.task.id)).flow, 'solution');
+  });
+});
+
+// FAC-39: judge decides `ideation` and writes the request as an intent when no ideation runs.
+
+const intentAnswer = (
+  name: 'one-shot' | 'solution',
+  extra: { intent?: string; ideation?: { needed: boolean; reason: string } },
+) =>
+  okResult({
+    auto: true,
+    reason: 'A routine change.',
+    criteria: DEFAULT_CRITERIA,
+    plan: { sketch: 'none', reason: ROUTE_REASON },
+    flow: { name, reason: `Because ${name}.` },
+    ...extra,
+  });
+
+describe('ideationDecision and judgeIntent (FAC-39)', () => {
+  it('writes the answer only while undecided, with an "ideation: yes|no — <reason>" entry', () => {
+    assert.deepEqual(ideationDecision({}, { needed: true, reason: ' Goals\n open. ' }, false), { ideation: true, entry: 'ideation: yes — Goals open.' });
+    assert.deepEqual(ideationDecision({}, { needed: false, reason: '' }, false), { ideation: false, entry: 'ideation: no — no reason given' });
+    assert.equal(ideationDecision({ ideation: false }, { needed: true, reason: 'x' }, false), undefined);
+    assert.equal(ideationDecision({}, undefined, false), undefined);
+  });
+
+  it('unsupervised mode forces no', () => {
+    assert.equal(ideationDecision({}, { needed: true, reason: 'x' }, true)?.ideation, false);
+  });
+
+  it('judgeIntent: the trimmed answer cut at the limit; the description verbatim when blank', () => {
+    assert.equal(judgeIntent({ intent: '  Users want X.  ' }, 'DESC'), 'Users want X.');
+    assert.equal(judgeIntent({ intent: 'y'.repeat(MAX_INTENT_CHARS + 50) }, 'DESC').length, MAX_INTENT_CHARS);
+    assert.equal(judgeIntent({ intent: '  ' }, ' DESC '), 'DESC');
+    assert.equal(judgeIntent({}, 'DESC'), 'DESC');
+  });
+
+  it('flowDecision: one-shot becomes solution when ideation is due', () => {
+    assert.equal(flowDecision({}, { name: 'one-shot', reason: 'x' }, 'none', undefined, true)?.flow, 'solution');
+    assert.equal(flowDecision({}, { name: 'one-shot', reason: 'x' }, 'none', undefined, false)?.flow, 'one-shot');
+  });
+
+  it('planFieldsText shows the ideation field', () => {
+    assert.match(planFieldsText({}), /`ideation`: undecided/);
+    assert.match(planFieldsText({ ideation: true }), /`ideation`: yes — decided/);
+  });
+});
+
+describe('judge — the intent (FAC-39)', () => {
+  it('ideation no: the intent slot holds the agent\'s paraphrase as a request intent', async () => {
+    const r = await runJudge(intentAnswer('solution', { intent: 'PARAPHRASE-MARKER', ideation: { needed: false, reason: 'clear' } }));
+    const slot = await readIntentSlot(r.ctx.work!);
+    assert.deepEqual(slot, { round: 1, source: 'request', body: 'PARAPHRASE-MARKER' });
+    const task = await fx.tasks.read(r.ctx.task.id);
+    assert.equal(task.ideation, false);
+    assert.ok(task.plan?.some((e) => e.includes('ideation: no — clear')));
+    assert.equal((await r.ctx.run.read<JudgeArtifact>('judge')).ideation.on, false);
+  });
+
+  it('no intent in the answer: the intent is the description verbatim', async () => {
+    const r = await runJudge(flowAnswer('solution'));
+    assert.equal((await readIntentSlot(r.ctx.work!))?.body, 'The empty state shows nothing.');
+  });
+
+  it('one-shot writes a request intent and never ideation', async () => {
+    const r = await runJudge(intentAnswer('one-shot', { intent: 'ONE-SHOT-INTENT', ideation: { needed: false, reason: 'tiny' } }));
+    assert.equal((await fx.tasks.read(r.ctx.task.id)).flow, 'one-shot');
+    assert.deepEqual(await readIntentSlot(r.ctx.work!), { round: 1, source: 'request', body: 'ONE-SHOT-INTENT' });
+  });
+
+  it('one-shot with ideation yes becomes solution; no request intent is written', async () => {
+    const r = await runJudge(intentAnswer('one-shot', { intent: 'X', ideation: { needed: true, reason: 'open goals' } }));
+    const task = await fx.tasks.read(r.ctx.task.id);
+    assert.equal(task.flow, 'solution');
+    assert.equal(task.ideation, true);
+    assert.equal(await readIntentSlot(r.ctx.work!), undefined);
+  });
+
+  it('ideation yes discards an earlier request intent; an ideation intent is kept', async () => {
+    const r = await runJudge(intentAnswer('solution', { ideation: { needed: true, reason: 'open' } }), {}, async (ctx) => {
+      await ctx.work!.write('intent', renderIntentSlot(ctx.task.id, { round: 1, source: 'request', body: 'OLD' }));
+    });
+    assert.equal(await readIntentSlot(r.ctx.work!), undefined);
+    const kept = await runJudge(intentAnswer('solution', { intent: 'NEW', ideation: { needed: false, reason: 'x' } }), {}, async (ctx) => {
+      await ctx.work!.write('intent', renderIntentSlot(ctx.task.id, { round: 2, source: 'ideation', body: 'INTERVIEWED' }));
+    });
+    assert.equal((await readIntentSlot(kept.ctx.work!))?.body, 'INTERVIEWED');
+  });
+
+  it('unsupervised mode forces ideation no', async () => {
+    const r = await runJudge(intentAnswer('solution', { ideation: { needed: true, reason: 'open' } }), { unsupervised: true });
+    assert.equal((await fx.tasks.read(r.ctx.task.id)).ideation, false);
   });
 });
