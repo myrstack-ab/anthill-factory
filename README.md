@@ -5,6 +5,12 @@ codebase: mention the bot in a thread and it files a task per change request, im
 it can without a human, verifies the result, opens a pull request and posts the link in the thread.
 It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
 
+## Bootstrapping
+
+See scripts/git-bootstrap.sh if you need to install this on a machine that doesn't have git credentials configured.
+You'll need to download the private key from github and copy the script onto the target machine.
+After this, you'll be able to use the fgit function to use git with the apps credentials.
+
 ## Prerequisites
 
 - Node.js 22 or later, and `npm install` run in this directory.

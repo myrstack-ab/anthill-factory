@@ -17,6 +17,14 @@ INST=$(api "https://api.github.com/repos/$REPO/installation" | sed -n 's/^  "id"
 export GH_APP_TOKEN=$(api -X POST "https://api.github.com/app/installations/$INST/access_tokens" \
   | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p')
 
-git -c credential.helper= \
+fgit() {
+  git -c credential.helper= \
     -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_APP_TOKEN"; }; f' \
-    clone "https://github.com/$REPO.git"
+    $@
+}
+
+bootstrap() {
+  git -c credential.helper= \
+      -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_APP_TOKEN"; }; f' \
+      clone "https://github.com/$REPO.git"
+}
