@@ -12,7 +12,7 @@ import { metricsSummary } from '../metrics.js';
 import type { FactoryArtifact } from '../runs/factory-commit.js';
 import type { ThreadMessage, ThreadRef } from '../channel/channel.js';
 import { TASK_TYPES } from '../types.js';
-import type { RunContext, Step, StepResult } from '../types.js';
+import type { RunContext, Step, StepResult, TaskStatus } from '../types.js';
 import { taskSource } from './file.js';
 import { cloneAtBase } from './judge.js';
 import type { ThreadArtifact } from './read-thread.js';
@@ -78,12 +78,51 @@ export function findingsText(output: FactoryDebugOutput, target: ThreadRef): str
   return lines.join('\n');
 }
 
-/** The thread message: the diagnosis, evidence and next steps (empty sections left out), and the existing task when there is one. */
-export function debugMessage(output: Pick<FactoryDebugOutput, 'diagnosis' | 'evidence' | 'nextSteps'>, existing?: string): string {
-  const parts = [`Diagnosis: ${output.diagnosis.trim()}`];
+/** The fix task the message reports: filed by this run, or found by source. */
+export interface DebugTaskState {
+  id: string;
+  filed: boolean;
+  status: TaskStatus;
+  auto?: boolean;
+}
+
+/** The one-line `Status:` header of the thread message (FACTORY_DEBUG_SPEC.md §4.9), derived from the fix task's state. */
+export function debugStatus(state?: DebugTaskState): string {
+  if (state === undefined) return 'Status: diagnosis found; no fix proposed; no work underway.';
+  const head = `Status: diagnosis found; fix proposed as ${state.id}`;
+  if (state.filed) return `${head}, just filed — not yet approved, no work underway.`;
+  const earlier = `${head} (filed earlier) —`;
+  switch (state.status) {
+    case 'new':
+      return `${earlier} not yet triaged or approved, no work underway.`;
+    case 'triaged':
+      return state.auto === true
+        ? `${earlier} approved and queued for execution, work not started.`
+        : `${earlier} triaged, waiting for a person to approve the run, no work underway.`;
+    case 'in-progress':
+      return `${earlier} approved and being worked on.`;
+    case 'waiting':
+      return `${earlier} paused, waiting for a person in its thread.`;
+    case 'validation':
+      return `${earlier} pull request open, awaiting review.`;
+    case 'done':
+      return `${earlier} done, no work underway.`;
+    case 'blocked':
+      return `${earlier} blocked after a failed run, no work underway.`;
+    case 'discarded':
+      return `${earlier} discarded, no work underway.`;
+    default: {
+      const unreachable: never = state.status;
+      return unreachable;
+    }
+  }
+}
+
+/** The thread message: the status header, then the diagnosis, evidence and next steps (empty sections left out). */
+export function debugMessage(output: Pick<FactoryDebugOutput, 'diagnosis' | 'evidence' | 'nextSteps'>, state?: DebugTaskState): string {
+  const parts = [debugStatus(state), `Diagnosis: ${output.diagnosis.trim()}`];
   if (output.evidence.length > 0) parts.push(['Evidence:', ...output.evidence.map((e) => `- ${e.trim()}`)].join('\n'));
   if (output.nextSteps.length > 0) parts.push(['Next steps:', ...output.nextSteps.map((n) => `- ${n.trim()}`)].join('\n'));
-  if (existing !== undefined) parts.push(`A task for this already exists: ${existing}.`);
   return parts.join('\n\n');
 }
 
@@ -151,11 +190,13 @@ export function createFactoryDebugStep(options: FactoryDebugOptions = {}): Step 
         commits: pkg.commits,
         costUsd: called.costUsd,
       };
+      let state: DebugTaskState | undefined;
       if (output.fix !== undefined) {
         const source = taskSource(ctx.thread, ctx.mentionTs ?? ctx.thread.threadTs);
         const found = (await ctx.tasks.list()).find((t) => t.source === source);
         if (found !== undefined) {
           artifact.existing = found.id;
+          state = { id: found.id, filed: false, status: found.status, auto: found.auto };
         } else {
           const task = await ctx.tasks.create({
             title: output.fix.title,
@@ -166,10 +207,11 @@ export function createFactoryDebugStep(options: FactoryDebugOptions = {}): Step 
           });
           await ctx.tasks.appendLog(task.id, 'filed by factory-debug');
           artifact.taskId = task.id;
+          state = { id: task.id, filed: true, status: task.status, auto: task.auto };
         }
       }
       await ctx.run.write('factory-debug', artifact);
-      await ctx.channel.post(ctx.thread, debugMessage(output, artifact.existing) + metricsSummary(ctx.metrics));
+      await ctx.channel.post(ctx.thread, debugMessage(output, state) + metricsSummary(ctx.metrics));
       return { kind: 'continue' };
     },
   };

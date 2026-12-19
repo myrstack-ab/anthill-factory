@@ -104,9 +104,13 @@ Source: `src/steps/factory-debug.ts`, created by `createFactoryDebugStep({ remot
    is recorded as `existing`.
 8. **Artifact** `factory-debug` (`FactoryDebugArtifact`): `diagnosis`, `evidence`, `nextSteps`, `fix?`,
    `target`, `commits` (from the package), `taskId?` (filed), `existing?`, `costUsd`.
-9. **Thread message.** The step posts `debugMessage(output, existing)` + `metricsSummary(ctx.metrics)`:
+9. **Thread message.** The step posts `debugMessage(output, state)` + `metricsSummary(ctx.metrics)`,
+   where `state` is the fix task (`{ id, filed, status, auto }`) filed or found in step 7, absent without
+   `fix`:
 
    ```
+   Status: <header>
+
    Diagnosis: <diagnosis>
 
    Evidence:
@@ -116,8 +120,24 @@ Source: `src/steps/factory-debug.ts`, created by `createFactoryDebugStep({ remot
    - <item>
    ```
 
-   Empty sections are left out; with `existing` a last line `A task for this already exists: <ID>.`
-   is added. The step returns `continue`.
+   Empty sections are left out. The harness builds the one-line header with `debugStatus(state)`; a
+   posted message always has a diagnosis, so it always says `diagnosis found`:
+
+   | Case | Header after `Status: diagnosis found;` |
+   |---|---|
+   | no `fix` | `no fix proposed; no work underway.` |
+   | task filed now | `fix proposed as <ID>, just filed — not yet approved, no work underway.` |
+   | existing, `new` | `fix proposed as <ID> (filed earlier) — not yet triaged or approved, no work underway.` |
+   | existing, `triaged` and `auto: true` | `… — approved and queued for execution, work not started.` |
+   | existing, `triaged`, `auto` not true | `… — triaged, waiting for a person to approve the run, no work underway.` |
+   | existing, `in-progress` | `… — approved and being worked on.` |
+   | existing, `waiting` | `… — paused, waiting for a person in its thread.` |
+   | existing, `validation` | `… — pull request open, awaiting review.` |
+   | existing, `done` | `… — done, no work underway.` |
+   | existing, `blocked` | `… — blocked after a failed run, no work underway.` |
+   | existing, `discarded` | `… — discarded, no work underway.` |
+
+   There is no "already exists" line; the header names the existing task. The step returns `continue`.
 
 An agent abort or error ends the step with that result (the thread pipeline posts
 `Could not process this thread: factory-debug — <reason>`).
@@ -145,6 +165,7 @@ overridable model step of a run order, because it never runs inside a task.
   agent request has access `read`, the git tool, readRoots with the package, readers on the
   `factory-debug` model; no `fix` → message posted, no task, artifact without `taskId`; `fix` → task
   created with source, description, log line, artifact `taskId`; existing source → no second task;
+  the message opens with the `Status:` header (`debugStatus` for every status, filed now, no fix);
   empty diagnosis → abort; worktree removed in every case.
 - Thread pipeline: a `debug` run with a filed task posts the filed message and runs the task; without
   one it starts nothing.

@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import type { ThreadMessage, ThreadRef } from '../../src/channel/channel.js';
 import { worktreePath } from '../../src/git/workspace.js';
 import { createThreadRunDir } from '../../src/runs/rundir.js';
-import { createFactoryDebugStep, debugMessage, NOT_IN_PROJECT, targetThread } from '../../src/steps/factory-debug.js';
+import { createFactoryDebugStep, debugMessage, debugStatus, NOT_IN_PROJECT, targetThread } from '../../src/steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../../src/steps/factory-debug.js';
 import { taskSource } from '../../src/steps/file.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
-import type { RunContext, StepResult } from '../../src/types.js';
+import type { RunContext, StepResult, TaskStatus } from '../../src/types.js';
 import { dataBlocks, factoryConfig, fakeProject, logTexts, makeFixture, okResult, scriptedAgents, THREAD, TS1, TS2, tsPlus, writeThread } from '../fixture.js';
 import type { AgentScript, AnyAgentRequest, Fixture } from '../fixture.js';
 
@@ -137,9 +137,10 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
     assert.equal(run.artifact?.taskId, undefined);
     assert.equal(run.artifact?.diagnosis, ANSWER.diagnosis);
     assert.deepEqual(run.posts, [debugMessage(ANSWER)]);
+    assert.equal(debugMessage(ANSWER).split('\n\n')[0], 'Status: diagnosis found; no fix proposed; no work underway.');
     assert.equal(
       run.posts[0],
-      'Diagnosis: DIAGNOSIS-TEXT the router picked change\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nNext steps:\n- NEXT-A',
+      'Status: diagnosis found; no fix proposed; no work underway.\n\nDiagnosis: DIAGNOSIS-TEXT the router picked change\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nNext steps:\n- NEXT-A',
     );
     assert.equal(run.existed, true);
     assert.equal(existsSync(run.cwd!), false, 'worktree removed');
@@ -160,6 +161,7 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
       `${FIX.description}\n\nDiagnosis: ${ANSWER.diagnosis}\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nDebugged thread: ${THREAD.channel}/${THREAD.threadTs}`,
     );
     assert.ok(logTexts(task).includes('filed by factory-debug'));
+    assert.ok(run.posts[0]!.startsWith(`Status: diagnosis found; fix proposed as ${id}, just filed — not yet approved, no work underway.\n\nDiagnosis: `));
     assert.equal(existsSync(run.cwd!), false, 'worktree removed');
 
     // The same mention again: the source already has a task.
@@ -170,7 +172,14 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
     assert.equal((await fx.tasks.list()).length, before);
     assert.equal(again.artifact?.taskId, undefined);
     assert.equal(again.artifact?.existing, id);
-    assert.match(again.posts[0]!, new RegExp(`A task for this already exists: ${id}\\.$`, 'm'));
+    assert.ok(again.posts[0]!.startsWith(`Status: diagnosis found; fix proposed as ${id} (filed earlier) — not yet triaged or approved, no work underway.\n\nDiagnosis: `));
+    assert.doesNotMatch(again.posts[0]!, /already exists/);
+
+    // An in-progress task: the header says it is being worked on.
+    await fx.tasks.update(id, { status: 'in-progress' });
+    counter -= 1;
+    const busy = await runStep(okResult({ ...ANSWER, fix: FIX }));
+    assert.ok(busy.posts[0]!.startsWith(`Status: diagnosis found; fix proposed as ${id} (filed earlier) — approved and being worked on.\n\n`));
   });
 
   it('an empty diagnosis aborts; the worktree is removed', async () => {
@@ -196,5 +205,29 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
     assert.ok(run instanceof Error);
     // The worktree of the last mention ts is gone.
     assert.equal(existsSync(worktreePath(fx.home, `thread-${tsPlus(TS2, counter)}`, 'base')), false);
+  });
+});
+
+describe('factory-debug — status header (FACTORY_DEBUG_SPEC.md §4.9)', () => {
+  const head = 'Status: diagnosis found; fix proposed as FAC-9';
+  const earlier = (status: TaskStatus, auto?: boolean): string => debugStatus({ id: 'FAC-9', filed: false, status, ...(auto !== undefined ? { auto } : {}) });
+
+  it('no task state: no fix, no work underway', () => {
+    assert.equal(debugStatus(), 'Status: diagnosis found; no fix proposed; no work underway.');
+  });
+  it('just filed', () => {
+    assert.equal(debugStatus({ id: 'FAC-9', filed: true, status: 'new' }), `${head}, just filed — not yet approved, no work underway.`);
+  });
+  it('maps the status and approval of an existing task', () => {
+    assert.equal(earlier('new'), `${head} (filed earlier) — not yet triaged or approved, no work underway.`);
+    assert.equal(earlier('triaged', true), `${head} (filed earlier) — approved and queued for execution, work not started.`);
+    assert.equal(earlier('triaged', false), `${head} (filed earlier) — triaged, waiting for a person to approve the run, no work underway.`);
+    assert.equal(earlier('triaged'), `${head} (filed earlier) — triaged, waiting for a person to approve the run, no work underway.`);
+    assert.equal(earlier('in-progress'), `${head} (filed earlier) — approved and being worked on.`);
+    assert.equal(earlier('waiting'), `${head} (filed earlier) — paused, waiting for a person in its thread.`);
+    assert.equal(earlier('validation'), `${head} (filed earlier) — pull request open, awaiting review.`);
+    assert.equal(earlier('done'), `${head} (filed earlier) — done, no work underway.`);
+    assert.equal(earlier('blocked'), `${head} (filed earlier) — blocked after a failed run, no work underway.`);
+    assert.equal(earlier('discarded'), `${head} (filed earlier) — discarded, no work underway.`);
   });
 });
