@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { createThreadRunDir } from '../../src/runs/rundir.js';
 import { existingTasksOf, extractStep } from '../../src/steps/extract.js';
 import type { ExistingTask } from '../../src/steps/extract.js';
+import type { RequestsArtifact } from '../../src/steps/extract.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext } from '../../src/types.js';
 import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
-import { dataBlocks, extracted, factoryConfig, fakeProject, makeFixture, scriptedAgents, THREAD, TS1, TS2, TS3 } from '../fixture.js';
+import { dataBlocks, extracted, factoryConfig, fakeProject, makeFixture, request, scriptedAgents, THREAD, TS1, TS2, TS3, TS_UNKNOWN } from '../fixture.js';
 import type { Fixture } from '../fixture.js';
 
 // FACTORY_SPEC §3, §4.2 extract: extract sees the thread's existing tasks, so an answer to one of
@@ -75,5 +76,26 @@ describe('extract — the prompt carries the existing tasks (FACTORY_SPEC §4.2 
     assert.equal(tasks[0]?.waitingSince, '1734300500.000200');
     assert.ok(!prompt.includes('OTHER-THREAD-MARKER'));
     assert.equal(dataBlocks(prompt, 'thread').length, 1);
+  });
+});
+
+describe('extract — the order between requests (FAC-30)', () => {
+  it('after is remapped past a dropped request; forward, self and dropped references are removed', async () => {
+    const run = await createThreadRunDir(fx.home, 'extract-after');
+    const messages = [TS1, TS2, TS3].map((ts) => ({ ts, user: 'U1', text: 'm' }));
+    await run.write('thread', { channel: THREAD.channel, threadTs: THREAD.threadTs, messages } satisfies ThreadArtifact);
+    const agents = scriptedAgents().queue(
+      'extract',
+      extracted(
+        request(TS1, { title: 'A' }),
+        request(TS_UNKNOWN, { title: 'B' }),
+        request(TS2, { title: 'C', after: [0, 1, 2, 3] }),
+        request(TS3, { title: 'D', after: [2, 1] }),
+      ),
+    );
+    const ctx: RunContext = { factory: factoryConfig(fx), project: fakeProject(), channel: fx.channel, thread: { ...THREAD }, tasks: fx.tasks, agents, run, rewinds: 0 };
+    assert.equal((await extractStep.run(ctx)).kind, 'continue');
+    const { requests } = await run.read<RequestsArtifact>('requests');
+    assert.deepEqual(requests.map((r) => [r.title, r.after]), [['A', undefined], ['C', [0]], ['D', [1]]]);
   });
 });

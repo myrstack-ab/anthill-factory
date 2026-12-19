@@ -29,6 +29,7 @@ The tasks already filed from this thread, as a JSON array (`id`, `title`, `statu
 - `title`: one line, at most 80 characters, naming the change.
 - `type`: `bug` (something behaves wrongly), `feature` (new behaviour), or `tweak` (a small adjustment to existing behaviour, copy or appearance).
 - `description`: what was asked, in the requester's terms, with the relevant quotes from the thread. Include later messages that clarify or narrow the request.
+- `after` (optional): positions (0-based, in this list) of earlier requests that must be finished first.
 
 Rules:
 - A request is either a change a person asks for in the project, or a question about the project that its files (source, docs, config) could answer and that is meant for the bot. "How big is the button and when does the user see it?" is a question, listed. "Can we make the button bigger?" is a change request, listed.
@@ -41,6 +42,9 @@ Rules:
 - Only a change nobody has a task for yet is a new request, even when it is posted while a task is waiting.
 - Two messages asking for the same change are one request.
 - A message asking for two unrelated changes is two requests with the same `sourceTs`.
+- Prefer one task when the parts rely on a concept that does not exist yet or cannot ship separately: one broader request, not several.
+- Split only into parts that can be shipped on their own.
+- When one part builds on another, list the earlier part's 0-based position in `requests` in `after` (for example `"after": [0]`). Only earlier positions are allowed. Leave `after` out when the parts are independent.
 - Do not invent requests and do not add requirements nobody stated.
 - When the thread holds no request, return an empty `requests` list. That is a normal result.
 

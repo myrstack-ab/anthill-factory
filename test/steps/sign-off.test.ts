@@ -597,6 +597,20 @@ describe('createSignOffGate — resume (FACTORY_SPEC §4.5)', () => {
     assert.equal(await r.ctx.work!.filled('signoff-plan'), false);
   });
 
+  it('a message naming another task is not an answer (FAC-30)', async () => {
+    const { r, postedAt } = await posted();
+    const res = await resume(gate, r, [{ ts: tsPlus(postedAt, 1), user: 'U2', text: `<@UBOT> go ${r.taskId === 'FAC-2' ? 'FAC-9' : 'FAC-2'}` }]);
+    assert.equal(res.agents.calls.length, 0);
+    assert.equal(res.result.kind, 'suspend');
+    assert.equal(res.channel.sent.length, 1);
+  });
+
+  it('a message naming this task is an answer (FAC-30)', async () => {
+    const { r, postedAt } = await posted();
+    const res = await resume(gate, r, [{ ts: tsPlus(postedAt, 1), user: 'U2', text: `<@UBOT> go ${r.taskId}` }], decision({ decision: 'approve', by: 'U2', quote: 'go' }));
+    assert.equal(res.agents.calls.length, 1);
+  });
+
   it('no message after postedAt: none without an agent call', async () => {
     const { r, postedAt } = await posted();
     const res = await resume(gate, r, []);

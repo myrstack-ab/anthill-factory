@@ -23,7 +23,7 @@ A JSON array, oldest first: `ts` identifies a message, `user` is its author's id
 {{messages}}
 
 ## How to classify
-Read the messages as a conversation: a later message overrides an earlier one by the same person; anyone in the thread may answer. Only messages that answer this subject count — ignore other requests, other tasks and chatter.
+Read the messages as a conversation: a later message overrides an earlier one by the same person; anyone in the thread may answer. Only messages that answer this subject count — ignore other requests, other tasks and chatter. A message that names another task id is not an answer.
 
 | `decision` | When |
 |---|---|

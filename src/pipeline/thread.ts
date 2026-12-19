@@ -13,7 +13,10 @@ import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
-import { extractStep } from '../steps/extract.js';
+import { existingTasksOf, extractStep } from '../steps/extract.js';
+import { triggerMessage } from '../steps/router.js';
+import type { ThreadArtifact } from '../steps/read-thread.js';
+import { awaitingAnswer, heldMessage, namedTasks, unmetAfter, whichTaskMessage } from './targets.js';
 import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
@@ -45,8 +48,8 @@ export const NOTHING_TO_ACT_ON_MESSAGE = 'Nothing to act on in this thread.';
 export const NO_NEW_REQUESTS_MESSAGE = 'No new requests in this thread: every request here already has a task.';
 
 /** The thread message listing the tasks a thread pipeline filed. */
-export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title'>[]): string {
-  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}`);
+export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title' | 'after'>[]): string {
+  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}${task.after !== undefined && task.after.length > 0 ? ` — after ${task.after.join(', ')}` : ''}`);
   return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
 }
 
@@ -167,6 +170,8 @@ export function createThreadPipeline(
       let retriedTasks: Task[] = [];
       let controller: ControllerArtifact | undefined;
       let shutDown = false;
+      let toStart: string[] | undefined;
+      const notes: string[] = [];
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
         await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
@@ -244,6 +249,44 @@ export function createThreadPipeline(
         };
       }
 
+      // Which tasks this mention starts (FAC-30): the named ones, not an ambiguous group, not held dependents.
+      if (run !== undefined && !shutDown && controller === undefined && ending.kind === 'completed' && filed.length + retried.length > 0) {
+        try {
+          const prefix = deps.factory.taskPrefix;
+          const messages = (await run.read<ThreadArtifact>('thread')).messages;
+          const existing = await existingTasksOf(deps.factory.home, tasks, thread);
+          const named = namedTasks(triggerMessage(messages, options.runTs)?.text ?? '', prefix, existing);
+          if (retried.some((id) => named.includes(id))) {
+            retried = retried.filter((id) => named.includes(id));
+          } else {
+            const pending = awaitingAnswer(existing.filter((t) => retried.includes(t.id)));
+            if (pending.length > 1) {
+              retried = retried.filter((id) => !pending.some((t) => t.id === id));
+              notes.push(whichTaskMessage(pending, prefix));
+            }
+          }
+          const all = await tasks.list();
+          const byId = new Map(all.map((t) => [t.id, t]));
+          const held = new Set<string>();
+          for (const id of [...filed, ...retried]) {
+            const task = byId.get(id);
+            if (task === undefined || named.includes(id)) continue;
+            const unmet = unmetAfter(task, byId);
+            if (unmet.length === 0) continue;
+            held.add(id);
+            const state = unmet.map((u) => `${u} (${byId.get(u)?.status ?? 'missing'})`).join(', ');
+            await tasks.update(id, { status: 'blocked' });
+            await tasks.appendLog(id, `waits for ${state}`);
+            notes.push(heldMessage(id, unmet.map((u) => ({ id: u, status: byId.get(u)?.status ?? 'missing' }))));
+          }
+          toStart = [...filed, ...retried].filter((id) => !held.has(id));
+          retried = retried.filter((id) => !held.has(id));
+          retriedTasks = retriedTasks.filter((t) => retried.includes(t.id));
+        } catch (err) {
+          errors.push(`choose tasks to start: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+
       if (run !== undefined) {
         try {
           await run.write('ending', ending);
@@ -269,6 +312,7 @@ export function createThreadPipeline(
       } else {
         if (filedTasks.length > 0) await post(filedMessage(filedTasks));
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
+        for (const note of notes) await post(note);
       }
 
       const results: TaskRunResult[] = [];
@@ -310,7 +354,7 @@ export function createThreadPipeline(
           await start(resume.taskId, resume.thread, { startAt: resume.startAt, keepResults: resume.keepResults });
         }
       } else {
-        for (const taskId of [...filed, ...retried]) {
+        for (const taskId of toStart ?? [...filed, ...retried]) {
           await start(taskId, thread);
         }
       }
