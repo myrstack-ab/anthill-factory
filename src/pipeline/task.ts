@@ -33,6 +33,7 @@ import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js
 import type { SlotName, WorkDir } from '../work/workdir.js';
 import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
 import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
+import { clearStopMarker, closeRunSignal, openRunSignal, readStopMarker } from '../runs/stop.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -202,6 +203,9 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
     case 'completed':
       return undefined;
     case 'stopped':
+      if (ending.status === 'blocked') {
+        return `${taskId}: stopped at ${ending.step} — ${flat(ending.reason)}. It stays blocked until a controller request resumes it.`;
+      }
       if (ending.status === 'discarded') return `${taskId}: discarded — ${flat(ending.reason)}`;
       if (ending.status === 'validation') return `${taskId}: not revised — ${flat(ending.reason)}`;
       return (
@@ -239,6 +243,7 @@ export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolea
 }
 
 function exitStatus(ending: RunEnding, pr: PrArtifact | undefined, flow?: FlowName): TaskStatus {
+  if (ending.kind === 'stopped' && ending.status === 'blocked') return 'blocked';
   // A revision leaves the pull request open, whatever happens to the run (FAC-24).
   if (flow === 'revision') return 'validation';
   switch (ending.kind) {
@@ -318,10 +323,12 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     await attempt('clear sessions', () => clearSessions(createWorkDir(home, taskId)));
   }
   // What an aborted attempt left uncommitted is kept on its branch: a later run can continue from it.
-  if (input.workspacePath !== undefined && ending.kind === 'aborted' && ending.step !== 'prepare') {
+  if (input.workspacePath !== undefined && (ending.kind === 'aborted' || ending.status === 'blocked') && ending.step !== 'prepare') {
     const path = input.workspacePath;
     await attempt('keep unfinished work', () => commitAll(path, `${taskId}: unfinished work${run !== undefined ? ` of run ${run.n}` : ''}`));
   }
+  // A stop that came too late leaves no marker behind (FAC-28).
+  if (!(ending.kind === 'stopped' && ending.status === 'blocked')) await attempt('clear stop marker', () => clearStopMarker(home, taskId));
   const paths = new Set<string>();
   if (input.workspacePath !== undefined) paths.add(input.workspacePath);
   if (run !== undefined) {
@@ -373,6 +380,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       let ending: RunEnding;
       let logStart: number | undefined;
       activeTasks.add(taskId);
+      const signal = openRunSignal(taskId);
       try {
         let task = await tasks.read(taskId);
         logStart = task.log.length;
@@ -412,12 +420,17 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           run,
           task,
           work,
+          signal,
           ...(order !== undefined ? { order } : {}),
           rewinds: 0,
         };
         ctx = context;
         ending = await runPipeline(steps, context, {
           ...(options.startAt !== undefined ? { startAt: options.startAt } : suspended === undefined ? {} : { startAt: suspended.step }),
+          stopRequested: async () => {
+            const marker = await readStopMarker(deps.factory.home, taskId);
+            return signal.aborted || marker !== undefined ? `stopped by ${marker?.requestedBy ?? 'a controller request'}` : undefined;
+          },
           includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === 'implement' && codeStands(context)),
         });
       } catch (err) {
@@ -431,6 +444,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
 
       const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics });
       activeTasks.delete(taskId);
+      closeRunSignal(taskId);
       return {
         taskId,
         ending,

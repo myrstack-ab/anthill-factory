@@ -406,6 +406,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     deadline: number,
     observe: (message: SDKMessage) => void,
   ): Promise<Attempt> {
+    if (req.signal?.aborted === true) return { kind: 'error', message: STOPPED_MESSAGE };
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
 
@@ -434,6 +435,12 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       timedOut = true;
       controller.abort();
     }, remaining);
+    let stopped = false;
+    const onStop = (): void => {
+      stopped = true;
+      controller.abort();
+    };
+    req.signal?.addEventListener('abort', onStop);
 
     let stderrTail = '';
     const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
@@ -483,14 +490,16 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         }
       }
     } catch (err) {
-      if (aborted === undefined && !timedOut) {
+      if (aborted === undefined && !timedOut && !stopped) {
         const tail = stderrTail.trim();
         return { kind: 'error', message: `agent run failed: ${errorMessage(err)}${tail ? `\n${tail}` : ''}` };
       }
     } finally {
       clearTimeout(timer);
+      req.signal?.removeEventListener('abort', onStop);
     }
 
+    if (stopped) return { kind: 'error', message: STOPPED_MESSAGE };
     if (aborted !== undefined) return { kind: 'abort', reason: aborted.reason };
     if (timedOut) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
     return outcome ?? { kind: 'error', message: 'agent run ended without a result message' };
@@ -559,6 +568,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     },
   };
 }
+
+const STOPPED_MESSAGE = 'stopped by request';
 
 function timeoutMessage(timeoutMs: number): string {
   const minutes = Math.round((timeoutMs / 60_000) * 100) / 100;

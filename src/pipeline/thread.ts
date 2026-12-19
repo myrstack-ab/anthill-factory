@@ -14,6 +14,7 @@ import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
 import { extractStep } from '../steps/extract.js';
+import { isStopped } from '../runs/stop.js';
 import { fileStep, rerunTasksOf } from '../steps/file.js';
 import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
@@ -223,7 +224,7 @@ export function createThreadPipeline(
         } else if (ending.kind === 'stopped' && type !== 'debug') {
           // A stop before filing (no request found) still starts the thread's blocked, waiting and
           // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
-          const again = rerunTasksOf(await tasks.list(), thread);
+          const again = rerunTasksOf(await tasks.list(), thread, (id) => isStopped(deps.factory.home, id));
           if (again.length > 0) {
             retried = again;
             retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));

@@ -7,7 +7,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | Step | Access | Output |
 |---|---|---|
 | `router` | none | `{ type: 'change' \| 'question' \| 'controller' \| 'debug'; reason: string }`; `debug` only in project `anthill-factory` (§4.2) |
-| `controller` | none, extra tools `get_task`, `list_tasks` (read-only, PR state through `gh pr view`), `update_task`, `resume_task`, `shutdown_factory` (posts an "are you sure"; the confirmation is checked by code, §4.2) | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
+| `controller` | none, extra tools `get_task`, `list_tasks` (read-only, PR state through `gh pr view`), `update_task`, `resume_task`, `stop_task` (records a stop of a run in flight; carried out when the agent is done, §4.2), `shutdown_factory` (posts an "are you sure"; the confirmation is checked by code, §4.2) | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
 | `survey` | read (project clone; reads the work directory), reader agents | `{ brief: string; note: string }` (§4.5) |

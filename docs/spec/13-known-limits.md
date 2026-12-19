@@ -22,6 +22,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **A plain re-run starts over.** A later mention or `factory retry` of a
   `blocked` task judges it again, also when it was forced, and builds from the
   base branch. To continue from the last run's code, ask the Controller again.
+- **A stop reaches a run in another process at its next step.** A controller stop interrupts an agent call at once only when the run is in the listener process; a run started by `factory retry` or `factory run` ends at its next step boundary.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records

@@ -1,5 +1,6 @@
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -24,14 +25,14 @@ interface Rig {
   fx: Fixture;
   ctx: TaskRunContext;
   session: ControllerSession;
-  call(tool: 'get_task' | 'update_task' | 'resume_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  call(tool: 'get_task' | 'update_task' | 'resume_task' | 'stop_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
 async function rig(label: string, keys = ['FAC-1']): Promise<Rig> {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   const ctx = await newRun(fx);
-  const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map() };
+  const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map(), stops: new Map() };
   const tools = createControllerTools(ctx, session);
   return {
     fx,
@@ -324,15 +325,15 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task and shutdown_factory', async () => {
+  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task and shutdown_factory', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'shutdown_factory']);
-    assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], costUsd: 0.01 });
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'shutdown_factory']);
+    assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
 
   it('an agent abort drops recorded resumes and names the changes already made', async () => {
@@ -469,7 +470,7 @@ describe('controller — list_tasks (FAC-25)', () => {
     const fx = await makeFixture(label);
     fixtures.push(fx);
     const ctx = await newRun(fx);
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map() };
     const tool = createControllerTools(ctx, session, { pullRequestStatus: reader }).find((t) => t.name === 'list_tasks')!;
     const mk = (title: string, st: Task['status'], project = 'fake') =>
       fx.tasks.create({ title, type: 'tweak', project, source: 'manual', description: 'd', status: st });
@@ -546,7 +547,7 @@ describe('controller — shutdown_factory (FAC-29)', () => {
     const fx = await makeFixture(label);
     fixtures.push(fx);
     const ctx = await newRun(fx);
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'shut it down', updates: [], resumes: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'shut it down', updates: [], resumes: new Map(), stops: new Map() };
     let calls = 0;
     const tools = createControllerTools(ctx, session, withShutdown ? { shutdown: async () => void calls++ } : {});
     const tool = tools.find((t) => t.name === 'shutdown_factory')!;
@@ -567,5 +568,94 @@ describe('controller — shutdown_factory (FAC-29)', () => {
     assert.equal(r.result.isError, true);
     assert.deepEqual(postTexts(r.fx), []);
     assert.equal(await readShutdown(r.fx.home, THREAD), undefined);
+  });
+});
+
+describe('controller — stop_task (FAC-28)', () => {
+  it('records a live task in the session', async () => {
+    const r = await rig('ctl-stop-ok');
+    activeTasks.add('FAC-1');
+    try {
+      const result = await r.call('stop_task', { key: 'fac-1' });
+      assert.equal(result.isError, false, result.text);
+      assert.match(result.text, /FAC-1: recorded/);
+      assert.deepEqual(r.session.stops.get('FAC-1'), { taskId: 'FAC-1', requestedBy: 'U9', request: 'the request' });
+      const resume = await r.call('resume_task', { key: 'FAC-1', step: 'judge' });
+      assert.equal(resume.isError, true);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+
+  it('refuses a key not named, unknown or malformed', async () => {
+    const r = await rig('ctl-stop-keys', ['FAC-2']);
+    activeTasks.add('FAC-1');
+    try {
+      const unnamed = await r.call('stop_task', { key: 'FAC-1' });
+      assert.equal(unnamed.isError, true);
+      assert.match(unnamed.text, /not named in the request/);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+    assert.match((await r.call('stop_task', { key: 'FAC-99' })).text, /task not found/);
+    assert.match((await r.call('stop_task', { key: 'nope' })).text, /not a task key/);
+    assert.equal(r.session.stops.size, 0);
+  });
+
+  it('refuses a task with no run in flight', async () => {
+    const r = await rig('ctl-stop-idle');
+    const result = await r.call('stop_task', { key: 'FAC-1' });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /no run in flight/);
+    assert.equal(r.session.stops.size, 0);
+  });
+
+  it('refuses a done, discarded or validation task', async () => {
+    const r = await rig('ctl-stop-finished');
+    activeTasks.add('FAC-1');
+    try {
+      for (const status of ['done', 'discarded', 'validation'] as const) {
+        await setup(r, { status });
+        const result = await r.call('stop_task', { key: 'FAC-1' });
+        assert.equal(result.isError, true, status);
+        assert.match(result.text, new RegExp(`is ${status}: it is finished`));
+      }
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+
+  it('refuses a task with a resume recorded', async () => {
+    const r = await rig('ctl-stop-resume');
+    await setup(r, { status: 'blocked' });
+    assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge' })).isError, false);
+    activeTasks.add('FAC-1');
+    try {
+      assert.match((await r.call('stop_task', { key: 'FAC-1' })).text, /resume recorded/);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+
+  it('an agent abort applies no stop', async () => {
+    const fx = await makeFixture('ctl-stop-abort');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const agents = scriptedAgents();
+    ctx.agents = agents;
+    ctx.mentionTs = TS1;
+    await ctx.run.write('thread', { channel: THREAD.channel, threadTs: THREAD.threadTs, messages: [{ ts: TS1, user: 'U7', text: 'stop FAC-1' }] } satisfies ThreadArtifact);
+    activeTasks.add('FAC-1');
+    try {
+      agents.queue('controller', async (req) => {
+        await (req.tools as SdkTool[]).find((t) => t.name === 'stop_task')!.handler({ key: 'FAC-1' }, {});
+        return { kind: 'abort', reason: 'gave up' };
+      });
+      const result = await controllerStep.run(ctx);
+      assert.equal(result.kind, 'abort');
+      assert.equal(existsSync(join(createWorkDir(fx.home, 'FAC-1').path, 'stopped.json')), false);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
   });
 });

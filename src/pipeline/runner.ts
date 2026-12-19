@@ -15,6 +15,8 @@ export interface RunPipelineOptions {
   startAt?: string;
   /** Whether a step runs; evaluated just before each step. Default: every step. A step it excludes is not run and gets no timeline entry. */
   includes?: (step: Step) => boolean;
+  /** Returns the reason when a stop is requested (FAC-28); asked before and after each step. */
+  stopRequested?: () => Promise<string | undefined>;
 }
 
 /**
@@ -79,6 +81,10 @@ async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics, opt
       index += 1;
       continue;
     }
+    if (options.stopRequested !== undefined) {
+      const reason = await options.stopRequested();
+      if (reason !== undefined) return { kind: 'stopped', step: step.name, reason, status: 'blocked' };
+    }
     last = step.name;
     const startedAt = new Date().toISOString();
     const t0 = performance.now();
@@ -89,6 +95,14 @@ async function runSteps(steps: Step[], ctx: RunContext, metrics: RunMetrics, opt
       result = await step.run(ctx);
     } catch (err) {
       result = { kind: 'abort', reason: `harness error in ${step.name}`, detail: errorText(err) };
+    }
+
+    if (options.stopRequested !== undefined) {
+      const reason = await options.stopRequested();
+      const finished =
+        (result.kind === 'continue' && index === steps.length - 1) ||
+        (result.kind === 'stop' && (result.status === 'discarded' || result.status === 'validation'));
+      if (reason !== undefined && !finished) result = { kind: 'stop', reason, status: 'blocked' };
     }
 
     metrics.endStep(step.name);

@@ -6,13 +6,15 @@ import { join } from 'node:path';
 
 import type { PullRequestStatus } from '../../src/git/github.js';
 
+import { createTaskPipeline } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
 import { openRunDir } from '../../src/runs/rundir.js';
-import type { SdkTool } from '../../src/types.js';
+import type { SdkTool, Step } from '../../src/types.js';
 import { readOrder, readQuestion } from '../../src/work/order.js';
 import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
 import {
+  appendThread,
   applyChange,
   commitToOrigin,
   dataBlocks,
@@ -543,5 +545,88 @@ describe('controller — a status report (FAC-25)', () => {
     assert.deepEqual(result.tasks, []);
     assert.deepEqual(await fx.tasks.list(), before);
     assert.match(postTexts(fx).at(-1) ?? '', /REPORT FAC-1/);
+  });
+});
+
+describe('controller — stopping a run (FAC-28)', () => {
+  /** FAC-1's run holds at `judge` until it is stopped; `plan` records that it ran. */
+  async function holding(label: string) {
+    const { fx, agents } = await afterDeclined(label, 'stop FAC-1');
+    const deps = pipelineDeps(fx, agents);
+    const ran: string[] = [];
+    let first = true;
+    let started!: () => void;
+    const hasStarted = new Promise<void>((resolve) => (started = resolve));
+    const steps: Step[] = [
+      {
+        name: 'judge',
+        async run(ctx) {
+          ran.push('judge');
+          if (!first) return { kind: 'continue' };
+          first = false;
+          started();
+          await new Promise<void>((resolve) => {
+            if (ctx.signal?.aborted === true) resolve();
+            ctx.signal?.addEventListener('abort', () => resolve());
+            setTimeout(resolve, 10_000).unref();
+          });
+          return { kind: 'continue' };
+        },
+      },
+      { name: 'plan', async run() { ran.push('plan'); return { kind: 'continue' }; } },
+    ];
+    const taskPipeline = createTaskPipeline(deps, steps);
+    const pipeline = createThreadPipeline(deps, undefined, taskPipeline);
+    const inflight = taskPipeline.run('FAC-1', THREAD);
+    await hasStarted;
+    agents.queue('router', okResult({ type: 'controller', reason: 'stop' })).queue('controller', controlling([['stop_task', { key: 'FAC-1' }]], 'Stopping FAC-1.'));
+    const asked = await pipeline.run(THREAD, { runTs: TS2 });
+    return { fx, agents, deps, ran, taskPipeline, pipeline, inflight, asked };
+  }
+
+  it('stops the run in flight at its step and sets the task to blocked, logging the requester', async () => {
+    const { fx, ran, inflight, asked } = await holding('ctl-stop-run');
+    const run = await inflight;
+    assert.equal(asked.harnessError, false, JSON.stringify(asked));
+    assert.equal(run.ending.kind, 'stopped');
+    assert.equal(run.ending.status, 'blocked');
+    assert.deepEqual(ran, ['judge'], 'the later step did not run');
+    const task = await fx.tasks.read('FAC-1');
+    assert.equal(task.status, 'blocked');
+    assert.ok(existsSync(join(createWorkDir(fx.home, 'FAC-1').path, 'stopped.json')));
+    assert.ok(logTexts(task).some((l) => l === 'controller: run stopped, task blocked, asked by U2'), logTexts(task).join('\n'));
+    assert.ok(postTexts(fx).some((p) => p.includes('- Stopping FAC-1')));
+    assert.ok(postTexts(fx).some((p) => p.includes('FAC-1: stopped at judge') && p.includes('stays blocked')));
+  });
+
+  it('stays blocked: a later mention, a retry and a run start no work; the run stops before its first step', async () => {
+    const { fx, agents, ran, taskPipeline, pipeline, inflight } = await holding('ctl-stop-stays');
+    await inflight;
+    await appendThread(fx, { ts: TS3, user: 'U3', text: 'any news?' });
+    agents.queue('router', okResult({ type: 'change', reason: 'chatter' })).queue('extract', extracted());
+    const later = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.deepEqual(later.retried, []);
+    assert.equal(later.tasks.length, 0);
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'blocked');
+
+    const again = await taskPipeline.run('FAC-1', THREAD);
+    assert.equal(again.ending.kind, 'stopped');
+    assert.equal(again.ending.status, 'blocked');
+    assert.equal(again.ending.step, 'judge');
+    assert.deepEqual(ran, ['judge'], 'no step ran');
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'blocked');
+  });
+
+  it('a later controller request resumes it through resume_task: the marker goes and the run starts', async () => {
+    const { fx, agents, ran, pipeline, inflight } = await holding('ctl-stop-resume');
+    await inflight;
+    await appendThread(fx, { ts: TS3, user: 'U3', text: 'resume FAC-1' });
+    agents.queue('router', okResult({ type: 'controller', reason: 'resume' })).queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge' }]], 'Resuming.'));
+    const result = await pipeline.run(THREAD, { runTs: TS3 });
+    assert.equal(result.harnessError, false, JSON.stringify(result));
+    assert.equal(existsSync(join(createWorkDir(fx.home, 'FAC-1').path, 'stopped.json')), false);
+    assert.deepEqual(ran, ['judge', 'judge', 'plan']);
+    assert.equal(result.tasks[0]?.ending.kind, 'completed', JSON.stringify(result.tasks[0]?.ending));
+    assert.ok(logTexts(await fx.tasks.read('FAC-1')).some((l) => l.startsWith('controller: run from judge')));
   });
 });

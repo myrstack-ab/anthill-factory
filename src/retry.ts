@@ -4,6 +4,7 @@ import type { Channel, ThreadRef } from './channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from './config.js';
 import { createTaskPipeline } from './pipeline/task.js';
 import type { TaskRunResult } from './pipeline/task.js';
+import { isStopped } from './runs/stop.js';
 import { parseTaskSource } from './steps/file.js';
 import { createTaskStore } from './tasks/store.js';
 import type { TaskStore } from './tasks/store.js';
@@ -79,6 +80,9 @@ export async function runRetry(taskId: string, deps: RetryDeps): Promise<RetryRe
   const task = await tasks.read(taskId);
   if (!RETRY_STATUSES.includes(task.status)) {
     return refused(`retry: ${task.id} has status ${task.status}; only a blocked, triaged or waiting task can be retried`);
+  }
+  if (isStopped(factory.home, task.id)) {
+    return refused(`retry: ${task.id} was stopped by a controller request; resume it with a controller request`);
   }
   const source = parseTaskSource(task.source);
   if (source === undefined) return refused(`retry: ${task.id} has no source thread (source: ${task.source})`);
