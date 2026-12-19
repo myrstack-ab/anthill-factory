@@ -17,7 +17,8 @@ export interface ListenerChild {
   kill(): void;
 }
 
-export type SpawnListener = () => ListenerChild;
+/** `afterUpdate` is set for the listener respawned after a self-update drain (FAC-37). */
+export type SpawnListener = (options?: { afterUpdate?: boolean }) => ListenerChild;
 
 /** The clock and timers the supervisor and the watch loop use. */
 export interface Timers {
@@ -51,8 +52,9 @@ export function backoffMs(consecutiveCrashes: number): number {
  * Spawns the real listener: `node --import tsx src/cli.ts slack --config <file>` from the
  * checkout root, sharing the terminal, with an IPC channel.
  */
-export function spawnListenerProcess(root: string, configFile: string): ListenerChild {
-  return spawnChildProcess(root, ['src/cli.ts', 'slack', '--config', configFile]);
+export function spawnListenerProcess(root: string, configFile: string, options?: { afterUpdate?: boolean }): ListenerChild {
+  const env = options?.afterUpdate === true ? { ...process.env, FACTORY_LISTENER_RESTART: 'update' } : undefined;
+  return spawnChildProcess(root, ['src/cli.ts', 'slack', '--config', configFile], env);
 }
 
 /**
@@ -158,6 +160,8 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
   let startedAt = 0;
   let exitRequested = false;
   let drainPending = false;
+  let drainForRestart = false;
+  let afterUpdateNext = false;
   let stopped = false;
   let restartTimer: unknown;
   let drainTimer: unknown;
@@ -181,7 +185,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
   const sendDrain = (target: ListenerChild): void => {
     drainPending = false;
     try {
-      if (!target.send({ type: 'drain' })) log('could not send drain: the listener IPC channel is closed');
+      if (!target.send(drainForRestart ? { type: 'drain', restart: true } : { type: 'drain' })) log('could not send drain: the listener IPC channel is closed');
     } catch (err) {
       log(`could not send drain — ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -246,7 +250,8 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     exitRequested = false;
     ready = false;
     startedAt = timers.now();
-    const started = options.spawn();
+    const started = afterUpdateNext ? options.spawn({ afterUpdate: true }) : options.spawn();
+    afterUpdateNext = false;
     child = started;
     log(`listener started${started.pid === undefined ? '' : ` (pid ${started.pid})`}`);
     started.onMessage((message) => {
@@ -281,6 +286,8 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
       cancelRestart();
       if (child === undefined) return Promise.resolve();
       const exited = waitForExit();
+      drainForRestart = true;
+      afterUpdateNext = true;
       requestDrain();
       return exited;
     },
@@ -290,6 +297,7 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
       cancelRestart();
       if (child === undefined) return Promise.resolve();
       const exited = waitForExit();
+      drainForRestart = false;
       if (drain) requestDrain();
       return exited;
     },

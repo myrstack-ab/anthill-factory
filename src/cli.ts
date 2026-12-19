@@ -15,6 +15,7 @@ import {
   createSlackTokenChannel,
   deferredMentionsPath,
   isDrainMessage,
+  isRestartDrain,
   readSlackTokens,
   takeDeferredMentions,
 } from './channel/slack.js';
@@ -29,6 +30,8 @@ import { createTaskStore } from './tasks/store.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { IssuePoller } from './intake/github-issues.js';
 import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues } from './git/issues.js';
+import { announce, offlineAnnouncements, onlineAnnouncements } from './channel/presence.js';
+import { stopListener } from './listener-stop.js';
 import { realTimers } from './watch/supervisor.js';
 import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
 
@@ -374,38 +377,31 @@ async function slackCommand(args: string[]): Promise<number> {
     pollers.push(startIssuePolling(importer, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
   }
 
+  await announce(listener.channel, onlineAnnouncements(factory.slack.channels, projects, process.env), logErr);
+
   // Started by `factory watch` with an IPC channel (WATCH_SPEC.md §2).
   const parent = process.send === undefined ? undefined : process;
   void sendToParent({ type: 'ready' });
 
-  const reason = await new Promise<'signal' | 'drain'>((done) => {
+  const reason = await new Promise<'signal' | 'drain' | 'restart'>((done) => {
     stopWithoutParent = () => done('signal');
     process.once('SIGINT', () => done('signal'));
     process.once('SIGTERM', () => done('signal'));
     parent?.on('message', (message: unknown) => {
-      if (isDrainMessage(message)) done('drain');
+      if (isDrainMessage(message)) done(isRestartDrain(message) ? 'restart' : 'drain');
     });
   });
 
-  if (reason === 'drain') {
-    out(
-      `draining${listener.queue.pending > 0 ? ` — the run in flight finishes, queued mentions are deferred (${listener.queue.pending} running or queued)` : ''}`,
-    );
-    for (const poller of pollers) await poller.stop();
-    await listener.drain();
-    const deferred = dispatcher.drain();
-    for (const job of deferred) await appendDeferredTask(deferredTasksFile, job);
-    if (deferred.length > 0) out(`deferred ${deferred.length} queued task(s) → ${deferredTasksFile}`);
-    await dispatcher.idle();
-    out('drained');
-    await sendToParent({ type: 'drained' });
-  } else {
-    out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
-    for (const poller of pollers) await poller.stop();
-    await listener.stop();
-    await listener.queue.idle();
-    await dispatcher.idle();
-  }
+  await stopListener(reason, {
+    listener,
+    pollers,
+    dispatcher,
+    deferTask: (job) => appendDeferredTask(deferredTasksFile, job),
+    deferredTasksFile,
+    out,
+    sendToParent,
+    announceOffline: () => announce(listener.channel, offlineAnnouncements(factory.slack.channels), logErr),
+  });
   if (process.connected) process.disconnect?.();
   return 0;
 }

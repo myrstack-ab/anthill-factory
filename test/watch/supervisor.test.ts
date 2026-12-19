@@ -17,6 +17,7 @@ interface Harness {
   supervisor: ListenerSupervisor;
   timers: FakeTimers;
   children: FakeChild[];
+  spawnOptions: unknown[];
   logs: string[];
   fatal: number[];
   shutdowns: number[];
@@ -27,11 +28,13 @@ interface Harness {
 function makeSupervisor(): Harness {
   const timers = new FakeTimers();
   const children: FakeChild[] = [];
+  const spawnOptions: unknown[] = [];
   const logs: string[] = [];
   const fatal: number[] = [];
   const shutdowns: number[] = [];
   const supervisor = createListenerSupervisor({
-    spawn: () => {
+    spawn: (options) => {
+      spawnOptions.push(options);
       const child = new FakeChild(1000 + children.length);
       children.push(child);
       return child;
@@ -45,6 +48,7 @@ function makeSupervisor(): Harness {
     supervisor,
     timers,
     children,
+    spawnOptions,
     logs,
     fatal,
     shutdowns,
@@ -86,7 +90,7 @@ describe('listener supervisor (WATCH_SPEC §2, §5)', () => {
 
     assert.deepEqual(child.sent, [], 'no drain before ready');
     child.say({ type: 'ready' });
-    assert.deepEqual(child.sent, [{ type: 'drain' }]);
+    assert.deepEqual(child.sent, [{ type: 'drain', restart: true }]);
     child.say({ type: 'drained' });
     assert.equal(await settled(drained), false, 'drain resolves on exit, not on the drained message');
 
@@ -95,10 +99,34 @@ describe('listener supervisor (WATCH_SPEC §2, §5)', () => {
     assert.equal(h.supervisor.running, false);
     assert.equal(h.timers.pending, 0, 'no restart scheduled');
     assert.equal(h.children.length, 1);
-    assert.deepEqual(child.sent, [{ type: 'drain' }], 'drain sent exactly once');
+    assert.deepEqual(child.sent, [{ type: 'drain', restart: true }], 'drain sent exactly once');
 
     h.supervisor.start();
     assert.equal(h.children.length, 2, 'start after a drain spawns the listener again');
+  });
+
+  it('drain marks a restart and the next spawn afterUpdate; a crash respawn does not (FAC-37)', () => {
+    const h = makeSupervisor();
+    h.supervisor.start();
+    h.child().say({ type: 'ready' });
+    void h.supervisor.drain();
+    assert.deepEqual(h.child().sent, [{ type: 'drain', restart: true }]);
+    h.child().exit(0);
+    h.supervisor.start();
+    assert.deepEqual(h.spawnOptions[1], { afterUpdate: true });
+    h.child().exit(1);
+    h.timers.advance(BACKOFF_MAX_MS);
+    assert.equal(h.children.length, 3);
+    assert.equal(h.spawnOptions[2], undefined);
+  });
+
+  it('stop with drain sends a plain drain; the first start has no afterUpdate (FAC-37)', () => {
+    const h = makeSupervisor();
+    h.supervisor.start();
+    assert.equal(h.spawnOptions[0], undefined);
+    h.child().say({ type: 'ready' });
+    void h.supervisor.stop({ drain: true });
+    assert.deepEqual(h.child().sent, [{ type: 'drain' }]);
   });
 
   it('drain to a listener that is already ready is sent at once', () => {
@@ -106,7 +134,7 @@ describe('listener supervisor (WATCH_SPEC §2, §5)', () => {
     h.supervisor.start();
     h.child().say({ type: 'ready' });
     void h.supervisor.drain();
-    assert.deepEqual(h.child().sent, [{ type: 'drain' }]);
+    assert.deepEqual(h.child().sent, [{ type: 'drain', restart: true }]);
   });
 
   it('a drain requested before ready resolves when the listener exits without becoming ready', async () => {

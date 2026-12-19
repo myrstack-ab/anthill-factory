@@ -157,6 +157,8 @@ input nothing new starts (an accepted deadlock) until someone answers or discard
 and each read-only step works in its own git worktree. One line per mention and per finished task run
 goes to stdout. Ctrl+C stops listening.
 
+When the listener has started it posts `factory online. Listening to slack messages and Github issues` in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `factory offline` after the work in flight has finished. A failed post is logged and does not stop anything.
+
 ```
 npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
 ```
@@ -359,7 +361,7 @@ channel. Only one watch runs per factory home (`<home>/watch/watch.lock`). A cha
 
 Stopping: Ctrl+C stops checking, lets the listener finish its run and queued mentions, and exits
 0; a second Ctrl+C kills the listener and exits 1. SIGTERM to the watch alone drains the
-listener, then exits 0. The full contract is [WATCH_SPEC.md](WATCH_SPEC.md).
+listener, then exits 0. Both post `factory offline` in the project channels; a self-update restart posts neither the offline nor the online message. The full contract is [WATCH_SPEC.md](WATCH_SPEC.md).
 
 Web server: the watch also runs a small Fastify server as a second child process. For now it
 answers `GET /hello` and serves a read-only dashboard: open `http://127.0.0.1:4280/` to see Ongoing and
