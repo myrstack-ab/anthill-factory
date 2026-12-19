@@ -126,7 +126,7 @@ Source: `src/steps/factory-debug.ts`, created by `createFactoryDebugStep({ remot
    | Case | Header after `Status: diagnosis found;` |
    |---|---|
    | no `fix` | `no fix proposed; no work underway.` |
-   | task filed now | `fix proposed as <ID>, just filed — not yet approved, no work underway.` |
+   | task filed now | `fix proposed as <ID>, just filed — queued to run now; the judge decides whether it needs a person's approval (I'll say so in this thread if it does), unless a later message in this thread says otherwise.` |
    | existing, `new` | `fix proposed as <ID> (filed earlier) — not yet triaged or approved, no work underway.` |
    | existing, `triaged` and `auto: true` | `… — approved and queued for execution, work not started.` |
    | existing, `triaged`, `auto` not true | `… — triaged, waiting for a person to approve the run, no work underway.` |
@@ -136,6 +136,11 @@ Source: `src/steps/factory-debug.ts`, created by `createFactoryDebugStep({ remot
    | existing, `done` | `… — done, no work underway.` |
    | existing, `blocked` | `… — blocked after a failed run, no work underway.` |
    | existing, `discarded` | `… — discarded, no work underway.` |
+
+   The header for a task filed now is posted before the thread pipeline decides what to start (§5), so it
+   promises only what follows: the run is queued and the judge decides on approval. When the judge sets
+   `auto: no`, the task run ends with `<ID>: filed, not implemented automatically — <reason>` in the thread
+   (`taskEndingMessage`); a task held by `after` dependencies or a full dispatcher posts its own note.
 
    There is no "already exists" line; the header names the existing task. The step returns `continue`.
 

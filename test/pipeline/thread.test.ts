@@ -1647,7 +1647,7 @@ describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () =
     assert.deepEqual(taskPipeline.ran, ['FAC-1']);
     const posts = postTexts(fx);
     assert.equal(posts.length, 2);
-    assert.match(at(posts, 0), /^Status: diagnosis found; fix proposed as FAC-1, just filed — not yet approved, no work underway\.\n\nDiagnosis: DIAGNOSIS-MARKER-4/);
+    assert.ok(at(posts, 0).startsWith("Status: diagnosis found; fix proposed as FAC-1, just filed — queued to run now; the judge decides whether it needs a person's approval (I'll say so in this thread if it does), unless a later message in this thread says otherwise.\n\nDiagnosis: DIAGNOSIS-MARKER-4"));
     assert.equal(at(posts, 1), filedMessage([{ id: 'FAC-1', type: 'bug', title: fix.title }]));
   });
 

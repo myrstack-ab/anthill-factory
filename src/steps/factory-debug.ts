@@ -90,7 +90,7 @@ export interface DebugTaskState {
 export function debugStatus(state?: DebugTaskState): string {
   if (state === undefined) return 'Status: diagnosis found; no fix proposed; no work underway.';
   const head = `Status: diagnosis found; fix proposed as ${state.id}`;
-  if (state.filed) return `${head}, just filed — not yet approved, no work underway.`;
+  if (state.filed) return `${head}, just filed — queued to run now; the judge decides whether it needs a person\'s approval (I\'ll say so in this thread if it does), unless a later message in this thread says otherwise.`;
   const earlier = `${head} (filed earlier) —`;
   switch (state.status) {
     case 'new':

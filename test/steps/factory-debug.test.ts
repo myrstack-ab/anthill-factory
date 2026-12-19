@@ -161,7 +161,7 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
       `${FIX.description}\n\nDiagnosis: ${ANSWER.diagnosis}\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nDebugged thread: ${THREAD.channel}/${THREAD.threadTs}`,
     );
     assert.ok(logTexts(task).includes('filed by factory-debug'));
-    assert.ok(run.posts[0]!.startsWith(`Status: diagnosis found; fix proposed as ${id}, just filed — not yet approved, no work underway.\n\nDiagnosis: `));
+    assert.ok(run.posts[0]!.startsWith(`Status: diagnosis found; fix proposed as ${id}, just filed — queued to run now; the judge decides whether it needs a person's approval (I'll say so in this thread if it does), unless a later message in this thread says otherwise.\n\nDiagnosis: `));
     assert.equal(existsSync(run.cwd!), false, 'worktree removed');
 
     // The same mention again: the source already has a task.
@@ -216,7 +216,9 @@ describe('factory-debug — status header (FACTORY_DEBUG_SPEC.md §4.9)', () => 
     assert.equal(debugStatus(), 'Status: diagnosis found; no fix proposed; no work underway.');
   });
   it('just filed', () => {
-    assert.equal(debugStatus({ id: 'FAC-9', filed: true, status: 'new' }), `${head}, just filed — not yet approved, no work underway.`);
+    const filed = debugStatus({ id: 'FAC-9', filed: true, status: 'new' });
+    assert.ok(!filed.includes('no work underway') && !filed.includes('not yet approved'));
+    assert.equal(debugStatus({ id: 'FAC-9', filed: true, status: 'new' }), `${head}, just filed — queued to run now; the judge decides whether it needs a person's approval (I'll say so in this thread if it does), unless a later message in this thread says otherwise.`);
   });
   it('maps the status and approval of an existing task', () => {
     assert.equal(earlier('new'), `${head} (filed earlier) — not yet triaged or approved, no work underway.`);
