@@ -3,6 +3,7 @@ import { callAgent, dataBlock, projectVars, taskBlock } from '../agents/prompt.j
 import { readerModel } from '../config.js';
 import { metricsSummary } from '../metrics.js';
 import type { RunContext, Step, StepResult } from '../types.js';
+import { removeWorktree, repoPath } from '../git/workspace.js';
 import { cloneAtBase } from './judge.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -60,14 +61,19 @@ export function createInvestigateStep(options: { remote?: string } = {}): Step {
       }
 
       const clone = await cloneAtBase(ctx, options.remote);
-      const called = await callAgent(ctx, {
-        step: 'investigate',
-        access: 'read',
-        cwd: clone,
-        readers: { model: readerModel(ctx.factory) },
-        schema: investigateSchema,
-        vars: { ...projectVars(ctx.project), task: question },
-      });
+      let called: Awaited<ReturnType<typeof callAgent<z.infer<typeof investigateSchema>>>>;
+      try {
+        called = await callAgent(ctx, {
+          step: 'investigate',
+          access: 'read',
+          cwd: clone,
+          readers: { model: readerModel(ctx.factory) },
+          schema: investigateSchema,
+          vars: { ...projectVars(ctx.project), task: question },
+        });
+      } finally {
+        if (!ctx.task) await removeWorktree(repoPath(ctx.factory.home, ctx.project.name), clone);
+      }
       if (!called.ok) return called.result;
 
       const answer = called.output.answer.trim();

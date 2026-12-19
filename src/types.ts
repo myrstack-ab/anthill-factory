@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -39,7 +39,10 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
     'gates', 'prove', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
+  revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
 };
+/** How often a failed check sends a revision back to `revise` (FAC-24). */
+export const REVISION_ROUNDS = 2;
 /** The flow of a task with none recorded. */
 export const DEFAULT_FLOW: FlowName = 'solution';
 
@@ -58,7 +61,7 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
 }
 
 /** The request types the router picks between (FACTORY_SPEC §4.2). */
-export const REQUEST_TYPES = ['change', 'question', 'controller'] as const;
+export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug'] as const;
 export type RequestType = (typeof REQUEST_TYPES)[number];
 /** The type of a request the router could not classify. */
 export const DEFAULT_REQUEST_TYPE: RequestType = 'change';
@@ -67,6 +70,7 @@ export const SEQUENCES: Readonly<Record<RequestType, readonly string[]>> = {
   change: ['read-thread', 'router', 'extract', 'file'],
   question: ['read-thread', 'router', 'investigate'],
   controller: ['read-thread', 'router', 'controller'],
+  debug: ['read-thread', 'router', 'factory-debug'],
 };
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
@@ -117,7 +121,7 @@ export type StepResult =
       kind: 'stop';
       reason: string;
       /** The status the exit routine sets instead of `triaged` (ROUTE_SPEC §7). */
-      status?: 'discarded';
+      status?: 'discarded' | 'validation';
     }
   | { kind: 'abort'; reason: string; detail?: string }
   | {
@@ -147,7 +151,7 @@ export interface RunEnding {
   reason: string;
   detail?: string;
   /** A stopped run whose step asked for this status (`stop` with `status`). */
-  status?: 'discarded';
+  status?: 'discarded' | 'validation';
 }
 
 export interface RunContext {
@@ -223,6 +227,8 @@ export interface AgentRequest<T> {
   session?: { id: string; resume: boolean };
   /** Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). Needs `cwd`. */
   readers?: { model: string };
+  /** The shell may run only read-only git commands (FAC-24). */
+  gitReadOnly?: boolean;
 }
 
 /**

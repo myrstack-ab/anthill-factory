@@ -360,3 +360,17 @@ describe('removeWorktree (spec §4.3 exit routine, §6, §7.3)', () => {
     assert.equal(gitOut(again.path, ['rev-parse', '--abbrev-ref', 'HEAD']), `${ws.branch}-2`);
   });
 });
+
+describe('repo lock (FAC-20)', () => {
+  it('concurrent worktree creation and fetches on one clone all succeed', async () => {
+    const results = await Promise.all([
+      freshWorktree(),
+      freshWorktree(),
+      freshWorktree(),
+      ensureClone({ home: fx.home, project: 'fake', repo: 'owner/fake', remote: fx.origin }),
+      ensureClone({ home: fx.home, project: 'fake', repo: 'owner/fake', remote: fx.origin }),
+    ]);
+    assert.equal(results.length, 5);
+    for (const r of results.slice(0, 3) as Workspace[]) assert.ok(existsSync(r.path));
+  });
+});

@@ -73,6 +73,33 @@ export function deniedShellCommand(command: string): string | undefined {
   return undefined;
 }
 
+/** The git subcommands a read-only step may run (FAC-24). */
+export const GIT_READ_COMMANDS: readonly string[] = [
+  'status', 'diff', 'log', 'show', 'blame', 'ls-files', 'grep', 'rev-parse', 'merge-base', 'cat-file', 'shortlog', 'describe',
+];
+
+const GIT_WORD = /(^|[^\w.\/-])git(\.exe)?(?=\s|$)/gi;
+
+/**
+ * Why a command line is refused for a step with read-only git (FAC-24), or undefined when it may run.
+ * Every `git` on the line is checked: a global option before the subcommand (`-C`, `-c`, `--git-dir`,
+ * any `-…`) is refused, and so is any subcommand outside `GIT_READ_COMMANDS`. It is a text rule that
+ * errs towards refusing, not a sandbox.
+ */
+export function deniedGitWrite(command: string): string | undefined {
+  for (const match of command.matchAll(GIT_WORD)) {
+    const rest = command.slice(match.index + match[0].length);
+    const segment = rest.split(/[;&|\n)`]/)[0] ?? '';
+    const first = (segment.trim().split(/\s+/)[0] ?? '').replace(/^["']+|["']+$/g, '');
+    if (first === '') continue;
+    if (first.startsWith('-')) return `git options before the subcommand (${first}) are not available to this step`;
+    if (!GIT_READ_COMMANDS.includes(first)) {
+      return `git ${first} is not available to this step; only ${GIT_READ_COMMANDS.join(', ')} may run`;
+    }
+  }
+  return undefined;
+}
+
 /** True when `target` (absolute, or relative to `cwd`) is `cwd` or lies below it. */
 export function isInside(cwd: string, target: string): boolean {
   const rel = relative(resolve(cwd), resolve(cwd, target));
@@ -103,11 +130,12 @@ export function deniedToolCall(
   input: unknown,
   readRoots: readonly string[] = [],
   writeRoots: readonly string[] = [],
+  options: { gitReadOnly?: boolean } = {},
 ): string | undefined {
   if (typeof input !== 'object' || input === null) return undefined;
   const fields = input as Record<string, unknown>;
   if (typeof fields.command === 'string') {
-    const reason = deniedShellCommand(fields.command);
+    const reason = deniedShellCommand(fields.command) ?? (options.gitReadOnly === true ? deniedGitWrite(fields.command) : undefined);
     if (reason !== undefined) return reason;
   }
   let roots: string[];
@@ -200,7 +228,7 @@ export function createGuardHook(
   cwd: string,
   readRoots: readonly string[] = [],
   writeRoots: readonly string[] = [],
-  options: { readers?: boolean } = {},
+  options: { readers?: boolean; gitReadOnly?: boolean } = {},
 ): HookCallback {
   return async (input) => {
     try {
@@ -210,7 +238,7 @@ export function createGuardHook(
         if ('deny' in decision) return denyOutput(decision.deny);
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: decision.input } };
       }
-      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots, writeRoots);
+      const reason = deniedToolCall(cwd, input.tool_name, input.tool_input, readRoots, writeRoots, { gitReadOnly: options.gitReadOnly === true });
       return reason === undefined ? {} : denyOutput(reason);
     } catch (err) {
       return denyOutput(`the tool call could not be checked (${err instanceof Error ? err.message : String(err)})`);
@@ -436,7 +464,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       const writeRoots = (req.writeRoots ?? []).map((root) => resolve(req.cwd!, root));
       sdkOptions.cwd = req.cwd;
       if (readRoots.length + writeRoots.length > 0) sdkOptions.additionalDirectories = [...readRoots, ...writeRoots];
-      const guard = createGuardHook(req.cwd, readRoots, writeRoots, { readers: req.readers !== undefined });
+      const guard = createGuardHook(req.cwd, readRoots, writeRoots, { readers: req.readers !== undefined, gitReadOnly: req.gitReadOnly === true });
       sdkOptions.hooks = { PreToolUse: [{ hooks: [guard] }] };
     }
 

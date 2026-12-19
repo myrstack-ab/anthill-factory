@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import type { ProjectConfig, SessionStrategy } from '../../src/config.js';
-import { repoPath } from '../../src/git/workspace.js';
+import { worktreePath } from '../../src/git/workspace.js';
 import { checkSpecDraft, createPlanStep, emptySpec, planDraftText, planEntriesText, planSchema, signoffDecision, signoffRuleText, unsupervisedRuleText } from '../../src/steps/plan.js';
 import type { PlanArtifact } from '../../src/steps/plan.js';
 import type { StepResult } from '../../src/types.js';
@@ -204,7 +204,7 @@ describe('plan — round 1 (FACTORY_SPEC §4.5)', () => {
     const req = run.agents.calls[0]!;
     assert.equal(req.step, 'plan');
     assert.equal(req.access, 'files');
-    assert.equal(normPath(req.cwd ?? ''), normPath(repoPath(fx.home, 'fake')));
+    assert.equal(normPath(req.cwd ?? ''), normPath(worktreePath(fx.home, run.ctx.task.id, 'base')));
     assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(run.ctx.work!.path)]);
     assert.deepEqual((req.writeRoots ?? []).map(normPath), [normPath(join(run.ctx.work!.path, 'plan-draft'))]);
     assert.equal(req.model, 'opus');
@@ -433,7 +433,7 @@ describe('plan — session strategies (EVAL_SPEC.md A4, A6)', () => {
         if (record !== null) {
           await writeSession(ctx.work!, 'plan', {
             id: 'session-round-1',
-            cwd: repoPath(fx.home, 'fake'),
+            cwd: worktreePath(fx.home, ctx.task.id, 'base'),
             resumable: true,
             run: 1,
             round: 1,
@@ -456,7 +456,7 @@ describe('plan — session strategies (EVAL_SPEC.md A4, A6)', () => {
     assert.equal(record?.id, 'session-cold');
     assert.equal(record?.round, 1);
     assert.equal(record?.run, Number(basename(run.ctx.run.path)));
-    assert.equal(normPath(record?.cwd ?? ''), normPath(repoPath(fx.home, 'fake')));
+    assert.equal(normPath(record?.cwd ?? ''), normPath(worktreePath(fx.home, run.ctx.task.id, 'base')));
     assert.deepEqual(record?.reads, ['src/greet.js', 'README.md']);
     assert.deepEqual(record?.searches, ['Grep greet in src']);
     assert.equal(record?.resumable, false, 'a call without a session is not resumable');
@@ -510,7 +510,7 @@ describe('plan — session strategies (EVAL_SPEC.md A4, A6)', () => {
     assert.ok(req.prompt.includes('Write round 2 in the spec file'), req.prompt);
     assert.deepEqual(dataBlocks(req.prompt, 'feedback'), [FEEDBACK]);
     assert.deepEqual(dataBlocks(req.prompt, 'spec'), [], 'the earlier spec is not repeated');
-    const head = gitOut(repoPath(fx.home, 'fake'), ['rev-parse', 'HEAD']);
+    const head = gitOut(worktreePath(fx.home, run.ctx.task.id, 'base'), ['rev-parse', 'HEAD']);
     assert.ok(req.prompt.includes(`the clone is at \`${head}\``), req.prompt);
     const record = await readSession(run.ctx.work!, 'plan');
     assert.deepEqual([record?.id, record?.round], ['session-round-2', 2]);
@@ -573,7 +573,7 @@ describe('plan — session strategies (EVAL_SPEC.md A4, A6)', () => {
           await ctx.work!.write('spec', renderSpecSlot(doc(ctx.task.id, 1)));
           await writeSession(ctx.work!, 'plan', {
             id: 'session-round-1',
-            cwd: repoPath(fx.home, 'fake'),
+            cwd: worktreePath(fx.home, ctx.task.id, 'base'),
             resumable: true,
             run: 1,
             round: 1,

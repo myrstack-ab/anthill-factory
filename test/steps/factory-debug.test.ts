@@ -1,0 +1,200 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import type { ThreadMessage, ThreadRef } from '../../src/channel/channel.js';
+import { worktreePath } from '../../src/git/workspace.js';
+import { createThreadRunDir } from '../../src/runs/rundir.js';
+import { createFactoryDebugStep, debugMessage, NOT_IN_PROJECT, targetThread } from '../../src/steps/factory-debug.js';
+import type { FactoryDebugArtifact } from '../../src/steps/factory-debug.js';
+import { taskSource } from '../../src/steps/file.js';
+import type { ThreadArtifact } from '../../src/steps/read-thread.js';
+import type { RunContext, StepResult } from '../../src/types.js';
+import { dataBlocks, factoryConfig, fakeProject, logTexts, makeFixture, okResult, scriptedAgents, THREAD, TS1, TS2, tsPlus, writeThread } from '../fixture.js';
+import type { AgentScript, AnyAgentRequest, Fixture } from '../fixture.js';
+
+let fx: Fixture;
+const LINKED: ThreadRef = { channel: 'C0CSXFQ7BPG', threadTs: '1797643295.774859' };
+const LINK = 'https://x.slack.com/archives/C0CSXFQ7BPG/p1797643295774859';
+const MESSAGES: ThreadMessage[] = [
+  { ts: TS1, user: 'U1', text: 'The greeting run failed. THREAD-MARKER-31' },
+  { ts: TS2, user: 'U2', text: '@bot debug this thread MENTION-MARKER-58' },
+];
+
+before(async () => {
+  fx = await makeFixture('factory-debug');
+  await writeThread(fx, MESSAGES);
+  // An earlier thread run of the target thread, and a task filed from it.
+  await mkdir(join(fx.home, 'runs', 'threads', TS1), { recursive: true });
+  await writeFile(join(fx.home, 'runs', 'threads', TS1, 'factory.json'), '{"commit":"old-sha"}');
+  await fx.tasks.create({ title: 'Greet', type: 'tweak', project: 'anthill-factory', source: taskSource(THREAD, TS1), description: 'd' });
+});
+after(async () => {
+  await fx.cleanup();
+});
+
+const ANSWER = { diagnosis: 'DIAGNOSIS-TEXT the router picked change', evidence: ['runs/threads/x/router.json', 'src/steps/router.ts:40'], nextSteps: ['NEXT-A'] };
+const FIX = { title: 'Route debug requests', type: 'bug' as const, description: 'FIX-DESCRIPTION change the router rule' };
+
+let counter = 0;
+
+/** Runs the step in a fresh thread run named for a new mention ts; records the agent's cwd and whether it existed. */
+async function runStep(script: AgentScript | undefined, options: { project?: string; messages?: ThreadMessage[] } = {}) {
+  counter += 1;
+  const mentionTs = tsPlus(TS2, counter);
+  const messages = (options.messages ?? MESSAGES).map((m) => (m.ts === TS2 ? { ...m, ts: mentionTs } : m));
+  const run = await createThreadRunDir(fx.home, mentionTs);
+  await run.write('factory', { commit: 'cur-sha' });
+  await run.write('thread', { messages } as ThreadArtifact);
+  const agents = scriptedAgents();
+  let cwd: string | undefined;
+  let existed = false;
+  if (script !== undefined) {
+    agents.queue('factory-debug', async (req) => {
+      cwd = req.cwd;
+      existed = cwd !== undefined && existsSync(cwd);
+      return typeof script === 'function' ? script(req) : script;
+    });
+  }
+  const ctx: RunContext = {
+    factory: factoryConfig(fx),
+    project: fakeProject({ name: options.project ?? 'anthill-factory' }),
+    channel: fx.channel,
+    thread: THREAD,
+    tasks: fx.tasks,
+    agents,
+    run,
+    rewinds: 0,
+    mentionTs,
+  };
+  const posted = fx.channel.posts.length;
+  const result: StepResult = await createFactoryDebugStep({ remote: fx.origin }).run(ctx);
+  const artifact = (await run.has('factory-debug')) ? await run.read<FactoryDebugArtifact>('factory-debug') : undefined;
+  return { ctx, agents, result, artifact, cwd, existed, mentionTs, posts: fx.channel.posts.slice(posted).map((p) => p.text) };
+}
+
+describe('factory-debug — target thread (FACTORY_DEBUG_SPEC.md §4.2)', () => {
+  const other = { ts: '1.0', user: 'U', text: `see ${LINK}` };
+  it('a link in the mentioning message wins', () => {
+    const mention = { ts: '2.0', user: 'U', text: 'debug https://x.slack.com/archives/C1/p1700000000000100' };
+    assert.deepEqual(targetThread([other, mention], mention, THREAD), { channel: 'C1', threadTs: '1700000000.000100' });
+  });
+  it('else the first link in any message of the thread', () => {
+    const mention = { ts: '2.0', user: 'U', text: 'debug that' };
+    assert.deepEqual(targetThread([other, mention], mention, THREAD), LINKED);
+  });
+  it('else the current thread', () => {
+    const mention = { ts: '2.0', user: 'U', text: 'debug this thread' };
+    assert.deepEqual(targetThread([mention], mention, THREAD), THREAD);
+  });
+});
+
+describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
+  it('aborts outside the factory project, with no agent call', async () => {
+    const run = await runStep(undefined, { project: 'fake' });
+    assert.deepEqual(run.result, { kind: 'abort', reason: NOT_IN_PROJECT });
+    assert.equal(run.agents.calls.length, 0);
+  });
+
+  it('asks a read-only agent: the git tool, the package as read root, readers and the model on opus', async () => {
+    const run = await runStep(okResult(ANSWER));
+    const req = run.agents.calls[0] as AnyAgentRequest & { tools?: { name: string }[]; readers?: { model: string }; readRoots?: string[] };
+    assert.equal(req.step, 'factory-debug');
+    assert.equal(req.access, 'read');
+    assert.equal(req.model, 'opus');
+    assert.equal(req.readers?.model, 'opus');
+    assert.deepEqual(req.tools?.map((t) => t.name), ['git']);
+    assert.deepEqual(req.readRoots, [join(run.ctx.run.path, 'debug-package')]);
+    assert.ok(run.existed, 'the agent works in an existing worktree');
+    assert.match(dataBlocks(req.prompt, 'request').join('\n'), /MENTION-MARKER-58/);
+    assert.match(dataBlocks(req.prompt, 'package').join('\n'), /current commit: cur-sha/);
+  });
+
+  it('the package holds the target thread\'s earlier runs and tasks, never the current run', async () => {
+    const run = await runStep(okResult(ANSWER));
+    const pkg = join(run.ctx.run.path, 'debug-package');
+    assert.equal(await readFile(join(pkg, 'request.md'), 'utf8'), `${MESSAGES[1]!.text}\n`);
+    assert.ok(existsSync(join(pkg, 'data', 'runs', 'threads', TS1, 'factory.json')));
+    assert.ok(existsSync(join(pkg, 'data', 'tasks', 'FAC-1.md')));
+    assert.equal(existsSync(join(pkg, 'data', 'runs', 'threads', run.mentionTs)), false);
+    assert.deepEqual(run.artifact?.commits.find((c) => c.run === `threads/${TS1}`), { run: `threads/${TS1}`, commit: 'old-sha' });
+    assert.equal(run.artifact?.commits.some((c) => c.run === `threads/${run.mentionTs}`), false);
+    assert.deepEqual(run.artifact?.target, THREAD);
+  });
+
+  it('a link in the mention targets that thread', async () => {
+    const run = await runStep(okResult(ANSWER), { messages: [MESSAGES[0]!, { ts: TS2, user: 'U2', text: `debug ${LINK}` }] });
+    assert.deepEqual(run.artifact?.target, LINKED);
+  });
+
+  it('without fix: posts the diagnosis, files no task, the artifact has no taskId', async () => {
+    const before = (await fx.tasks.list()).length;
+    const run = await runStep(okResult(ANSWER));
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal((await fx.tasks.list()).length, before);
+    assert.equal(run.artifact?.taskId, undefined);
+    assert.equal(run.artifact?.diagnosis, ANSWER.diagnosis);
+    assert.deepEqual(run.posts, [debugMessage(ANSWER)]);
+    assert.equal(
+      run.posts[0],
+      'Diagnosis: DIAGNOSIS-TEXT the router picked change\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nNext steps:\n- NEXT-A',
+    );
+    assert.equal(run.existed, true);
+    assert.equal(existsSync(run.cwd!), false, 'worktree removed');
+  });
+
+  it('with fix: files one change task carrying the diagnosis; a second run with the same source files none', async () => {
+    const run = await runStep(okResult({ ...ANSWER, fix: FIX }));
+    assert.deepEqual(run.result, { kind: 'continue' });
+    const id = run.artifact?.taskId;
+    assert.ok(id !== undefined);
+    const task = await fx.tasks.read(id);
+    assert.equal(task.title, FIX.title);
+    assert.equal(task.type, 'bug');
+    assert.equal(task.project, 'anthill-factory');
+    assert.equal(task.source, taskSource(THREAD, run.mentionTs));
+    assert.equal(
+      task.description,
+      `${FIX.description}\n\nDiagnosis: ${ANSWER.diagnosis}\n\nEvidence:\n- runs/threads/x/router.json\n- src/steps/router.ts:40\n\nDebugged thread: ${THREAD.channel}/${THREAD.threadTs}`,
+    );
+    assert.ok(logTexts(task).includes('filed by factory-debug'));
+    assert.equal(existsSync(run.cwd!), false, 'worktree removed');
+
+    // The same mention again: the source already has a task.
+    counter -= 1;
+    const before = (await fx.tasks.list()).length;
+    const again = await runStep(okResult({ ...ANSWER, fix: FIX }));
+    assert.equal(again.mentionTs, run.mentionTs);
+    assert.equal((await fx.tasks.list()).length, before);
+    assert.equal(again.artifact?.taskId, undefined);
+    assert.equal(again.artifact?.existing, id);
+    assert.match(again.posts[0]!, new RegExp(`A task for this already exists: ${id}\\.$`, 'm'));
+  });
+
+  it('an empty diagnosis aborts; the worktree is removed', async () => {
+    const run = await runStep(okResult({ ...ANSWER, diagnosis: '  ' }));
+    assert.equal(run.result.kind, 'abort');
+    assert.deepEqual(run.posts, []);
+    assert.equal(existsSync(run.cwd!), false);
+  });
+
+  it('an agent abort or error ends the step with it; the worktree is removed', async () => {
+    const aborted = await runStep({ kind: 'abort', reason: 'package empty' });
+    assert.equal(aborted.result.kind, 'abort');
+    assert.equal(existsSync(aborted.cwd!), false);
+    const failed = await runStep({ kind: 'error', message: 'boom' });
+    assert.equal(failed.result.kind, 'abort');
+    assert.equal(existsSync(failed.cwd!), false);
+  });
+
+  it('a thrown agent call still removes the worktree', async () => {
+    const run = await runStep(async () => {
+      throw new Error('crash');
+    }).catch((err: unknown) => err);
+    assert.ok(run instanceof Error);
+    // The worktree of the last mention ts is gone.
+    assert.equal(existsSync(worktreePath(fx.home, `thread-${tsPlus(TS2, counter)}`, 'base')), false);
+  });
+});

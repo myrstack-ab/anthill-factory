@@ -6,7 +6,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 | Step | Access | Output |
 |---|---|---|
-| `router` | none | `{ type: 'change' \| 'question' \| 'controller'; reason: string }` (§4.2) |
+| `router` | none | `{ type: 'change' \| 'question' \| 'controller' \| 'debug'; reason: string }`; `debug` only in project `anthill-factory` (§4.2) |
 | `controller` | none, extra tools `get_task`, `update_task`, `resume_task` | `{ outcome: 'done' \| 'ask'; reply: string }` (§4.2) |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
@@ -15,12 +15,14 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | `sketch` | files (round directory; reads the project clone), extra tool `preview` | `{ options: { n; file; title; summary; viewport? }[] }` (§4.5) |
 | `sign-off` | none (runs inside `plan-sign-off` and `sketch-sign-off`) | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
 | `implement` | write (worktree; reads the work directory); reader agents when the `brief` slot is empty | `{ summary: string }` |
+| `revise` | write (worktree), git read-only (§9.1), reader agents | `{ summary: string }` (the `revision` flow, §4.2) |
+| `factory-debug` | read (detached worktree of the factory at `origin/<base>`; reads the work package), extra tool `git` (read-only: log, show, diff, blame, grep, rev-parse, rev-list, ls-files, ls-tree, cat-file, shortlog, describe, merge-base, name-rev, status; no shell, no write command), reader agents on the step's model; no Slack tool. Only in project `anthill-factory`, as the thread step of a `debug` request | `{ diagnosis: string; evidence: string[]; nextSteps: string[]; fix?: { title: string; type: 'bug' \| 'feature' \| 'tweak'; description: string } }` (§4.2, FACTORY_DEBUG_SPEC.md §4) |
 | `review` | read (worktree and the work directory) | §7.4 |
 | `investigate` | read (project clone), reader agents | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `survey`, `plan`,
-`sketch`, `investigate`, `sign-off`, `router` and `controller` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
-`haiku` and `sonnet` when it names none.
+`sketch`, `investigate`, `sign-off`, `router`, `controller` and `revise` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
+`haiku`, `sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`.
 
 **Reader agents.** A request with `readers: { model }` gives its agent one
 subagent, `reader`: a read-only code reader (`Read`, `Glob`, `Grep`, the

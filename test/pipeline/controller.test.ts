@@ -15,22 +15,28 @@ import {
   dataBlocks,
   DEFAULT_CRITERIA,
   extracted,
+  fakePullRequest,
+  fakeProject,
+  gitOut,
   GOOD_CHANGE,
   implementing,
   lines,
   logTexts,
   makeFixture,
   okResult,
+  openPrBranch,
   pipelineDeps,
   planned,
   postTexts,
   request,
+  revised,
   reviewed,
   scriptedAgents,
   THREAD,
   TS1,
   TS2,
   TS3,
+  WORLD_SOURCE,
   writeThread,
 } from '../fixture.js';
 import type { AgentScript, Fixture, ScriptedAgents } from '../fixture.js';
@@ -401,5 +407,84 @@ describe('controller — continuing from earlier code', () => {
     const result = await mention(rig, 'finish FAC-1');
     assert.equal(result.tasks[0]?.ending.kind, 'aborted');
     assert.match(result.tasks[0]?.ending.reason ?? '', /code of run 2 conflicts with the current main/);
+  });
+});
+
+describe('controller — a task in validation is revised (FAC-24)', () => {
+  /** FAC-1 shipped: validation, solution flow, a pull request branch in the origin, a thread asking for the revision. */
+  async function shipped(label: string, project = fakeProject()): Promise<{ fx: Fixture; agents: ScriptedAgents; branch: string; pipeline: ReturnType<typeof createThreadPipeline> }> {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const filed = await fx.tasks.create({
+      title: 'Greet the whole world',
+      type: 'tweak',
+      project: 'fake',
+      source: `slack:${THREAD.channel}/${TS1}/${TS1}`,
+      description: 'The greeting should address the whole world.',
+      status: 'validation',
+    });
+    await fx.tasks.setAcceptance(filed.id, DEFAULT_CRITERIA);
+    await fx.tasks.update(filed.id, { auto: true, flow: 'solution', sketch: 'none' });
+    const branch = await openPrBranch(fx, filed, { write: { 'src/greet.js': WORLD_SOURCE } });
+    await commitToOrigin(fx, { write: { 'src/greet.js': "module.exports = function greet() {\n  return 'hello there';\n};\n" } }, 'the base moves');
+    await writeThread(fx, [
+      { ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' },
+      { ts: TS2, user: 'U2', text: 'FAC-1 has merge conflicts, please fix them' },
+    ]);
+    const agents = scriptedAgents().queue('router', okResult({ type: 'controller', reason: 'asks for a revision' }));
+    const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), pullRequests: fakePullRequest(branch) });
+    return { fx, agents, branch, pipeline };
+  }
+
+  const resolving: AgentScript = async (req) => {
+    await applyChange(req.cwd as string, { write: { 'src/greet.js': WORLD_SOURCE } });
+    return revised('Resolved the conflict.');
+  };
+  const reviseNow = controlling([['resume_task', { key: 'FAC-1', step: 'revise', guidance: 'fix the merge conflicts', decision: { reason: 'Conflicts on the PR.', flow: 'revision' } }]], 'Revising.');
+
+  it('runs pr-checkout, revise, revision-checks and push-revision, tells the thread and ends in validation', async () => {
+    const { fx, agents, branch, pipeline } = await shipped('ctl-revise');
+    agents.queue('controller', reviseNow).queue('revise', resolving);
+    const result = await pipeline.run(THREAD, { runTs: TS2 });
+    const task = result.tasks[0];
+    assert.equal(task?.status, 'validation', JSON.stringify(task?.ending));
+    assert.equal(task?.ending.kind, 'completed');
+    const timeline = await (await openRunDir(task?.runDir ?? '')).timeline();
+    assert.deepEqual(timeline.map((e) => e.step), ['pr-checkout', 'revise', 'revision-checks', 'push-revision']);
+    assert.ok(postTexts(fx).some((text) => text.startsWith('FAC-1: dry run — nothing pushed')), postTexts(fx).join('\n'));
+    assert.equal(agents.callsTo('revise')[0]?.model, 'sonnet');
+    assert.ok(logTexts(await fx.tasks.read('FAC-1')).some((l) => l.includes('controller: run from revise')));
+    assert.equal((await fx.tasks.read('FAC-1')).flow, 'revision');
+    assert.equal(gitOut(fx.origin, ['rev-parse', branch]).length, 40);
+  });
+
+  it('a project whose tests always fail gets three revise attempts, then aborts with the task still in validation', async () => {
+    const project = fakeProject({ commands: { test: 'node -e "process.exit(1)"' } });
+    const { fx, agents, pipeline } = await shipped('ctl-revise-fail', project);
+    agents.queue('controller', reviseNow).queue('revise', resolving, resolving, resolving);
+    const result = await pipeline.run(THREAD, { runTs: TS2 });
+    const task = result.tasks[0];
+    assert.equal(agents.callsTo('revise').length, 3);
+    assert.equal(task?.ending.kind, 'aborted');
+    assert.match(task?.ending.reason ?? '', /rewind limit reached \(2\) at revision-checks/);
+    assert.equal(task?.status, 'validation');
+    assert.ok(postTexts(fx).some((text) => text.includes('aborted at revision-checks')));
+  });
+
+  it('resuming at judge lets the judge choose revision', async () => {
+    const { fx, agents, pipeline } = await shipped('ctl-revise-judge');
+    agents
+      .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge', guidance: 'fix the merge conflicts' }]], 'Judging.'))
+      .queue(
+        'judge',
+        okResult({ auto: true, reason: 'Conflicts.', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'revision', reason: 'PR feedback' } }),
+      )
+      .queue('revise', resolving);
+    const result = await pipeline.run(THREAD, { runTs: TS2 });
+    const task = result.tasks[0];
+    assert.equal(task?.status, 'validation', JSON.stringify(task?.ending));
+    const timeline = await (await openRunDir(task?.runDir ?? '')).timeline();
+    assert.deepEqual(timeline.map((e) => e.step), ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision']);
+    assert.equal((await fx.tasks.read('FAC-1')).acceptance.length, DEFAULT_CRITERIA.length);
   });
 });

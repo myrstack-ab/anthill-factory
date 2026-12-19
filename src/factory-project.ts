@@ -1,0 +1,24 @@
+import type { ProjectConfig } from './config.js';
+import { REQUEST_TYPES } from './types.js';
+import type { RequestType } from './types.js';
+
+/** The project `name` of the factory's own repository. Features that exist only there key off it. */
+export const FACTORY_PROJECT = 'anthill-factory';
+
+/** True only for the factory's own project. Every entry point computes the flag once with this. */
+export function isFactoryProject(project: string | Pick<ProjectConfig, 'name'>): boolean {
+  return (typeof project === 'string' ? project : project.name) === FACTORY_PROJECT;
+}
+
+/** `all` when `isFactory`, otherwise `all` without the items in `only`. */
+export function factoryOnly<T>(isFactory: boolean, all: readonly T[], only: readonly T[]): T[] {
+  return isFactory ? [...all] : all.filter((item) => !only.includes(item));
+}
+
+/** The request types that exist only in the factory's own project. */
+export const FACTORY_ONLY_REQUEST_TYPES: readonly RequestType[] = ['debug'];
+
+/** The request types the router may answer in a project. */
+export function requestTypesFor(isFactory: boolean): RequestType[] {
+  return factoryOnly(isFactory, REQUEST_TYPES, FACTORY_ONLY_REQUEST_TYPES);
+}

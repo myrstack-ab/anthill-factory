@@ -25,12 +25,17 @@ models:                # model per agent step
   sign-off: haiku      # optional, default haiku (both sign-off gates)
   router: haiku        # optional, default haiku (the request router, §4.2)
   controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
+  revise: sonnet       # optional, default sonnet (the revision flow's agent, §4.2)
+  factory-debug: opus  # optional, default opus (the factory-debug thread step and its readers, §4.2; anthill-factory only)
   reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 agents:                # optional
   session: cold        # cold | warm | notes | auto; default cold (below)
   cache-ttl: 5m        # 5m | 1h: the prompt cache lifetime of every agent call; default 5m (below)
   warm-minutes: 4      # auto: the longest gap after which a session is resumed; below cache-ttl, default 4 (5m) or 55 (1h)
+dispatch:              # optional: the task dispatcher (§3)
+  concurrency-limit: 2 # integer >= 1: task runs at once (default 2); 1 when the project's commands are not parallel-safe
+  pending-limit: 5     # integer >= 0: more jobs queued or waiting for input (default 5); ongoing <= concurrency + pending
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
   notify: C0123ABCD    # Slack channel for update notices; omit for none

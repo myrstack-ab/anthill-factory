@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.js';
 import type { ExecResult } from '../exec.js';
 
@@ -96,6 +96,27 @@ export function branchName(taskId: string, title: string, run: number = 1): stri
   return run > 1 ? `${name}-${run}` : name;
 }
 
+// ---- Repo lock ----
+
+const repoLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `fn` after every earlier `withRepoLock` call on the same clone has settled. It wraps the single git
+ * commands that write a clone's shared state (clone, fetch, worktree add/remove/prune), so parallel task
+ * runs in one process do not fail on ref or index locks. `fn` must not call `withRepoLock` for the same clone.
+ */
+export function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
+  const key = resolve(repo);
+  const previous = repoLocks.get(key) ?? Promise.resolve();
+  const next = previous.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  repoLocks.set(key, tail);
+  void tail.then(() => {
+    if (repoLocks.get(key) === tail) repoLocks.delete(key);
+  });
+  return next;
+}
+
 // ---- Clone ----
 
 export interface EnsureCloneOptions {
@@ -123,13 +144,13 @@ export async function ensureClone(options: EnsureCloneOptions): Promise<string> 
   const parent = dirname(path);
   await mkdir(parent, { recursive: true });
   const source = options.remote ?? githubRemote(options.repo);
-  await git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs);
+  await withRepoLock(path, () => git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs));
   return path;
 }
 
 /** `git fetch origin --prune` in the clone. */
 export async function fetchOrigin(repo: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
-  await git(repo, 'fetch origin --prune', timeoutMs);
+  await withRepoLock(repo, () => git(repo, 'fetch origin --prune', timeoutMs));
 }
 
 /** Resolves a revision to its full commit sha. */
@@ -169,7 +190,7 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<Wo
   const baseSha = await revParse(repo, `origin/${base}`);
   await removeWorktree(repo, path);
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`);
+  await withRepoLock(repo, () => git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`));
   return { path, branch, baseSha };
 }
 
@@ -177,16 +198,16 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<Wo
 export async function createDetachedWorktree(repo: string, path: string, commit: string): Promise<void> {
   await removeWorktree(repo, path);
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, `worktree add --detach ${quoteArg(path)} ${quoteArg(commit)}`);
+  await withRepoLock(repo, () => git(repo, `worktree add --detach ${quoteArg(path)} ${quoteArg(commit)}`));
 }
 
 /** Removes a worktree and its directory; does nothing when it does not exist. Branches are kept. */
 export async function removeWorktree(repo: string, path: string): Promise<void> {
   if (existsSync(path)) {
-    await gitRaw(repo, `worktree remove --force ${quoteArg(path)}`);
+    await withRepoLock(repo, () => gitRaw(repo, `worktree remove --force ${quoteArg(path)}`));
     if (existsSync(path)) await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  await gitRaw(repo, 'worktree prune');
+  await withRepoLock(repo, () => gitRaw(repo, 'worktree prune'));
 }
 
 // ---- Commit ----
@@ -284,4 +305,89 @@ export function changedLines(files: ChangedFile[]): number {
 function unquotePath(path: string): string {
   if (!(path.startsWith('"') && path.endsWith('"') && path.length >= 2)) return path;
   return path.slice(1, -1).replace(/\\(["\\tn])/g, (_, c: string) => (c === 't' ? '\t' : c === 'n' ? '\n' : c));
+}
+
+// ---- Pull request branches (FAC-24) ----
+
+/** `git fetch origin <branches>` in the clone, so `origin/<branch>` is current. */
+export async function fetchBranches(repo: string, branches: readonly string[], timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
+  await withRepoLock(repo, () => git(repo, `fetch origin ${branches.map(quoteArg).join(' ')}`, timeoutMs));
+}
+
+export interface CreatePrWorktreeOptions {
+  repo: string;
+  path: string;
+  /** The pull request's head branch; an existing local branch of that name is reset to `start`. */
+  branch: string;
+  /** The commit or remote branch the worktree starts at, e.g. `origin/<branch>`. */
+  start: string;
+}
+
+/** Creates a worktree on an existing remote branch: `worktree add -B <branch> <path> <start>`. */
+export async function createPrWorktree(options: CreatePrWorktreeOptions): Promise<Workspace> {
+  const { repo, path, branch, start } = options;
+  const baseSha = await revParse(repo, start);
+  await removeWorktree(repo, path);
+  await mkdir(dirname(path), { recursive: true });
+  await withRepoLock(repo, () => git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`));
+  return { path, branch, baseSha };
+}
+
+/** The paths with an unresolved merge conflict. */
+export async function unmergedPaths(worktree: string): Promise<string[]> {
+  const out = await git(worktree, '-c core.quotepath=false diff --name-only --diff-filter=U');
+  return out.split(/\r?\n/).filter((line) => line !== '');
+}
+
+/** True when `git status --porcelain` lists nothing. */
+export async function isClean(worktree: string): Promise<boolean> {
+  return (await git(worktree, 'status --porcelain')).trim() === '';
+}
+
+/**
+ * `path:line` of each conflict-marker line (`<<<<<<< ` or `>>>>>>> `) in the files that differ from
+ * `baseSha` in the working tree: tracked and unmerged files, and new ones.
+ */
+export async function conflictMarkers(worktree: string, baseSha: string): Promise<string[]> {
+  const flags = '-c core.quotepath=false';
+  const changed = await git(worktree, `${flags} diff --name-only --diff-filter=AMU ${baseSha}`);
+  const untracked = await git(worktree, `${flags} ls-files --others --exclude-standard`);
+  const names = [...new Set([...changed.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter((line) => line !== ''))];
+  const found: string[] = [];
+  for (const name of names) {
+    let text: string;
+    try {
+      text = await readFile(join(worktree, name), 'utf8');
+    } catch {
+      continue;
+    }
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (line.startsWith('<<<<<<< ') || line.startsWith('>>>>>>> ')) found.push(`${name}:${i + 1}`);
+    });
+  }
+  return found;
+}
+
+/** What a step must not change: HEAD, the branch HEAD names, the given branch refs and the stash list. */
+export async function gitSnapshot(worktree: string, branch: string): Promise<string> {
+  const parts = await Promise.all([
+    gitRaw(worktree, 'rev-parse HEAD'),
+    gitRaw(worktree, 'symbolic-ref HEAD'),
+    gitRaw(worktree, `for-each-ref ${quoteArg(`refs/heads/${branch}`)}`),
+    gitRaw(worktree, 'stash list'),
+  ]);
+  return parts.map((r) => `${r.exitCode}:${r.output.trim()}`).join('\n');
+}
+
+/** Adds `pattern` to the clone's `info/exclude` (shared by its worktrees) unless it is there. */
+export async function excludePath(worktree: string, pattern: string): Promise<void> {
+  const file = resolve(worktree, (await git(worktree, 'rev-parse --git-path info/exclude')).trim());
+  let current = '';
+  try {
+    current = await readFile(file, 'utf8');
+  } catch {
+    await mkdir(dirname(file), { recursive: true });
+  }
+  if (current.split(/\r?\n/).includes(pattern)) return;
+  await writeFile(file, `${current}${current === '' || current.endsWith('\n') ? '' : '\n'}${pattern}\n`, 'utf8');
 }

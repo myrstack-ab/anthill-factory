@@ -5,12 +5,15 @@ import { commitAll, removeWorktree, repoPath, worktreePath } from '../git/worksp
 import { metricsSummary, type RunMetrics } from '../metrics.js';
 import { activeTasks } from '../runs/diagnosis.js';
 import type { ProcessArtifact } from '../runs/diagnosis.js';
+import { factoryCommit } from '../runs/factory-commit.js';
+import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { gatesStep } from '../steps/gates.js';
 import { implementStep } from '../steps/implement.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createJudgeStep } from '../steps/judge.js';
+import type { PullRequestReader } from '../git/github.js';
 import { openPrStep } from '../steps/open-pr.js';
 import type { PrArtifact } from '../steps/open-pr.js';
 import { createPrepareStep } from '../steps/prepare.js';
@@ -23,7 +26,8 @@ import { createSketchStep } from '../steps/sketch.js';
 import { createSurveyStep } from '../steps/survey.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
-import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
+import { createPrCheckoutStep, createReviseStep, pushRevisionStep, revisionChecksStep } from '../steps/revision.js';
+import { DEFAULT_FLOW, FLOWS, REVISION_ROUNDS, flowLimits } from '../types.js';
 import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
@@ -41,6 +45,10 @@ export interface PipelineDeps {
   tasks?: TaskStore;
   /** Clone source for the project when the factory has no clone yet. Default `git@github.com:<repo>.git`. */
   remote?: string;
+  /** Reads pull requests for the `revision` flow; default the GitHub CLI. Tests pass a fake. */
+  pullRequests?: PullRequestReader;
+  /** The factory's commit recorded in the `factory` artifact of a run. Default: HEAD of the factory checkout. */
+  factoryCommit?: () => Promise<string | null>;
 }
 
 /** The task store of a set of dependencies. */
@@ -55,8 +63,9 @@ export function tasksOf(deps: PipelineDeps): TaskStore {
  * the task's route does not include them (FACTORY_SPEC §4.5). Adding a step to
  * the process is inserting an element.
  */
-export function taskSteps(options: { remote?: string } = {}): Step[] {
+export function taskSteps(options: { remote?: string; pullRequests?: PullRequestReader } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
+  const checkout = { ...remote, ...(options.pullRequests !== undefined ? { pullRequests: options.pullRequests } : {}) };
   return [
     createJudgeStep(remote),
     createSurveyStep(remote),
@@ -71,6 +80,11 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
     reviewStep,
     openPrStep,
     reportStep,
+    // The revision flow (FAC-24): the pull request's branch, an agent, the checks, the push.
+    createPrCheckoutStep(checkout),
+    createReviseStep(),
+    revisionChecksStep,
+    pushRevisionStep,
     // Last: FLOWS decides what runs, and a waiting task switched to `investigate` resumes past `judge` into it.
     createInvestigateStep(remote),
   ];
@@ -185,6 +199,7 @@ export function taskEndingMessage(taskId: string, ending: RunEnding): string | u
       return undefined;
     case 'stopped':
       if (ending.status === 'discarded') return `${taskId}: discarded — ${flat(ending.reason)}`;
+      if (ending.status === 'validation') return `${taskId}: not revised — ${flat(ending.reason)}`;
       return (
         `${taskId}: filed, not implemented automatically — ${flat(ending.reason)}` +
         (ending.step === 'judge' || ending.step === 'plan' ? `\nMention me here with an answer to have it judged again, or with "force ${taskId}" to build it anyway.` : '')
@@ -211,6 +226,7 @@ function flat(text: string): string {
 export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolean, pr?: PrArtifact): string {
   if (ending.kind === 'completed') {
     if (ending.step === 'investigate') return `${run}: question answered`;
+    if (ending.step === 'push-revision' && pr?.url) return `${run}: pull request updated — ${pr.url}`;
     if (pr !== undefined && pr.url === null) return `${run}: dry run completed, no pull request`;
     return `${run}: pull request opened${pr ? ` — ${pr.url}` : ''}`;
   }
@@ -218,7 +234,9 @@ export function exitLogLine(run: string, ending: RunEnding, reasonLogged: boolea
   return `${run}: ${ending.kind} at ${ending.step}${reasonLogged || reason === '' ? '' : ` — ${reason}`}`;
 }
 
-function exitStatus(ending: RunEnding, pr: PrArtifact | undefined): TaskStatus {
+function exitStatus(ending: RunEnding, pr: PrArtifact | undefined, flow?: FlowName): TaskStatus {
+  // A revision leaves the pull request open, whatever happens to the run (FAC-24).
+  if (flow === 'revision') return 'validation';
   switch (ending.kind) {
     case 'completed':
       if (ending.step === 'investigate') return 'done';
@@ -268,7 +286,11 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
       if (await run.has('pr')) pr = await run.read<PrArtifact>('pr');
     });
   }
-  const status = exitStatus(ending, pr);
+  let flow: FlowName | undefined;
+  await attempt('read flow', async () => {
+    flow = (await tasks.read(taskId)).flow;
+  });
+  const status = exitStatus(ending, pr, flow);
 
   if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
   await attempt('set status', () => tasks.update(taskId, { status }));
@@ -302,6 +324,8 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     const expected = worktreePath(home, taskId, run.n);
     if (existsSync(expected)) paths.add(expected);
   }
+  const readOnly = worktreePath(home, taskId, 'base');
+  if (existsSync(readOnly)) paths.add(readOnly);
   for (const path of paths) {
     await attempt('remove worktree', () => removeWorktree(repoPath(home, deps.project.name), path));
   }
@@ -363,6 +387,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         const suspended = options.startAt === undefined && task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
         await run.write('process', { pid: process.pid } satisfies ProcessArtifact);
+        await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
         const order = await readOrder(work);
         if (order !== undefined) await run.write('order', order);
         const context: RunContext = {
@@ -370,7 +395,11 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           // The size limits follow the task's flow once `judge` has recorded it (FACTORY_SPEC §4.2).
           get project() {
             const limits = { ...deps.project.limits, ...flowLimits(context.task?.flow, deps.project.limits) };
-            return { ...deps.project, limits: overriddenLimits(limits, order?.overrides) };
+            const overridden = overriddenLimits(limits, order?.overrides);
+            // A revision goes back to `revise` at most REVISION_ROUNDS times (FAC-24).
+            return context.task?.flow === 'revision'
+              ? { ...deps.project, limits: { ...overridden, rewinds: Math.min(order?.overrides?.rewinds ?? REVISION_ROUNDS, REVISION_ROUNDS) } }
+              : { ...deps.project, limits: overridden };
           },
           channel: deps.channel,
           thread: { channel: thread.channel, threadTs: thread.threadTs },

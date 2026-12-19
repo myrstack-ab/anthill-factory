@@ -68,12 +68,16 @@ it needs no public URL.
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
+| `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |
 | `agents.cache-ttl` | The prompt cache lifetime of every agent call: `5m` (default) or `1h`. `agents.warm-minutes` defaults to 4 with `5m` and 55 with `1h`, and must be below the lifetime. |
+| `dispatch.concurrency-limit` | How many task runs execute at once (integer, at least 1; default 2). Set it to 1 when the project's own commands (tests with a fixed port or a shared absolute path) are not safe to run in parallel. |
+| `dispatch.pending-limit` | How many more jobs may be queued or waiting for input (integer, at least 0; default 5). Ongoing jobs never exceed `concurrency-limit + pending-limit`. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
@@ -110,8 +114,17 @@ npm run factory -- slack [--config <factory.yml>]
 ```
 
 Listens for mentions and handles them one at a time; a mention that arrives during a run gets its
-reaction at once and waits its turn. One line per mention and per finished run goes to stdout.
-Ctrl+C stops listening.
+reaction at once and waits its turn. A mention runs only the short thread pipeline (read the thread,
+route, extract, file): the task exists as soon as it is filed. The task run is started later by a
+FIFO dispatcher, which runs at most `dispatch.concurrency-limit` task runs at once (default 2) and
+holds at most `dispatch.pending-limit` more (default 5) queued or waiting for input, so at most
+`concurrency-limit + pending-limit` jobs are ongoing (default 7). A report over that total is not
+started: the task is filed as `blocked` and the thread is told to mention the bot again. A task
+waiting for input (sign-off, go/no-go) stops counting against the running limit, so the next queued
+task starts; the answer in the same thread puts it back in the queue. If every ongoing job waits for
+input nothing new starts (an accepted deadlock) until someone answers or discards one. Each task run
+and each read-only step works in its own git worktree. One line per mention and per finished task run
+goes to stdout. Ctrl+C stops listening.
 
 ```
 npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
@@ -151,7 +164,7 @@ larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
-or a **controller** request (below). A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
+or a **controller** request (below), and in the factory's own project also as a **debug** request. A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
 straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
 the router fails it treats the request as a change, or as a controller request when the message names
 a filed task of another thread or answers the bot's question.
@@ -162,6 +175,26 @@ the button bigger?", which is a change request). A read-only Sonnet agent reads 
 files and posts the answer with `path:line` sources in the thread. It answers only from what the files
 show: no internet research, no speculation, and it says when the files do not hold the answer. No
 branch, commit or pull request is made, and the task ends `done`.
+
+A fourth flow, `revision`, revises the open pull request of a task that is in `validation`: it
+addresses feedback and comments on the pull request, fixes its merge conflicts, or makes small tweaks.
+The harness checks out the pull request's branch, merges the base branch into it (a conflict is left
+for the agent) and writes the pull request description and all its comments into the worktree. A
+Sonnet agent, whose git is read-only, edits the files; the harness commits, runs the project's build
+and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
+without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
+it when it judges a task that has an open pull request.
+
+In the factory's own project, `anthill-factory`, the router has a fourth request type, **debug**; other
+projects never see it. Mention the bot there with a request to debug a Slack thread where something went
+wrong with the factory (a link to the thread, or "this thread"). The `factory-debug` step copies the
+thread and the data files of its tasks and runs, with the factory commit each run executed at, into a work
+package, and a read-only opus agent (with opus reader agents, `Read`, `Glob`, `Grep` and read-only `git`;
+no shell, no Slack) diagnoses the problem against the factory's current code. The bot posts the
+diagnosis, its evidence and suggested next steps in the thread. When the evidence points to one cause in
+the factory and a concrete change removes it, the step also files that change as an ordinary task, which
+runs like any other change: the judge decides its criteria, flow and whether it runs automatically. See
+[FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md).
 
 ## Controlling a filed task
 
@@ -178,6 +211,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
+| "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own
@@ -252,7 +286,8 @@ What it does, once at start and then every `watch.interval-minutes` (default 5):
    `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
    `<home>/watch/refused/<sha>.log`.
 3. Drains the listener: the run in flight finishes; queued mentions and mentions arriving
-   meanwhile are recorded in `<home>/deferred-mentions.jsonl` and run first after the restart.
+   meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
+   `<home>/deferred-tasks.jsonl`; both run first after the restart.
 4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
    again.
 

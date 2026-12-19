@@ -1,8 +1,13 @@
 import type { ThreadRef } from '../channel/channel.js';
+import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
+import { factoryCommit } from '../runs/factory-commit.js';
+import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { controllerMessage, controllerStep, elsewhere, resumeLines } from '../steps/controller.js';
 import type { ControllerArtifact } from '../steps/controller.js';
+import { createFactoryDebugStep } from '../steps/factory-debug.js';
+import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { routerStep } from '../steps/router.js';
 import { extractStep } from '../steps/extract.js';
@@ -13,21 +18,15 @@ import { DEFAULT_REQUEST_TYPE, SEQUENCES } from '../types.js';
 import type { RequestType, RunContext, RunEnding, Step, Task } from '../types.js';
 import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
-import type { PipelineDeps, TaskPipeline, TaskRunResult } from './task.js';
+import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from './task.js';
 
 /**
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
- * investigate, controller. `SEQUENCES` picks which of them a request type runs.
+ * investigate, factory-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
 export function threadSteps(options: { remote?: string } = {}): Step[] {
-  return [
-    readThreadStep,
-    routerStep,
-    extractStep,
-    fileStep,
-    createInvestigateStep(options.remote !== undefined ? { remote: options.remote } : {}),
-    controllerStep,
-  ];
+  const remote = options.remote !== undefined ? { remote: options.remote } : {};
+  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), controllerStep];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -87,7 +86,10 @@ export interface ThreadRunResult {
   filed: string[];
   /** Ids of the thread's tasks this run started again: `blocked`, `waiting`, or `triaged` with `auto: no`. */
   retried: string[];
+  /** Task runs awaited inline; empty when `dispatch` took the tasks. */
   tasks: TaskRunResult[];
+  /** What `ThreadRunOptions.dispatch` answered for each task handed over; empty without `dispatch`. */
+  dispatched: { taskId: string; outcome: SubmitOutcome }[];
   /** True when harness code failed in the thread pipeline, in a task run, or while posting. */
   harnessError: boolean;
   /** Failures outside the steps (posting to the thread), one line each; empty normally. */
@@ -100,6 +102,18 @@ export interface ThreadRunOptions {
    * mention that triggered the run. Default: the thread ts.
    */
   runTs?: string;
+  /**
+   * Hands a task run to the dispatcher instead of awaiting it. Absent: the tasks run inline
+   * (`factory run`). A `full` outcome leaves the task `blocked` and tells the thread.
+   */
+  dispatch?: (job: TaskJob) => SubmitOutcome;
+  /** Ongoing jobs and limits, for the message of a `full` outcome. */
+  dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
+}
+
+/** The thread message for a task the dispatcher refused. */
+export function fullMessage(taskId: string, ongoing: number, concurrency: number, pending: number): string {
+  return `*${taskId} not started: the factory has ${ongoing} jobs ongoing (limit ${concurrency} running + ${pending} pending). Mention me in this thread again to retry.*`;
 }
 
 export interface ThreadPipeline {
@@ -117,7 +131,7 @@ export interface ThreadPipeline {
  * filed tasks to the thread and runs one task pipeline per filed task,
  * sequentially, followed by a new run of every task from the thread that is
  * `blocked` or `waiting`, or `triaged` with `auto: no` (spec §3) — also when the steps
- * stopped with no request to file. A `waiting` task's run starts at the step it suspended at. A thread pipeline that stops or aborts posts a short note.
+ * stopped with no request to file. A `debug` run starts only the fix task it filed, if any. A `waiting` task's run starts at the step it suspended at. A thread pipeline that stops or aborts posts a short note.
  */
 export function createThreadPipeline(
   deps: PipelineDeps,
@@ -148,6 +162,7 @@ export function createThreadPipeline(
       let controller: ControllerArtifact | undefined;
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
+        await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
         const ctx: RunContext = {
           factory: deps.factory,
           project: deps.project,
@@ -172,7 +187,14 @@ export function createThreadPipeline(
           retried = (artifact.retry ?? []).filter((id) => !filed.includes(id));
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
-        } else if (ending.kind === 'stopped') {
+        } else if (ending.kind === 'completed' && type === 'debug') {
+          // A diagnosis that filed a fix task runs it like a filed change (FACTORY_DEBUG_SPEC.md §5).
+          const taskId = (await run.read<FactoryDebugArtifact>('factory-debug')).taskId;
+          if (taskId !== undefined) {
+            filed = [taskId];
+            filedTasks = [await tasks.read(taskId)];
+          }
+        } else if (ending.kind === 'stopped' && type !== 'debug') {
           // A stop before filing (no request found) still starts the thread's blocked, waiting and
           // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
           const again = rerunTasksOf(await tasks.list(), thread);
@@ -214,6 +236,32 @@ export function createThreadPipeline(
       }
 
       const results: TaskRunResult[] = [];
+      const dispatched: { taskId: string; outcome: SubmitOutcome }[] = [];
+      const start = async (taskId: string, taskThread: ThreadRef, taskOptions?: TaskRunOptions): Promise<void> => {
+        if (options.dispatch === undefined) {
+          results.push(await taskPipeline.run(taskId, taskThread, taskOptions));
+          return;
+        }
+        const outcome = options.dispatch({ taskId, thread: taskThread, ...(taskOptions ? { options: taskOptions } : {}) });
+        dispatched.push({ taskId, outcome });
+        if (outcome !== 'full') return;
+        const state = options.dispatchState?.();
+        const line = state === undefined ? 'not started: the factory is full' : `not started: ${state.ongoing} jobs ongoing (limit ${state.concurrency} + ${state.pending})`;
+        try {
+          await tasks.update(taskId, { status: 'blocked' });
+          await tasks.appendLog(taskId, line);
+        } catch (err) {
+          errors.push(`block ${taskId}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        try {
+          await deps.channel.post(
+            taskThread,
+            state === undefined ? `*${taskId} not started: the factory is full. Mention me in this thread again to retry.*` : fullMessage(taskId, state.ongoing, state.concurrency, state.pending),
+          );
+        } catch (err) {
+          errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
       if (controller !== undefined) {
         // Each run starts at the step the controller recorded, in the thread the task was filed from.
         for (const resume of controller.resumes) {
@@ -223,11 +271,11 @@ export function createThreadPipeline(
               errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
             });
           }
-          results.push(await taskPipeline.run(resume.taskId, resume.thread, { startAt: resume.startAt, keepResults: resume.keepResults }));
+          await start(resume.taskId, resume.thread, { startAt: resume.startAt, keepResults: resume.keepResults });
         }
       } else {
         for (const taskId of [...filed, ...retried]) {
-          results.push(await taskPipeline.run(taskId, thread));
+          await start(taskId, thread);
         }
       }
 
@@ -237,6 +285,7 @@ export function createThreadPipeline(
         filed,
         retried,
         tasks: results,
+        dispatched,
         harnessError: isHarnessError(ending) || errors.length > 0 || results.some((r) => r.harnessError),
         errors,
       };

@@ -110,7 +110,7 @@ describe('survey step (SURVEY_SPEC.md §3.2)', () => {
     const [req] = agents.callsTo('survey');
     assert.ok(req);
     assert.equal(req.access, 'read');
-    assert.equal(normPath(req.cwd ?? ''), normPath(join(fx.home, 'repos', 'fake')));
+    assert.equal(normPath(req.cwd ?? ''), normPath(join(fx.home, 'worktrees', `${ctx.task.id}-base`)));
     assert.deepEqual(req.readRoots, [ctx.work!.path]);
     assert.deepEqual(req.readers, { model: 'haiku' });
     assert.equal(req.model, 'haiku');
@@ -218,5 +218,25 @@ describe('briefBlock — the brief for plan, sketch and implement (SURVEY_SPEC.m
     const clone = await cloneAtBase(ctx, fx.origin);
     await work.write('brief', renderBrief(ctx.task.id, '0123456789abcdef0123456789abcdef01234567', new Date(MADE), SURVEY_BRIEF));
     assert.ok((await briefBlock(work, clone)).startsWith(`${REWRITTEN_LINE}\n\n=====BEGIN brief `));
+  });
+});
+
+describe('cloneAtBase — a checkout of its own per task (FAC-20)', () => {
+  it('two tasks get different worktrees under worktrees/, at origin/<base>, and the shared clone does not move', async () => {
+    const a = await newRun(fx);
+    const b = await newRun(fx);
+    const clone = join(fx.home, 'repos', 'fake');
+    const [pa, pb] = await Promise.all([cloneAtBase(a, fx.origin), cloneAtBase(b, fx.origin)]);
+    assert.notEqual(pa, pb);
+    assert.equal(normPath(pa), normPath(join(fx.home, 'worktrees', `${a.task.id}-base`)));
+    assert.equal(normPath(pb), normPath(join(fx.home, 'worktrees', `${b.task.id}-base`)));
+    assert.equal(await revParse(pa, 'HEAD'), originHead(fx));
+    assert.equal(await revParse(pb, 'HEAD'), originHead(fx));
+    await commitToOrigin(fx, { write: { [`docs/moved-${a.task.id}.md`]: 'x\n' } }, 'move');
+    const before = await revParse(clone, 'HEAD');
+    const again = await cloneAtBase(a, fx.origin);
+    assert.equal(again, pa);
+    assert.equal(await revParse(again, 'HEAD'), originHead(fx));
+    assert.equal(await revParse(clone, 'HEAD'), before);
   });
 });

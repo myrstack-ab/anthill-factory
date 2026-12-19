@@ -107,6 +107,8 @@ interface FlowOptions {
   project?: ProjectConfig | ((fx: Fixture) => ProjectConfig);
   /** Changes the live step array of the task pipeline before the run. */
   steps?: (steps: Step[]) => void;
+  /** The factory commit the runs record. */
+  factoryCommit?: () => Promise<string | null>;
 }
 
 /**
@@ -120,7 +122,7 @@ async function drive(label: string, script: (agents: ScriptedAgents) => void, op
   const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
   script(agents);
   const project = typeof options.project === 'function' ? options.project(fx) : options.project;
-  const pipeline = createThreadPipeline(pipelineDeps(fx, agents, project));
+  const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), ...(options.factoryCommit !== undefined ? { factoryCommit: options.factoryCommit } : {}) });
   options.steps?.(pipeline.taskPipeline.steps);
   const result = await pipeline.run(THREAD);
   assert.deepEqual(result.filed, ['FAC-1'], `the thread files one task (ending: ${JSON.stringify(result.ending)})`);
@@ -170,10 +172,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'investigate'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -199,7 +201,8 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
       'judge survey plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
-    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate'));
+    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && !(FLOWS.revision.includes(name) && name !== 'judge')));
+    assert.equal(names('revision'), 'judge pr-checkout revise revision-checks push-revision');
     assert.equal(names('investigate'), 'judge investigate');
     assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);
   });
@@ -235,6 +238,19 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(gitOut(clone, ['branch', '--list', 'factory/*']), '');
     assert.equal(existsSync(join(flow.fx.home, 'worktrees', 'FAC-1')), false);
     assert.equal(existsSync(join(flow.run.runDir ?? '', 'pr.json')), false);
+  });
+
+  it('every run records the factory commit it ran at', async () => {
+    const flow = await drive(
+      'flow-factory-commit',
+      (agents) => {
+        agents.queue('judge', judgedFlow('investigate')).queue('investigate', okResult({ answer: 'a', sources: [] }));
+      },
+      { factoryCommit: async () => 'a'.repeat(40) },
+    );
+    assert.deepEqual(JSON.parse(await readFile(join(flow.run.runDir ?? '', 'factory.json'), 'utf8')), { commit: 'a'.repeat(40) });
+    const threadRun = join(flow.fx.home, 'runs', 'threads', THREAD.threadTs, 'factory.json');
+    assert.deepEqual(JSON.parse(await readFile(threadRun, 'utf8')), { commit: 'a'.repeat(40) });
   });
 
   it('a waiting task switched to investigate runs the step and ends done', async () => {
@@ -422,6 +438,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     assert.equal(normPath(at(seen, 0).cwd), normPath(worktreeOf(flow.fx)));
     assert.equal(at(seen, 0).existed, true);
     assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.equal(existsSync(worktreePath(flow.fx.home, flow.task.id, 'base')), false, 'the read-only -base worktree is removed when the run ends');
     assert.equal(existsSync(`${worktreeOf(flow.fx)}-prove`), false);
   });
 
@@ -451,9 +468,9 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('each agent request carries the access, working directory, model and transcript path of its step (spec §9)', () => {
     const dir = flow.run.runDir ?? '';
     const expected = [
-      { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
+      { step: 'judge', access: 'read', cwd: worktreePath(flow.fx.home, flow.task.id, 'base'), model: 'model-judge' },
       // `models.plan` is not configured: the default (FACTORY_SPEC §8).
-      { step: 'plan', access: 'files', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
+      { step: 'plan', access: 'files', cwd: worktreePath(flow.fx.home, flow.task.id, 'base'), model: 'opus' },
       { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
       { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
     ];

@@ -10,6 +10,7 @@ import {
   agentToolDecision,
   createGuardHook,
   createSdkAgentRunner,
+  deniedGitWrite,
   deniedToolCall,
   FACTORY_SERVER,
   factoryToolName,
@@ -204,6 +205,72 @@ describe('createGuardHook — the PreToolUse hook applies the read-root rules (s
 
   it('without read roots a read outside cwd is denied', async () => {
     assert.equal(decision(await call(createGuardHook(CWD), 'Read', { file_path: join(CLONE, 'a.ts') })), 'deny');
+  });
+});
+
+describe('deniedGitWrite (FAC-24)', () => {
+  it('refuses every git subcommand outside the read list, also in chained forms', () => {
+    for (const command of [
+      'git commit -m x',
+      'git commit -am x',
+      'git checkout other',
+      'git switch other',
+      'git reset --hard',
+      'git branch x',
+      'git stash',
+      'git merge main',
+      'git rebase main',
+      'git add .',
+      'git push',
+      'git -C .. log',
+      'git -c core.pager=x log',
+      'git --git-dir=/x log',
+      'git status && git commit -am x',
+      'git status; git reset --hard',
+      'git log | git checkout x',
+      'echo $(git branch -D x)',
+      'ls && git tag v1',
+    ]) {
+      assert.notEqual(deniedGitWrite(command), undefined, command);
+    }
+  });
+
+  it('allows the read-only commands and commands that are not git', () => {
+    for (const command of [
+      'git status',
+      'git diff',
+      'git diff origin/main --stat',
+      'git log -3',
+      'git show HEAD',
+      'git blame src/a.ts',
+      'git status && git diff',
+      'cat .git/config',
+      'ls src/git/',
+      'npm test',
+      'grep -rn "git" src',
+    ]) {
+      assert.equal(deniedGitWrite(command), undefined, command);
+    }
+  });
+
+  it('applies in deniedToolCall and the guard hook only with gitReadOnly; the other refusals stay', async () => {
+    const readOnly = { gitReadOnly: true };
+    assert.equal(deniedToolCall(CWD, 'Bash', { command: 'git commit -am x' }), undefined);
+    assert.notEqual(deniedToolCall(CWD, 'Bash', { command: 'git commit -am x' }, [], [], readOnly), undefined);
+    assert.equal(deniedToolCall(CWD, 'Bash', { command: 'git log -3' }, [], [], readOnly), undefined);
+    assert.notEqual(deniedToolCall(CWD, 'Bash', { command: 'gh pr list' }, [], [], readOnly), undefined);
+    assert.notEqual(deniedToolCall(CWD, 'Bash', { command: 'git push origin x' }, [], [], readOnly), undefined);
+    const call = (hook: HookCallback, command: string): Promise<HookJSONOutput> =>
+      hook(
+        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: 't1', session_id: 's', transcript_path: 'x', cwd: CWD } as HookInput,
+        't1',
+        { signal: new AbortController().signal },
+      );
+    const decision = (output: HookJSONOutput): string | undefined =>
+      (output as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision;
+    assert.equal(decision(await call(createGuardHook(CWD, [], [], readOnly), 'git checkout other')), 'deny');
+    assert.deepEqual(await call(createGuardHook(CWD, [], [], readOnly), 'git status'), {});
+    assert.deepEqual(await call(createGuardHook(CWD), 'git checkout other'), {});
   });
 });
 

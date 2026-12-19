@@ -9,7 +9,8 @@ import type { ConsoleChannel } from '../src/channel/console.js';
 import type { FactoryConfig, ProjectConfig } from '../src/config.js';
 import { branchName, createWorktree, ensureClone, worktreePath } from '../src/git/workspace.js';
 import type { Workspace } from '../src/git/workspace.js';
-import { createTaskRunDir } from '../src/runs/rundir.js';
+import { createTaskRunDir, openRunDir } from '../src/runs/rundir.js';
+import type { PullRequestInfo, PullRequestReader } from '../src/git/github.js';
 import { createTaskStore } from '../src/tasks/store.js';
 import type { TaskStore } from '../src/tasks/store.js';
 import type { PipelineDeps } from '../src/pipeline/task.js';
@@ -703,4 +704,48 @@ export function recordingChannel(inner: ConsoleChannel): RecordingChannel {
       return { ts };
     },
   };
+}
+
+// ---- Revision flow (FAC-24) ----
+
+export const PR_URL = 'https://github.com/owner/fake/pull/7';
+
+/** The `revise` agent's answer. */
+export function revised(summary = 'Addressed the comments.'): AnyAgentResult {
+  return okResult({ summary });
+}
+
+/** A fake `PullRequestReader`: an open pull request of `branch`, with two comments. */
+export function fakePullRequest(branch: string, overrides: Partial<PullRequestInfo> = {}): PullRequestReader {
+  return async () => ({
+    number: 7,
+    url: PR_URL,
+    state: 'OPEN',
+    title: 'FAC-1: Greet the whole world',
+    body: 'PR-BODY-MARKER the report',
+    headRefName: branch,
+    headSha: 'unused',
+    baseRefName: 'main',
+    isCrossRepository: false,
+    comments: [
+      { kind: 'comment', author: 'alice', date: '2026-12-18', body: 'COMMENT-ONE please rename' },
+      { kind: 'inline', author: 'bob', date: '2026-12-18', body: 'COMMENT-TWO here', location: 'src/greet.js:2' },
+    ],
+    ...overrides,
+  });
+}
+
+/**
+ * Makes the task's pull request: a branch `branch` in the origin with `change` committed on top of
+ * `main`, and a `pr` artifact of run 1. Returns the branch name.
+ */
+export async function openPrBranch(fx: Fixture, task: Task, change: Change, branch = branchName(task.id, task.title, 1)): Promise<string> {
+  gitOut(fx.origin, ['checkout', '-q', '-b', branch, 'main']);
+  await applyChange(fx.origin, change);
+  gitOut(fx.origin, ['add', '-A']);
+  gitOut(fx.origin, ['commit', '-q', '-m', 'the pull request change']);
+  gitOut(fx.origin, ['checkout', '-q', 'main']);
+  const run = await openRunDir(join(fx.home, 'runs', task.id, '1'));
+  await run.write('pr', { url: PR_URL });
+  return branch;
 }

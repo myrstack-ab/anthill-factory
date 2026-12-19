@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { exec } from '../exec.js';
 import type { ExecResult } from '../exec.js';
 import { DEFAULT_GIT_TIMEOUT_MS, quoteArg } from './workspace.js';
@@ -60,4 +61,102 @@ export async function openPullRequest(options: OpenPullRequestOptions): Promise<
   return url === undefined
     ? { exitCode: result.exitCode, output: result.output }
     : { exitCode: result.exitCode, output: result.output, url };
+}
+
+// ---- Reading a pull request (FAC-24) ----
+
+const author = z.object({ login: z.string().optional() }).nullish();
+
+const prViewSchema = z.object({
+  number: z.number().int(),
+  url: z.string(),
+  state: z.string(),
+  title: z.string(),
+  body: z.string().nullish(),
+  headRefName: z.string(),
+  headRefOid: z.string(),
+  baseRefName: z.string(),
+  isCrossRepository: z.boolean(),
+  comments: z.array(z.object({ author, body: z.string().nullish(), createdAt: z.string().nullish() })).default([]),
+  reviews: z.array(z.object({ author, body: z.string().nullish(), state: z.string().nullish(), submittedAt: z.string().nullish() })).default([]),
+});
+
+const inlineCommentsSchema = z.array(
+  z.object({
+    user: author,
+    body: z.string().nullish(),
+    path: z.string().nullish(),
+    line: z.number().nullish(),
+    original_line: z.number().nullish(),
+    created_at: z.string().nullish(),
+  }),
+);
+
+/** One comment of a pull request: a conversation comment, a review body or an inline review comment. */
+export interface PullRequestComment {
+  kind: 'comment' | 'review' | 'inline';
+  author: string;
+  date: string;
+  body: string;
+  /** Inline comments: `path:line`. */
+  location?: string;
+}
+
+export interface PullRequestInfo {
+  number: number;
+  url: string;
+  state: string;
+  title: string;
+  body: string;
+  headRefName: string;
+  headSha: string;
+  baseRefName: string;
+  isCrossRepository: boolean;
+  comments: PullRequestComment[];
+}
+
+/** Reads a pull request by URL: its fields, and every comment. Tests replace it with a fake. */
+export type PullRequestReader = (url: string, cwd: string, timeoutMs: number) => Promise<PullRequestInfo>;
+
+/** Reads a pull request with two GitHub CLI calls (`pr view`, and `api` for the inline review comments). Throws on failure. */
+export function createPullRequestReader(repo: string): PullRequestReader {
+  return async (url, cwd, timeoutMs) => {
+    const fields = 'number,url,state,title,body,headRefName,headRefOid,baseRefName,isCrossRepository,comments,reviews';
+    const view = await exec(`gh pr view ${quoteArg(url)} --repo ${quoteArg(repo)} --json ${fields}`, { cwd, timeoutMs });
+    if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
+    const pr = prViewSchema.parse(JSON.parse(view.output));
+    const api = await exec(`gh api ${quoteArg(`repos/${repo}/pulls/${pr.number}/comments`)} --paginate`, { cwd, timeoutMs });
+    if (api.exitCode !== 0) throw new Error(`gh api failed (exit ${api.exitCode}): ${api.output.trim().slice(-500)}`);
+    // `--paginate` prints one JSON array per page, back to back.
+    const text = api.output.trim().replace(/\]\s*\[/g, ',');
+    const inline = inlineCommentsSchema.parse(text === '' ? [] : JSON.parse(text));
+    const name = (a: { login?: string | undefined } | null | undefined): string => a?.login ?? 'unknown';
+    const comments: PullRequestComment[] = [
+      ...pr.comments.map((c): PullRequestComment => ({ kind: 'comment', author: name(c.author), date: c.createdAt ?? '', body: c.body ?? '' })),
+      ...pr.reviews
+        .filter((r) => (r.body ?? '').trim() !== '')
+        .map((r): PullRequestComment => ({ kind: 'review', author: name(r.author), date: r.submittedAt ?? '', body: `[${r.state ?? 'REVIEW'}] ${r.body ?? ''}` })),
+      ...inline.map(
+        (c): PullRequestComment => ({
+          kind: 'inline',
+          author: name(c.user),
+          date: c.created_at ?? '',
+          body: c.body ?? '',
+          location: `${c.path ?? '(unknown file)'}:${c.line ?? c.original_line ?? '?'}`,
+        }),
+      ),
+    ];
+    return {
+      number: pr.number,
+      url: pr.url,
+      state: pr.state,
+      title: pr.title,
+      body: pr.body ?? '',
+      headRefName: pr.headRefName,
+      headSha: pr.headRefOid,
+      baseRefName: pr.baseRefName,
+      isCrossRepository: pr.isCrossRepository,
+      comments,
+    };
+  };
 }

@@ -1,15 +1,19 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
-import { ensureClone, git, quoteArg } from '../git/workspace.js';
+import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
 import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
 import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { stepTimeoutMs } from './gates.js';
+import { openPullRequestUrl } from './revision.js';
 import { recordSession } from './session.js';
 import type { ThreadArtifact } from './read-thread.js';
 
+/** The judge's answer. */
 export const judgeSchema = z.object({
   auto: z.boolean(),
   reason: z.string(),
@@ -93,12 +97,19 @@ export interface FlowDecision {
  * are due, which one-shot would drop; otherwise the answer is used.
  */
 export function flowDecision(
-  task: Pick<Task, 'flow' | 'signoff'>,
+  task: Pick<Task, 'flow' | 'signoff'> & { status?: Task['status'] },
   answer: { name: FlowName; reason: string } | undefined,
   sketch: SketchPlan | undefined,
+  prUrl?: string,
 ): FlowDecision | undefined {
+  // A task with an open pull request runs the revision flow or nothing (FAC-24), even over a decided flow.
+  if (task.status === 'validation' && prUrl !== undefined) {
+    if (answer?.name !== 'revision') return undefined;
+    return { flow: 'revision', reason: answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given' };
+  }
   if (task.flow !== undefined || answer === undefined) return undefined;
   const reason = answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+  if (answer.name === 'revision') return { flow: 'solution', reason: 'no open pull request to revise' };
   if (answer.name === 'one-shot' && (sketch === 'single' || sketch === 'options' || task.signoff === true)) {
     return { flow: 'solution', reason: `mock-ups or a sign-off are due, which one-shot skips; the judge said: ${reason}` };
   }
@@ -141,12 +152,21 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
     timeoutMs,
     ...(remote !== undefined ? { remote } : {}),
   });
-  await git(repo, `checkout --detach --force ${quoteArg(`origin/${ctx.project.base}`)}`, timeoutMs);
-  return repo;
+  // The task's own detached worktree: no step checks out the shared clone, so parallel runs never share a tree.
+  // A thread run with no task (a question) gets a worktree named for the mention; `investigate` removes it.
+  const owner = ctx.task?.id ?? `thread-${ctx.mentionTs ?? ctx.thread.threadTs}`;
+  const path = worktreePath(ctx.factory.home, owner, 'base');
+  const target = `origin/${ctx.project.base}`;
+  if (existsSync(join(path, '.git'))) {
+    await git(path, `checkout --detach --force ${quoteArg(target)}`, timeoutMs);
+  } else {
+    await createDetachedWorktree(repo, path, target);
+  }
+  return path;
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'unsupervised'>, limits?: SizeLimits): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'unsupervised'>, limits?: SizeLimits, prUrl?: string): string {
   const size = (flow: FlowName): string => {
     const l = flowLimits(flow, limits!);
     return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
@@ -164,14 +184,27 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'un
         ? '- `unsupervised`: undecided — set it only on an explicit request.'
         : '- `unsupervised`: no — decided.',
   ];
+  if (prUrl !== undefined) {
+    lines.push(`- The task has an open pull request ${prUrl}. Answer \`revision\` to revise it; any other flow stops the run.`);
+  }
   if (limits !== undefined) {
-    const flows = (task.flow === undefined ? FLOW_NAMES : [task.flow]).filter((f) => f !== 'investigate');
+    const flows = (task.flow === undefined ? FLOW_NAMES : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
     if (flows.length > 0) lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
   }
   if (task.plan !== undefined && task.plan.length > 0) {
     lines.push('', 'Earlier Plan entries:', ...task.plan.map((entry) => `- ${entry}`));
   }
   return lines.join('\n');
+}
+
+/** The vars of the judge prompt. */
+export function judgeVars(ctx: RunContext, task: Task, messages: unknown, prUrl?: string): Record<string, string> {
+  return {
+    ...projectVars(ctx.project),
+    task: taskBlock(task),
+    thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
+    planFields: planFieldsText(task, ctx.project.limits, prUrl),
+  };
 }
 
 export interface JudgeOptions {
@@ -227,24 +260,26 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       await ctx.run.write('thread', thread);
 
       const repo = await cloneAtBase(ctx, options.remote);
+      // The open pull request of a shipped task: only the revision flow may run on it (FAC-24).
+      const prUrl = task.status === 'validation' ? await openPullRequestUrl(ctx.factory.home, task.id) : undefined;
 
       const called = await callAgent(ctx, {
         step: 'judge',
         access: 'read',
         cwd: repo,
         schema: judgeSchema,
-        vars: {
-          ...projectVars(ctx.project),
-          task: taskBlock(task),
-          thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
-          planFields: planFieldsText(task, ctx.project.limits),
-        },
+        vars: judgeVars(ctx, task, messages, prUrl),
       });
       if (!called.ok) return called.result;
       // What the judge examined seeds the `survey` step (SURVEY_SPEC.md §6).
       await recordSession(ctx, 'judge', called, { cwd: repo, session: undefined });
 
       const output = called.output;
+      const agentFlow = (output as Partial<JudgeOutput>).flow;
+      if (prUrl !== undefined && agentFlow?.name !== 'revision') {
+        const why = output.reason.replace(/\s+/g, ' ').trim() || agentFlow?.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+        return { kind: 'stop', status: 'validation', reason: `${task.id} has an open pull request; only the revision flow runs on it — ${why}` };
+      }
       const criteria = output.criteria
         .map((c) => ({ method: c.method, text: oneLine(c.text, 1000) }))
         .filter((c) => c.text !== '');
@@ -257,8 +292,9 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const unsupervised = unsupervisedDecision(task, output.unsupervised, [{ text: task.description }, ...messages]);
       const unsupervisedOn = task.unsupervised === true || unsupervised !== undefined;
       const answer = unsupervisedPlanAnswer((output as Partial<JudgeOutput>).plan, unsupervisedOn);
-      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch);
-      const chosen = task.flow ?? flow?.flow;
+      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl);
+      const chosen = flow?.flow ?? task.flow;
+      if (chosen === 'revision') return finishRevision(ctx, task, output, flow, agentFlow, called.costUsd);
       const override =
         output.auto && chosen !== 'investigate' ? autoOverride(criteria, ctx.project.commands.test !== undefined) : undefined;
       // A person sent the task past the judge, and that order stands: a later plain re-run still brings
@@ -321,6 +357,41 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       return { kind: 'continue' };
     },
   };
+}
+
+/**
+ * The end of `judge` for the revision flow (FAC-24): the task keeps its criteria, description and
+ * plan fields and its status `validation`; the judge's answer decides `auto` and the flow is recorded.
+ */
+async function finishRevision(
+  ctx: RunContext,
+  task: Task,
+  output: JudgeOutput,
+  flow: FlowDecision | undefined,
+  flowAnswer: JudgeOutput['flow'] | undefined,
+  costUsd: number,
+): Promise<StepResult> {
+  const reason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
+  await ctx.tasks.update(task.id, { auto: output.auto, ...(flow !== undefined ? { flow: flow.flow } : {}) });
+  if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
+  ctx.task = await ctx.tasks.appendLog(task.id, output.auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
+  const artifact: JudgeArtifact = {
+    auto: output.auto,
+    reason,
+    criteria: task.acceptance.map(({ method, text }) => ({ method, text })),
+    agent: { auto: output.auto, reason },
+    costUsd,
+    plan: { ...(ctx.task.sketch !== undefined ? { sketch: ctx.task.sketch } : {}), written: null },
+    flow: {
+      ...(ctx.task.flow !== undefined ? { name: ctx.task.flow } : {}),
+      written: flow ?? null,
+      ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
+    },
+    unsupervised: { on: task.unsupervised === true, written: null },
+  };
+  await ctx.run.write('judge', artifact);
+  if (!output.auto) return { kind: 'stop', status: 'validation', reason };
+  return { kind: 'continue' };
 }
 
 /** `judge` cloning from the project's GitHub repository. */

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
+import type { AgentCall } from '../agents/prompt.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
@@ -12,6 +13,7 @@ import type { RunOrder } from '../work/order.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
 import type { WorkDir } from '../work/workdir.js';
 import { autoOverride, keepApprovedSketch } from './judge.js';
+import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './router.js';
 import { parseTaskSource } from './file.js';
 import type { ThreadArtifact } from './read-thread.js';
@@ -109,8 +111,9 @@ function flowOf(task: Task): FlowName {
 /** The step a run for `step` starts at in `flow`: steps after `prepare` start at `prepare`. */
 export function startStepFor(flow: FlowName, step: string): string {
   const steps = FLOWS[flow];
-  const prepare = steps.indexOf('prepare');
-  return prepare >= 0 && steps.indexOf(step) > prepare ? 'prepare' : step;
+  // The revision flow's worktree is made by `pr-checkout`, as the other flows' is by `prepare` (FAC-24).
+  const first = ['prepare', 'pr-checkout'].find((name) => steps.includes(name));
+  return first !== undefined && steps.indexOf(step) > steps.indexOf(first) ? first : step;
 }
 
 /** The task as it would be with the decision applied. */
@@ -134,7 +137,7 @@ export async function decisionProblems(task: Task, step: string, work: WorkDir, 
   const flow = task.flow;
   const steps = FLOWS[flow];
   if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
-  if (flow === 'investigate') return [];
+  if (flow === 'investigate' || flow === 'revision') return [];
 
   const problems: string[] = [];
   if (task.sketch === undefined) problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
@@ -187,12 +190,14 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
   };
 
   /** Extra checks for a tool that changes something. */
-  const mutable = async (task: Task): Promise<string | undefined> => {
+  const mutable = async (task: Task, options: { resume?: boolean } = {}): Promise<string | undefined> => {
     if (!session.keys.includes(task.id)) {
       return `${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`;
     }
     if (await isRunLive(ctx.factory.home, task.id)) return `${task.id} has a run in flight; it can be changed or resumed when that run ends`;
     if (task.status === 'in-progress' && (await lastRunOf(ctx.factory.home, task.id))?.ended === 'crashed') return undefined;
+    // A task with an open pull request can be resumed into the revision flow, and nothing else (FAC-24).
+    if (options.resume === true && task.status === 'validation') return undefined;
     if (!CONTROLLABLE_STATUSES.includes(task.status)) {
       return `${task.id} is ${task.status}: only tasks that are ${CONTROLLABLE_STATUSES.join(', ')} can be changed or resumed`;
     }
@@ -214,6 +219,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const refusal = await lastRefusal(ctx.factory.home, task.id);
       const code = live ? undefined : await earlierCode(ctx.factory.home, ctx.project, task);
       const order = await readOrder(work);
+      const pullRequest = task.status === 'validation' ? await openPullRequestUrl(ctx.factory.home, task.id) : undefined;
       return ok(
         JSON.stringify(
           {
@@ -234,6 +240,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
             ...(refusal === undefined ? {} : { judgeRefusal: refusal }),
             plan: (await work.filled('spec')) ? `exists, ${(await work.filled('signoff-plan')) ? 'approved' : 'not approved'}` : 'none',
             sketches: (await work.filled('sketches')) ? `exist, ${(await work.filled('signoff-sketches')) ? 'one approved' : 'none approved'}` : 'none',
+            ...(task.status === 'validation' && pullRequest !== undefined ? { pullRequest } : {}),
             ...(code === undefined ? {} : { earlierCode: code }),
             ...(order === undefined ? {} : { standingOrder: order }),
             ...(suspended === undefined ? {} : { waitingAt: suspended.step, waitingFor: suspended.waitingFor }),
@@ -261,6 +268,9 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const { task } = found;
       const refused = await mutable(task);
       if (refused !== undefined) return fail(refused);
+      if (args.field === 'flow' && args.value === 'revision') {
+        return fail('flow revision cannot be set with update_task: only resume_task starts a revision of a task in validation');
+      }
       if (!Object.hasOwn(UPDATABLE, args.field)) {
         return fail(`field ${JSON.stringify(args.field)} cannot be updated; allowed fields: ${Object.keys(UPDATABLE).join(', ')}`);
       }
@@ -299,7 +309,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const found = await lookup(parsed.data.key);
       if ('error' in found) return fail(found.error);
       const { task } = found;
-      const refused = await mutable(task);
+      const refused = await mutable(task, { resume: true });
       if (refused !== undefined) return fail(refused);
       const source = parseTaskSource(task.source);
       if (source === undefined || source.thread.channel !== ctx.thread.channel) {
@@ -313,10 +323,16 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const standing = await readOrder(work);
       const result = decided(task, decision);
       const problems: string[] = [];
+      const validating = task.status === 'validation';
+      if (validating && (await openPullRequestUrl(home, task.id)) === undefined) {
+        return fail(`${task.id} has no open pull request; a task in validation can only be revised through one`);
+      }
+      if (!validating && decision?.flow === 'revision') problems.push(`decision.flow revision applies to a task in validation with an open pull request only; ${task.id} is ${task.status}`);
 
       if (step === 'judge') {
         if (decision !== undefined) problems.push('decision contradicts step judge, which decides itself: put what the person said in guidance, or start at a later step');
-        const planned = await work.filled('spec');
+        const planned = !validating && (await work.filled('spec'));
+        if (validating && plan !== undefined) problems.push('plan does not apply to a task in validation');
         if (planned && plan === undefined) problems.push('plan is missing: the task has a plan; say keep or redo');
         if (!planned && plan !== undefined) problems.push('plan does not apply: the task has no plan');
         // The judge must not be asked the same question over and over.
@@ -328,13 +344,16 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
         if (task.auto !== true && decision === undefined) {
           problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
         }
+        if (validating && result.flow !== 'revision') problems.push(`${task.id} is validation: only the revision flow can run on it; give decision.flow revision`);
         problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
       }
 
-      const earlier: EarlierCode | undefined = await earlierCode(home, ctx.project, task);
+      const earlier: EarlierCode | undefined = validating ? undefined : await earlierCode(home, ctx.project, task);
       const steps = FLOWS[flowOf(result)];
       const needsCode = steps.includes('implement') && steps.indexOf(step) > steps.indexOf('implement');
-      if (earlier === undefined) {
+      if (validating) {
+        if (code !== undefined) problems.push('code does not apply to a task in validation: the revision starts from the pull request branch');
+      } else if (earlier === undefined) {
         if (code === 'continue') problems.push('there is no earlier code to continue from');
         else if (needsCode) problems.push(`there is no earlier code to run ${step} on: start at prepare`);
       } else if (code === undefined && steps.includes('implement')) {
@@ -358,7 +377,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
         taskId: task.id,
         requested: step,
         startAt,
-        keepResults: step === 'judge' && plan !== 'redo',
+        keepResults: step === 'judge' && (validating || plan !== 'redo'),
         ...(decision !== undefined ? { decision } : {}),
         order,
         thread: source.thread,
@@ -373,6 +392,28 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
   );
 
   return [getTask, updateTask, resumeTask] as unknown as SdkTool[];
+}
+
+/** The controller's agent call: its tools, its output schema and the prompt vars. */
+export function buildControllerCall(
+  ctx: RunContext,
+  session: ControllerSession,
+  input: { message: unknown; thread: unknown; question: string | undefined; keys: string[] },
+): AgentCall<z.infer<typeof controllerSchema>> {
+  return {
+    step: 'controller',
+    access: 'none',
+    tools: createControllerTools(ctx, session),
+    schema: controllerSchema,
+    vars: {
+      ...projectVars(ctx.project),
+      message: dataBlock('message', JSON.stringify(input.message, null, 2)),
+      thread: dataBlock('thread', JSON.stringify(input.thread, null, 2)),
+      question: input.question === undefined ? 'None.' : dataBlock('question', input.question),
+      keys: input.keys.join(', '),
+      flows: flowsText(),
+    },
+  };
 }
 
 /** The flows and their steps, one line each, for the prompt. */
@@ -447,20 +488,7 @@ export const controllerStep: Step = {
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
     const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map() };
 
-    const called = await callAgent(ctx, {
-      step: 'controller',
-      access: 'none',
-      tools: createControllerTools(ctx, session),
-      schema: controllerSchema,
-      vars: {
-        ...projectVars(ctx.project),
-        message: dataBlock('message', JSON.stringify(message, null, 2)),
-        thread: dataBlock('thread', JSON.stringify(thread.messages, null, 2)),
-        question: asked === undefined ? 'None.' : dataBlock('question', asked.question),
-        keys: keys.join(', '),
-        flows: flowsText(),
-      },
-    });
+    const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }));
     if (!called.ok) {
       const result = called.result;
       if (result.kind === 'abort' && session.updates.length > 0) {

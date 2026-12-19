@@ -72,6 +72,32 @@ async function assertInvalid(load: Promise<unknown>, key: string): Promise<void>
   });
 }
 
+describe('dispatch limits (FAC-20)', () => {
+  it('defaults to concurrency 2 and pending 5 when absent', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML);
+    assert.deepEqual((await loadFactoryConfig(file)).dispatch, { concurrencyLimit: 2, pendingLimit: 5 });
+  });
+
+  it('reads explicit values; pending-limit 0 is accepted', async () => {
+    const file = await writeConfig('factory.yml', `${FACTORY_YML}dispatch:\n  concurrency-limit: 3\n  pending-limit: 0\n`);
+    assert.deepEqual((await loadFactoryConfig(file)).dispatch, { concurrencyLimit: 3, pendingLimit: 0 });
+  });
+
+  const bad: [string, string][] = [
+    ['concurrency-limit', '0'],
+    ['concurrency-limit', '1.5'],
+    ['concurrency-limit', '"2"'],
+    ['pending-limit', '-1'],
+    ['pending-limit', '0.5'],
+  ];
+  for (const [key, value] of bad) {
+    it(`rejects ${key}: ${value}`, async () => {
+      const file = await writeConfig('factory.yml', `${FACTORY_YML}dispatch:\n  ${key}: ${value}\n`);
+      await assertInvalid(loadFactoryConfig(file), key);
+    });
+  }
+});
+
 describe('factory.yml (spec §8)', () => {
   it('loads the spec sample, kebab-case keys included', async () => {
     const file = await writeConfig('factory.yml', FACTORY_YML);
@@ -316,11 +342,13 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', reader: 'haiku' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', reader: 'haiku', 'factory-debug': 'opus' });
+    assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');
     assert.equal(stepModel(base, 'sign-off'), 'haiku');
+    assert.equal(stepModel(base, 'revise'), 'sonnet');
   });
 });
 

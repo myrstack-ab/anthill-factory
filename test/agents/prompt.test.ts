@@ -76,8 +76,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, review, investigate, router and controller (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller']);
+  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router, controller and factory-debug (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -103,6 +103,11 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      'factory-debug': {
+        request: dataBlock('request', 'Why did this thread fail?'),
+        package: dataBlock('package', '# Debug package'),
+        packageDir: '/runs/threads/1.2/debug-package',
+      },
       investigate: { task: taskBlock(TASK) },
       survey: {
         clone: '/repos/fake',
@@ -113,7 +118,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         judgeNotes: 'None.',
         maxChars: '40,000',
       },
-      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.' },
+      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.', factoryTypes: '' },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
@@ -151,6 +156,15 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       },
       controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
+      revise: {
+        task: taskBlock(TASK),
+        thread: dataBlock('thread', '[]'),
+        pullRequest: 'https://github.com/o/r/pull/1',
+        descriptionFile: '/w/.factory-revision/pr-description.md',
+        commentsFile: '/w/.factory-revision/pr-comments.md',
+        conflicts: 'None.',
+        findings: 'None.',
+      },
       review: {
         task: taskBlock(TASK),
         criteria: criteriaBlock(TASK),

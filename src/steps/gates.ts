@@ -172,7 +172,7 @@ export function gateFindings(gate: GateResult): string {
   return `gate ${gate.name} failed\n${gate.detail ?? ''}`.trimEnd();
 }
 
-function failed(results: GateResult[]): StepResult {
+function failed(ctx: RunContext, results: GateResult[]): StepResult {
   return { kind: 'rewind', to: 'implement', findings: gateFindings(results[results.length - 1]!) };
 }
 
@@ -193,7 +193,7 @@ export const gatesStep: Step = {
     });
     if (!results[results.length - 1]!.passed) {
       await ctx.run.write('gates', results);
-      return failed(results);
+      return failed(ctx, results);
     }
 
     for (const name of COMMAND_GATES) {
@@ -204,7 +204,7 @@ export const gatesStep: Step = {
       results.push({ name, passed: result.exitCode === 0, command, exitCode: result.exitCode, tail });
       if (result.exitCode !== 0) {
         await ctx.run.write('gates', results);
-        return failed(results);
+        return failed(ctx, results);
       }
     }
 

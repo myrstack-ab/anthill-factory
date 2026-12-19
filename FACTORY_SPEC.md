@@ -10,7 +10,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, acknowledgement, thread reading and replies |
 | 4 | Runs, steps and outcomes | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | Section heading; content is in §4.1–§4.5 |
 | 4.1 | Step contract | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | The `Step` interface, `RunContext`, `StepResult` outcomes |
-| 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router, flows, thread pipeline, controller, judge, run order, task pipeline steps |
+| 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router and request types (`debug` in `anthill-factory`, [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md)), flows (`one-shot`, `solution`, `investigate`, `revision`), thread pipeline, controller, judge, run order, task pipeline steps |
 | 4.3 | How a run ends | [04.3-how-a-run-ends.md](docs/spec/04.3-how-a-run-ends.md) | Table of run endings: producer, task status, thread message |
 | 4.4 | Metrics | [04.4-metrics.md](docs/spec/04.4-metrics.md) | `src/metrics.ts` facade and the `metrics.json` shape per run |
 | 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `survey` and the brief, `plan`, revision rounds, session strategies, plan fields, unsupervised mode, sign-off gates, `sketch`, references, pictures; brief/spec/sign-off/sketches templates |
@@ -22,11 +22,11 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.3 | Red/green proof (harness) | [07-verification.md](docs/spec/07-verification.md) | Proving tests fail without the change and pass with it |
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
-| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` and `projects/<name>.yml`: keys, defaults, validation |
+| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits) and `projects/<name>.yml`: keys, defaults, validation |
 | 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |
 | 9.1 | Claude Agent SDK binding | [09.1-claude-agent-sdk-binding.md](docs/spec/09.1-claude-agent-sdk-binding.md) | `AgentRunner` on the SDK `query()`: tools, permissions, sessions, abort |
 | 10 | Planned steps | [10-planned-steps.md](docs/spec/10-planned-steps.md) | Steps the contract is sized for but not built yet |
 | 11 | Technology and layout | [11-technology-and-layout.md](docs/spec/11-technology-and-layout.md) | Runtime, dependencies, `exec` helper, source tree, core interfaces |
 | 12 | Testing | [12-testing.md](docs/spec/12-testing.md) | Test suite scope, `npm test`, `npm run typecheck`, fakes |
-| 13 | Known limits | [13-known-limits.md](docs/spec/13-known-limits.md) | Accepted gaps: no sandbox, flaky tests, re-runs, queue persistence, PR follow-up |
+| 13 | Known limits | [13-known-limits.md](docs/spec/13-known-limits.md) | Accepted gaps: no sandbox, flaky tests, re-runs, queue persistence, dispatcher deadlock, PR follow-up |
 | 14 | Watch | [14-watch.md](docs/spec/14-watch.md) | `npm run watch`: keep the listener on the newest verified upstream commit |
