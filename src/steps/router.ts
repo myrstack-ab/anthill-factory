@@ -119,7 +119,10 @@ export const routerStep: Step = {
   async run(ctx: RunContext): Promise<StepResult> {
     const thread = await ctx.run.read<ThreadArtifact>('thread');
     let artifact: RouterArtifact;
-    if (thread.messages.length === 0) {
+    if (ctx.workflow !== undefined) {
+      // A trigger rule named the workflow: no agent call.
+      artifact = { type: ctx.workflow, reason: 'trigger rule', fallback: false, costUsd: 0 };
+    } else if (thread.messages.length === 0) {
       artifact = { type: DEFAULT_REQUEST_TYPE, reason: 'empty thread', fallback: false, costUsd: 0 };
     } else {
       const existing = await existingTasksOf(ctx.factory.home, ctx.tasks, ctx.thread);

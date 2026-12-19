@@ -19,10 +19,12 @@ import {
   readSlackTokens,
   takeDeferredMentions,
 } from './channel/slack.js';
+import { compileTriggers } from './channel/slack.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
+import { isFactoryProject, requestTypesFor } from './factory-project.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
@@ -257,12 +259,23 @@ async function slackCommand(args: string[]): Promise<number> {
     projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name)));
   }
 
+  factory.slack.triggers.forEach((rule, i) => {
+    if (!requestTypesFor(isFactoryProject(rule.project)).includes(rule.workflow)) {
+      throw new ConfigError(
+        configFile,
+        `${configFile}: slack.triggers.${i}.workflow: ${rule.workflow} is not available in project ${rule.project}`,
+        'slack.triggers',
+      );
+    }
+  });
+
   const tokens = readSlackTokens(takeSlackEnv());
 
   const out = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
   const listener = createSlackListener({
     tokens,
     channels: channelIds,
+    triggers: compileTriggers(factory.slack.triggers, factory.slack.channels),
     linkPrefixes: [...projects.values()].map((project) => `https://github.com/${project.repo}/pull/`),
     log: (line) => console.error(`${new Date().toISOString()} ${line}`),
   });
@@ -321,7 +334,7 @@ async function slackCommand(args: string[]): Promise<number> {
       const project = factory.slack.channels[mention.thread.channel];
       const waiting = listener.queue.pending;
       out(
-        `mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}` +
+        `${mention.workflow === undefined ? 'mention' : 'trigger'} ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}${mention.workflow === undefined ? '' : ` (${mention.workflow})`}` +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
       );
       await listener.channel.setStatus?.(mention.thread, 'reported');
@@ -332,6 +345,7 @@ async function slackCommand(args: string[]): Promise<number> {
       if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
       const result = await pipeline.run(mention.thread, {
         runTs: mention.messageTs,
+        ...(mention.workflow === undefined ? {} : { workflow: mention.workflow }),
         dispatch: submit,
         cancel: (id) => dispatcher.cancel(id),
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),

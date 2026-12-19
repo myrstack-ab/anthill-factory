@@ -1855,4 +1855,15 @@ describe('thread pipeline — a product-debug request (FAC-40)', () => {
     assert.equal(posts.length, 1);
     assert.match(at(posts, 0), /PRODUCT-DIAGNOSIS-1/);
   });
+
+  it('with a trigger-rule workflow runs product-debug and no router agent (FAC-43)', async () => {
+    const fx = await fixture('thread-trigger-workflow');
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: '[Error report] export crashes' }]);
+    const agents = scriptedAgents().queue('product-debug', okResultOf({ diagnosis: 'TRIGGER-DIAGNOSIS', evidence: [], nextSteps: [] }));
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents, fakeProject()), threadSteps({ remote: fx.origin }), recordingTaskPipeline());
+    const result = await pipeline.run(THREAD, { runTs: TS1, workflow: 'product-debug' });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.deepEqual(agents.order(), ['product-debug']);
+    assert.match(at(postTexts(fx), 0), /TRIGGER-DIAGNOSIS/);
+  });
 });

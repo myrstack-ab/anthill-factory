@@ -173,6 +173,8 @@ export interface RunContext {
   mentionTs?: string;
   /** Thread pipeline only: removes the task's queued or waiting job from the dispatcher; true when one was removed. Absent without a dispatcher. */
   cancelJob?: (taskId: string) => boolean;
+  /** Thread pipeline only: set by a trigger rule; `router` uses it without calling its agent. */
+  workflow?: RequestType;
   /** Thread pipeline only: set by `router`. */
   requestType?: RequestType;
   /** Task pipeline only. */

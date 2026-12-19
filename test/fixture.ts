@@ -305,7 +305,7 @@ export async function newRun(fx: Fixture, options: NewRunOptions = {}): Promise<
     factory: {
       home: fx.home,
       taskPrefix: 'FAC',
-      slack: { channels: {} },
+      slack: { channels: {}, triggers: [] },
       models: { extract: 'm', judge: 'm', implement: 'm', review: 'm' },
       dryRun: true,
     },
@@ -355,7 +355,7 @@ export function factoryConfig(fx: Fixture): FactoryConfig {
   return {
     home: fx.home,
     taskPrefix: 'FAC',
-    slack: { channels: {} },
+    slack: { channels: {}, triggers: [] },
     models: { extract: 'model-extract', judge: 'model-judge', implement: 'model-implement', review: 'model-review' },
     dryRun: true,
   };

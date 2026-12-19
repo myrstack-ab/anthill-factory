@@ -63,7 +63,14 @@ manifest must turn interactivity on once: api.slack.com/apps → your app → **
 reinstall. Then restart `factory watch`. Until this is done a click shows Slack's own error; the
 text replies keep working.
 
-The bot acts only on a mention in a listed channel. It connects out to Slack over Socket Mode, so
+**Trigger rules.** `slack.triggers` needs the bot events `message.channels` and `message.groups`
+(in `slack-app-manifest.yml`; the history scopes already cover them). An app made from an older manifest
+must add them under **Event Subscriptions** and be reinstalled; until then rules do nothing. A
+top-level message in a listed channel, not mentioning the bot, whose text matches a rule's regex runs
+that rule's workflow (for example `product-debug` in `portal` for `\[Error report`), replying in a
+thread under the message. Edits, bot posts and thread replies never trigger. Restart to load new rules.
+
+The bot acts only on a mention (or a matching trigger rule) in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.
 
 ## Configuration
@@ -75,6 +82,7 @@ it needs no public URL.
 | `home` | The factory home directory (default `./data`), relative to `factory.yml`. |
 | `task-prefix` | The prefix of task ids, e.g. `FAC` gives `FAC-1`. |
 | `slack.channels` | Channel id → project name. |
+| `slack.triggers` | Optional rules that start a workflow from a top-level message matching a regex, with no mention. Keys: `project` (from `slack.channels`), `channel` (optional), `match` (JavaScript regex source, so `\[Error report`), `workflow`. Example: `- {project: portal, match: '\[Error report', workflow: product-debug}`. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
 | `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
@@ -144,7 +152,7 @@ Run from this directory, where `factory.yml` and `.env` are.
 npm run factory -- slack [--config <factory.yml>]
 ```
 
-Listens for mentions and handles them one at a time; a mention that arrives during a run gets `:ant:` and
+Listens for mentions (and messages matching `slack.triggers`) and handles them one at a time; a mention that arrives during a run gets `:ant:` and
 `:mailbox:` at once and waits its turn. The top-level thread message then shows the task's state: `:ant:`
 always, plus `:mailbox:` reported, `:wrench:` working, `:question:` waiting for input, `:mag:` pull request
 in verification, `:bug:` failed, `:x:` rejected or concluded without action, `:white_check_mark:` completed. A mention runs only the short thread pipeline (read the thread,

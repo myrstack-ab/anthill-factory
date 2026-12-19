@@ -2,8 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ThreadRef } from '../../src/channel/channel.js';
-import { clickFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
-import type { SlackWebApi } from '../../src/channel/slack.js';
+import { clickFrom, compileTriggers, triggerFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
+import type { MessageEvent, SlackWebApi } from '../../src/channel/slack.js';
 import { taskEndingMessage } from '../../src/pipeline/task.js';
 
 // The Web API client is always the fake below: no test opens a connection or
@@ -555,5 +555,47 @@ describe('Slack channel — status reactions (FAC-36)', () => {
       else shown.delete(call.name);
     }
     assert.deepEqual([...shown].sort(), ['ant', 'wrench']);
+  });
+});
+
+describe('Slack channel — trigger rules (FAC-43)', () => {
+  const channels = { C1: 'portal', C2: 'portal', C3: 'spark' };
+  const rules = compileTriggers([{ project: 'portal', match: '\\[Error report', workflow: 'product-debug' }], channels);
+  const msg = (extra: Partial<MessageEvent> = {}): MessageEvent => ({ channel: 'C1', ts: '1.1', user: 'U1', text: '[Error report] checkout fails', ...extra });
+
+  it('compileTriggers covers every channel of the project, or the one named', () => {
+    assert.deepEqual([...rules[0]!.channels].sort(), ['C1', 'C2']);
+    const one = compileTriggers([{ project: 'portal', channel: 'C2', match: 'x', workflow: 'change' }], channels);
+    assert.deepEqual([...one[0]!.channels], ['C2']);
+  });
+
+  it('a matching top-level human message makes a mention with the workflow, in its own thread', () => {
+    assert.deepEqual(triggerFrom(msg(), rules, 'UBOT'), {
+      thread: { channel: 'C1', threadTs: '1.1' },
+      messageTs: '1.1',
+      user: 'U1',
+      workflow: 'product-debug',
+    });
+    assert.equal(triggerFrom(msg({ thread_ts: '1.1' }), rules, 'UBOT')?.workflow, 'product-debug');
+  });
+
+  it('ignores what must not trigger', () => {
+    const ignored: Partial<MessageEvent>[] = [
+      { text: 'all fine' },
+      { text: '' },
+      { thread_ts: '0.5' },
+      { bot_id: 'B1' },
+      { user: undefined },
+      { subtype: 'message_changed' },
+      { subtype: 'bot_message' },
+      { channel: 'C3' },
+      { channel: 'C9' },
+      { text: '<@UBOT> [Error report] x' },
+    ];
+    for (const extra of ignored) assert.equal(triggerFrom(msg(extra), rules, 'UBOT'), undefined, JSON.stringify(extra));
+  });
+
+  it('skips any user mention when the bot id is unknown', () => {
+    assert.equal(triggerFrom(msg({ text: '[Error report] <@U2>' }), rules, undefined), undefined);
   });
 });

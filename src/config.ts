@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { REQUEST_TYPES } from './types.js';
 
 // ---- factory.yml ----
 
@@ -40,6 +41,15 @@ export interface DispatchConfig {
 export const DEFAULT_CONCURRENCY_LIMIT = 2;
 export const DEFAULT_PENDING_LIMIT = 5;
 
+function isRegex(source: string): boolean {
+  try {
+    new RegExp(source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const factoryConfigSchema = z
   .strictObject({
     home: z.string().min(1).default('./data'),
@@ -48,8 +58,41 @@ export const factoryConfigSchema = z
       .strictObject({
         /** channel id → project name */
         channels: z.record(z.string(), z.string().min(1)).default({}),
+        /** Rules that start a workflow from a top-level message matching a regex, without a mention. */
+        triggers: z
+          .array(
+            z.strictObject({
+              /** A project named in `channels`. */
+              project: z.string().min(1),
+              /** Limits the rule to one of the project's channels; default all of them. */
+              channel: z.string().min(1).optional(),
+              /** JavaScript regex source, no flags, tested against the message text. */
+              match: z.string().min(1).refine(isRegex, 'must be a valid regular expression'),
+              workflow: z.enum(REQUEST_TYPES),
+            }),
+          )
+          .default([]),
       })
-      .default({ channels: {} }),
+      .superRefine((slack, ctx) => {
+        slack.triggers.forEach((rule, i) => {
+          const projects = Object.values(slack.channels);
+          if (!projects.includes(rule.project)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['triggers', i, 'project'],
+              message: `no channel of project ${rule.project} in slack.channels`,
+            });
+          }
+          if (rule.channel !== undefined && slack.channels[rule.channel] !== rule.project) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['triggers', i, 'channel'],
+              message: `channel ${rule.channel} is not a channel of project ${rule.project} in slack.channels`,
+            });
+          }
+        });
+      })
+      .default({ channels: {}, triggers: [] }),
     models: z.strictObject({
       extract: z.string().min(1),
       judge: z.string().min(1),
@@ -217,6 +260,7 @@ export function dispatchOf(config: Pick<FactoryConfig, 'dispatch'>): DispatchCon
 
 /** `home` is an absolute path once loaded with `loadFactoryConfig`. */
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;
+export type TriggerRule = FactoryConfig['slack']['triggers'][number];
 
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
 export const DEFAULT_MODELS = {

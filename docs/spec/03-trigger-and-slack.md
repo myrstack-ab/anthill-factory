@@ -118,3 +118,15 @@ listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither mes
 
 A failed post is logged (`presence: could not post in <channel> — <reason>`), each post is capped at
 10 s, and start and stop go on normally. A crash or kill posts nothing.
+
+## Trigger rules (`slack.triggers`)
+
+Besides `app_mention`, the listener subscribes to `message` events (bot events `message.channels` and
+`message.groups`, scopes `channels:history`/`groups:history`) when `slack.triggers` has rules. A message
+starts a run when it is top-level (no `thread_ts`, or `thread_ts` equal to `ts`), has no `subtype` (so
+edits, deletes and joins are ignored), no `bot_id` and has a `user`, is in a channel of the rule, does not
+mention the bot, and its text matches the rule's regex. The first matching rule, in config order, wins.
+The run is queued like a mention (same `${channel}/${ts}` dedupe, reaction and thread, run directory
+`runs/threads/<ts>`), and the `router` step uses the rule's workflow without an agent call. A message that
+mentions the bot is left to the `app_mention` path, so it starts one run. A deferred trigger mention keeps
+its `workflow` in `deferred-mentions.jsonl`.

@@ -7,7 +7,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 |---|---|---|---|
 | 1 | Purpose | [01-purpose.md](docs/spec/01-purpose.md) | What the factory does: Slack feedback in, verified pull requests out |
 | 2 | Principles | [02-principles.md](docs/spec/02-principles.md) | Design rules: the harness decides the sequence, agents do bounded work, evidence over claims |
-| 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, status reactions, thread reading and replies, button clicks (`block_actions`), factory online/offline messages in project channels, GitHub issue intake by polling (`github-issues`) |
+| 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, trigger rules (`slack.triggers`: top-level messages matching a regex start a workflow, `message.*` events), status reactions, thread reading and replies, button clicks (`block_actions`), factory online/offline messages in project channels, GitHub issue intake by polling (`github-issues`) |
 | 4 | Runs, steps and outcomes | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | Section heading; content is in §4.1–§4.5 |
 | 4.1 | Step contract | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | The `Step` interface, `RunContext`, `StepResult` outcomes |
 | 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router and request types (`debug` in `anthill-factory`, [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md); `product-debug` in every other project, mutually exclusive with `debug`), flows (`one-shot`, `solution`, `investigate`, `revision`), thread pipeline, controller (operates tasks and reports on open tasks and their pull requests, read-only; stops a running task and sets it blocked until a controller request resumes it; shuts the factory watch down after a deterministic "yes" confirmation), judge, run order, task pipeline steps |
@@ -23,7 +23,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.3 | Red/green proof (harness) | [07-verification.md](docs/spec/07-verification.md) | Proving tests fail without the change and pass with it |
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
-| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits) and `projects/<name>.yml`: keys, defaults, validation |
+| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits and `slack.triggers`) and `projects/<name>.yml`: keys, defaults, validation |
 | 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |
 | 9.1 | Claude Agent SDK binding | [09.1-claude-agent-sdk-binding.md](docs/spec/09.1-claude-agent-sdk-binding.md) | `AgentRunner` on the SDK `query()`: tools, permissions, sessions, abort |
 | 10 | Planned steps | [10-planned-steps.md](docs/spec/10-planned-steps.md) | Steps the contract is sized for but not built yet |

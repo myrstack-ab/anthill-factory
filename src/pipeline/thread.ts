@@ -133,6 +133,8 @@ export interface ThreadRunOptions {
    * mention that triggered the run. Default: the thread ts.
    */
   runTs?: string;
+  /** The workflow a trigger rule chose; the router uses it without calling its agent. */
+  workflow?: RequestType;
   /**
    * Hands a task run to the dispatcher instead of awaiting it. Absent: the tasks run inline
    * (`factory run`). A `full` outcome leaves the task `blocked` and tells the thread.
@@ -248,6 +250,7 @@ export function createThreadPipeline(
           run,
           rewinds: 0,
           ...(options.runTs !== undefined ? { mentionTs: options.runTs } : {}),
+          ...(options.workflow !== undefined ? { workflow: options.workflow } : {}),
           ...(options.cancel !== undefined ? { cancelJob: options.cancel } : {}),
         };
         // A pending "are you sure" is answered by plain code, before any step runs (FAC-29).

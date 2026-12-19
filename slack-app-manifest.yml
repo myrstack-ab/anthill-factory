@@ -20,6 +20,8 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      - message.channels    # top-level messages in public channels, for trigger rules (slack.triggers)
+      - message.groups      # the same in private channels
   interactivity:
     is_enabled: true    # buttons on the plan sign-off and shutdown messages; Socket Mode needs no request URL
   org_deploy_enabled: false
