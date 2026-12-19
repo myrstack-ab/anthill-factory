@@ -6,6 +6,8 @@ import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import { controllerMessage, createControllerStep, elsewhere, resumeLines } from '../steps/controller.js';
+import { isShutdownConfirmation, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
+import { clearShutdown, readShutdown } from '../work/order.js';
 import type { ControllerArtifact } from '../steps/controller.js';
 import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
@@ -25,9 +27,12 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
  * investigate, factory-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void> } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
-  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createControllerStep(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {})];
+  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createControllerStep({
+    ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
+    ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
+  })];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -161,6 +166,7 @@ export function createThreadPipeline(
       let retried: string[] = [];
       let retriedTasks: Task[] = [];
       let controller: ControllerArtifact | undefined;
+      let shutDown = false;
       try {
         run = await createThreadRunDir(deps.factory.home, options.runTs ?? thread.threadTs);
         await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
@@ -175,11 +181,30 @@ export function createThreadPipeline(
           rewinds: 0,
           ...(options.runTs !== undefined ? { mentionTs: options.runTs } : {}),
         };
-        ending = await runPipeline(steps, ctx, {
-          includes: (step) => inSequence(ctx.requestType ?? DEFAULT_REQUEST_TYPE, step.name),
-        });
+        // A pending "are you sure" is answered by plain code, before any step runs (FAC-29).
+        const pending = await readShutdown(deps.factory.home, thread);
+        let confirmedBy: string | undefined;
+        if (pending !== undefined) {
+          await clearShutdown(deps.factory.home, thread);
+          const reply = (await deps.channel.readThread(thread)).find((m) => m.ts === options.runTs);
+          if (reply !== undefined && reply.user === pending.requestedBy && isShutdownConfirmation(reply.text) && deps.shutdown !== undefined) {
+            confirmedBy = reply.user;
+          } else {
+            await post(SHUTDOWN_CANCELLED_MESSAGE);
+          }
+        }
+        if (confirmedBy !== undefined) {
+          shutDown = true;
+          ending = { kind: 'completed', step: 'shutdown', reason: `shutdown confirmed by ${confirmedBy}` };
+        } else {
+          ending = await runPipeline(steps, ctx, {
+            includes: (step) => inSequence(ctx.requestType ?? DEFAULT_REQUEST_TYPE, step.name),
+          });
+        }
         const type = ctx.requestType ?? DEFAULT_REQUEST_TYPE;
-        if (ending.kind === 'completed' && type === 'controller') {
+        if (shutDown) {
+          // Nothing was filed, resumed or retried.
+        } else if (ending.kind === 'completed' && type === 'controller') {
           controller = await run.read<ControllerArtifact>('controller');
           retried = controller.resumes.map((r) => r.taskId);
         } else if (ending.kind === 'completed' && type === 'change') {
@@ -225,6 +250,16 @@ export function createThreadPipeline(
         } catch (err) {
           errors.push(`write ending: ${err instanceof Error ? err.message : String(err)}`);
         }
+      }
+
+      if (shutDown) {
+        await post(SHUTDOWN_MESSAGE);
+        try {
+          await deps.shutdown?.();
+        } catch (err) {
+          errors.push(`shutdown: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return { ending, runDir: run?.path, filed: [], retried: [], tasks: [], dispatched: [], harnessError: errors.length > 0, errors };
       }
 
       const note = threadEndingMessage(ending);

@@ -53,6 +53,12 @@ one message from its parent:
 |---|---|
 | `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
 
+The listener sends `{ type: 'shutdown' }` to the parent when a person confirmed, in Slack, a
+shutdown of the whole factory (FACTORY_SPEC §4.2, controller tool `shutdown_factory`). The
+watch then stops as on SIGTERM (§5). The message only hands the request over; the listener
+does not wait for the drain, which waits for the run that sent it. Started by hand (no
+parent), the listener stops as on SIGINT.
+
 While draining, the Slack connection stays open, so a mention posted during a long run is
 recorded instead of lost.
 
@@ -119,6 +125,8 @@ whether or not the update touched `src/web/`. A skipped or refused sha touches n
   terminal; on SIGTERM to the watch alone, the watch sends `drain`) and for an update check in
   flight to end; the listener is not started again. Then it exits 0. A second
   Ctrl+C kills the listener and exits 1.
+- **Shutdown from Slack.** A `shutdown` message from the listener (§2) is handled as SIGTERM:
+  drain, then exit 0 with no restart. Queued mentions and tasks resume at the next start.
 
 ## 6. Notification
 

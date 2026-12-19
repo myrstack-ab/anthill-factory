@@ -144,6 +144,8 @@ export interface SupervisorOptions {
   onFatal?: (code: number) => void;
   /** When set, a requested drain that has not ended in an exit by then hard-kills the child. */
   drainTimeoutMs?: number;
+  /** The child asked the watch to shut down completely (FAC-29). */
+  onShutdown?: () => void;
 }
 
 /** Builds the supervisor. Effects: `spawn`, `timers`, `log`, `onFatal`. */
@@ -256,6 +258,9 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
         if (drainPending) sendDrain(started);
       } else if (type === 'drained') {
         log('listener drained');
+      } else if (type === 'shutdown') {
+        log('listener asked to shut down the watch');
+        options.onShutdown?.();
       }
     });
     started.onExit((code, signal) => {

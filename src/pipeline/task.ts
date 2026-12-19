@@ -51,6 +51,8 @@ export interface PipelineDeps {
   pullRequestStatus?: PullRequestStatusReader;
   /** The factory's commit recorded in the `factory` artifact of a run. Default: HEAD of the factory checkout. */
   factoryCommit?: () => Promise<string | null>;
+  /** Stops the factory watch process (FAC-29). It must only hand the request over, never wait for the drain. */
+  shutdown?: () => Promise<void>;
 }
 
 /** The task store of a set of dependencies. */

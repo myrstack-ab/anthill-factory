@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { controllerMessage, controllerStep, createControllerTools, startStepFor } from '../../src/steps/controller.js';
+import { controllerMessage, controllerStep, createControllerTools, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
 import type { ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { activeTasks } from '../../src/runs/diagnosis.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { PullRequestStatus, PullRequestStatusReader } from '../../src/git/github.js';
-import { writeOrder } from '../../src/work/order.js';
+import { readShutdown, writeOrder } from '../../src/work/order.js';
 import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
-import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -324,14 +324,14 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, list_tasks, update_task and resume_task', async () => {
+  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task and shutdown_factory', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task']);
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'shutdown_factory']);
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], costUsd: 0.01 });
   });
 
@@ -538,5 +538,34 @@ describe('controller — list_tasks (FAC-25)', () => {
     const entry = (await broken.list()).find((e) => e.key === broken.task.id)!;
     assert.equal(entry.waitsFor, 'merge');
     assert.match(entry.pullRequest.error, /network down/);
+  });
+});
+
+describe('controller — shutdown_factory (FAC-29)', () => {
+  async function shutdownRig(label: string, withShutdown: boolean) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'shut it down', updates: [], resumes: new Map() };
+    let calls = 0;
+    const tools = createControllerTools(ctx, session, withShutdown ? { shutdown: async () => void calls++ } : {});
+    const tool = tools.find((t) => t.name === 'shutdown_factory')!;
+    const result = (await tool.handler({}, {})) as { isError?: boolean };
+    return { fx, result, calls: () => calls };
+  }
+
+  it('posts the question, writes the pending file and shuts nothing down', async () => {
+    const r = await shutdownRig('ctl-shutdown', true);
+    assert.equal(r.result.isError, undefined);
+    assert.deepEqual(postTexts(r.fx), [SHUTDOWN_QUESTION]);
+    assert.equal((await readShutdown(r.fx.home, THREAD))?.requestedBy, 'U9');
+    assert.equal(r.calls(), 0);
+  });
+
+  it('fails without a shutdown function: nothing posted or written', async () => {
+    const r = await shutdownRig('ctl-shutdown-none', false);
+    assert.equal(r.result.isError, true);
+    assert.deepEqual(postTexts(r.fx), []);
+    assert.equal(await readShutdown(r.fx.home, THREAD), undefined);
   });
 });

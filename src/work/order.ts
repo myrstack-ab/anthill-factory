@@ -123,3 +123,26 @@ export function writeQuestion(home: string, thread: { channel: string; threadTs:
 export async function clearQuestion(home: string, thread: { channel: string; threadTs: string }): Promise<void> {
   await rm(questionFile(home, thread), { force: true });
 }
+
+// ---- A pending shutdown of the factory (FAC-29) ----
+
+/** The "are you sure" the `shutdown_factory` tool posted; kept in `<home>/controller/shutdown-<channel>-<threadTs>.json`. */
+export interface ShutdownRequest {
+  requestedBy: string;
+  askedAt: string;
+}
+
+const shutdownFile = (home: string, thread: { channel: string; threadTs: string }): string =>
+  join(home, 'controller', `shutdown-${`${thread.channel}-${thread.threadTs}`.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
+
+export function readShutdown(home: string, thread: { channel: string; threadTs: string }): Promise<ShutdownRequest | undefined> {
+  return readJson<ShutdownRequest>(shutdownFile(home, thread));
+}
+
+export function writeShutdown(home: string, thread: { channel: string; threadTs: string }, request: ShutdownRequest): Promise<void> {
+  return writeJson(shutdownFile(home, thread), request);
+}
+
+export async function clearShutdown(home: string, thread: { channel: string; threadTs: string }): Promise<void> {
+  await rm(shutdownFile(home, thread), { force: true });
+}

@@ -260,13 +260,20 @@ async function slackCommand(args: string[]): Promise<number> {
     log: (line) => console.error(`${new Date().toISOString()} ${line}`),
   });
 
+  // A confirmed shutdown (FAC-29). It only hands the request over: the drain waits for the run that calls it.
+  let stopWithoutParent: () => void = () => {};
+  const shutdown = async (): Promise<void> => {
+    if (process.send !== undefined) await sendToParent({ type: 'shutdown' });
+    else stopWithoutParent();
+  };
+
   const pipelines = new Map<string, ThreadPipeline>();
   for (const [name, project] of projects) {
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
       cacheTtl: cacheTtlOf(factory),
     });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown }));
   }
 
   const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);
@@ -331,6 +338,7 @@ async function slackCommand(args: string[]): Promise<number> {
   void sendToParent({ type: 'ready' });
 
   const reason = await new Promise<'signal' | 'drain'>((done) => {
+    stopWithoutParent = () => done('signal');
     process.once('SIGINT', () => done('signal'));
     process.once('SIGTERM', () => done('signal'));
     parent?.on('message', (message: unknown) => {
