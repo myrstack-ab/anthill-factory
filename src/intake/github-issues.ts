@@ -3,7 +3,7 @@ import type { ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { GithubIssue } from '../git/issues.js';
 import { SUBMITTED_LABEL } from '../git/issues.js';
-import { filedMessage, fullMessage } from '../pipeline/thread.js';
+import { filedMessage, startTask } from '../pipeline/thread.js';
 import { taskSource } from '../steps/file.js';
 import type { TaskStore } from '../tasks/store.js';
 import type { Timers } from '../watch/supervisor.js';
@@ -118,25 +118,9 @@ export function createIssueImporter(deps: IssueImporterDeps): IssueImporter {
           continue;
         }
 
-        const outcome = deps.dispatch({ taskId, thread });
-        if (outcome === 'full') {
-          const state = deps.dispatchState?.();
-          try {
-            await tasks.update(taskId, { status: 'blocked' });
-            await tasks.appendLog(
-              taskId,
-              state === undefined ? 'not started: the factory is full' : `not started: ${state.ongoing} jobs ongoing (limit ${state.concurrency} + ${state.pending})`,
-            );
-            await channel.post(
-              thread,
-              state === undefined
-                ? `*${taskId} not started: the factory is full. Mention me in this thread again to retry.*`
-                : fullMessage(taskId, state.ongoing, state.concurrency, state.pending),
-            );
-          } catch (err) {
-            result.errors.push(`block ${taskId}: ${errorText(err)}`);
-          }
-        }
+        const started = await startTask({ dispatch: deps.dispatch, dispatchState: deps.dispatchState, tasks, channel }, { taskId, thread });
+        const outcome = started.outcome;
+        result.errors.push(...started.errors);
 
         // Best effort: the task exists whatever happens to the issue.
         if (!labelReady) {
