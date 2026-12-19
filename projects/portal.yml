@@ -1,0 +1,19 @@
+name: portal
+repo: myrstack-ab/portal         # GitHub owner/name
+base: main
+stack: >                         # free text handed to every agent step
+  Cloudflare Worker in TypeScript (Hono, D1, queues, wrangler) that reviews
+  pull requests against a LikeC4 architecture spec, plus a Go module built
+  to WASM (readers/). README.md describes the product and AGENTS.md the
+  conventions; a change keeps architecture/*.c4 in step with the code.
+commands:                        # each optional; an absent command is skipped
+  install: npm ci
+  build: npm run typecheck
+  test: npm run test:arch        # builds readers/ with Go first
+tests: ["test/**"]               # globs identifying test files
+protected: [".github/**", "**/.env*", "scripts/deploy-prod.sh", "scripts/set-*.sh"]
+limits:
+  files: 10
+  lines: 400
+  rewinds: 2
+  step-timeout-minutes: 20

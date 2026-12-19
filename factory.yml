@@ -4,7 +4,7 @@ slack:
   channels:            # channel id â†’ project name
     C0CSX82R12A: spark
     C0CSXFQ7BPG: anthill-factory
-    # C06RZRMSANB: portal    # enable once projects/portal.yml exists
+    C0CT4P76UNT: portal
 models:                # model per agent step
   extract: haiku
   judge: sonnet
