@@ -36,7 +36,7 @@ async function makeCtx(rewindLimit = 2): Promise<RunContext> {
     factory: {
       home: root,
       taskPrefix: 'FAC',
-      slack: { channels: {} },
+      slack: { channels: {}, triggers: [] },
       models: { extract: 'm', judge: 'm', implement: 'm', review: 'm' },
       dryRun: true,
     },

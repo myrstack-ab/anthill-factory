@@ -215,3 +215,64 @@ describe('deferred-mention replay (WATCH_SPEC §3)', () => {
     assert.equal(existsSync(file), false);
   });
 });
+
+describe('trigger rules in the intake (FAC-43)', () => {
+  const rules = [{ channels: new Set([CHANNEL]), pattern: /\[Error report/, workflow: 'product-debug' as const }];
+  const hit = (ts: string) => ({ channel: CHANNEL, ts, user: 'U1', text: '[Error report] boom' });
+
+  function withTriggers(triggers: typeof rules) {
+    const got: Mention[] = [];
+    const ran: string[] = [];
+    const queue = createMentionQueue(() => {});
+    const intake = createMentionIntake({
+      channels: [CHANNEL],
+      queue,
+      log: () => {},
+      triggers,
+      selfUserId: () => 'UBOT',
+      handlers: {
+        onReceived: async (m) => {
+          got.push(m);
+        },
+        onMention: async (m) => {
+          ran.push(m.messageTs);
+        },
+      },
+    });
+    return { intake, queue, got, ran };
+  }
+
+  it('queues a matching message with its workflow, once', async () => {
+    const l = withTriggers(rules);
+    await l.intake.message(hit('1.1'));
+    await l.intake.message(hit('1.1'));
+    await l.queue.idle();
+    assert.deepEqual(l.ran, ['1.1']);
+    assert.equal(l.got[0]?.workflow, 'product-debug');
+  });
+
+  it('a mention and a message for the same ts start one run, in both orders', async () => {
+    const l = withTriggers(rules);
+    await l.intake.receive(event('2.1'));
+    await l.intake.message(hit('2.1'));
+    await l.intake.message(hit('3.1'));
+    await l.intake.receive(event('3.1'));
+    await l.queue.idle();
+    assert.deepEqual(l.ran, ['2.1', '3.1']);
+  });
+
+  it('does nothing without rules', async () => {
+    const l = withTriggers([]);
+    await l.intake.message(hit('4.1'));
+    await l.queue.idle();
+    assert.deepEqual(l.ran, []);
+  });
+
+  it('a deferred trigger mention keeps its workflow; an unknown one is dropped', () => {
+    const m: Mention = { ...mention('5.1'), workflow: 'product-debug' };
+    const line = JSON.stringify(m);
+    const bad = JSON.stringify({ ...m, workflow: 'nope' });
+    const parsed = parseDeferredMentions(`${line}\n${bad}\n${JSON.stringify(mention('6.1'))}\n`, () => {});
+    assert.deepEqual(parsed.map((p) => p.workflow), ['product-debug', undefined, undefined]);
+  });
+});

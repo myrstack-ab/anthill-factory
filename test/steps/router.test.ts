@@ -188,3 +188,19 @@ describe('router — the product-debug request type (mutually exclusive with deb
     assert.equal(run.artifact.fallback, true);
   });
 });
+
+describe('router step — trigger rule workflow (FAC-43)', () => {
+  it('uses ctx.workflow without calling the agent', async () => {
+    const ctx = await newRun(fx);
+    ctx.factory = factoryConfig(fx);
+    const agents = scriptedAgents();
+    ctx.agents = agents;
+    ctx.workflow = 'product-debug';
+    await ctx.run.write('thread', { messages: MESSAGES } as ThreadArtifact);
+    const result = await routerStep.run(ctx);
+    assert.deepEqual(result, { kind: 'continue' });
+    assert.equal(ctx.requestType, 'product-debug');
+    assert.deepEqual(await ctx.run.read<RouterArtifact>('router'), { type: 'product-debug', reason: 'trigger rule', fallback: false, costUsd: 0 });
+    assert.equal(agents.calls.length, 0);
+  });
+});

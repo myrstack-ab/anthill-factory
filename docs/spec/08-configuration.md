@@ -13,6 +13,11 @@ task-prefix: FAC
 slack:
   channels:            # channel id → project name
     C0123ABCD: spark
+  triggers:            # optional: start a workflow from a message, without a mention
+    - project: spark          # required: a project named in slack.channels
+      channel: C0123ABCD      # optional: one of that project's channels (default: all)
+      match: '\[Error report' # required: JavaScript regex source, no flags; `[Error report` alone is invalid
+      workflow: product-debug # required: a request type (change, question, controller, debug, product-debug)
 models:                # model per agent step
   extract: haiku
   judge: sonnet
@@ -118,3 +123,9 @@ in projects other than `anthill-factory`). `context` holds project-specific inst
 rejected.
 
 A run order can change the limits and the models for one task (§4.2).
+
+**`slack.triggers`** validation: `match` must compile with `new RegExp`; `workflow` must be a request
+type; `project` must be a value of `slack.channels`; `channel`, when given, must map to that project;
+unknown keys are errors. `factory slack` also rejects a rule whose workflow the project has no use for
+(`debug` outside the factory's project, `product-debug` inside it). Example for the portal project:
+`{project: portal, match: '\[Error report', workflow: product-debug}`. The rules are read at start.

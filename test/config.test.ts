@@ -300,7 +300,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   const base: FactoryConfig = {
     home: 'h',
     taskPrefix: 'FAC',
-    slack: { channels: {} },
+    slack: { channels: {}, triggers: [] },
     models: { extract: 'm-extract', judge: 'm-judge', review: 'm-review' },
     dryRun: true,
   };
@@ -452,7 +452,7 @@ describe('github-issues (FAC-35)', () => {
 });
 
 describe('project debug block and productDebugModel (FAC-40)', () => {
-  const base: FactoryConfig = { home: 'h', taskPrefix: 'FAC', slack: { channels: {} }, models: { extract: 'm', judge: 'm', review: 'm' }, dryRun: true };
+  const base: FactoryConfig = { home: 'h', taskPrefix: 'FAC', slack: { channels: {}, triggers: [] }, models: { extract: 'm', judge: 'm', review: 'm' }, dryRun: true };
   it('accepts debug.context and debug.model, trimming the context', async () => {
     const file = await writeConfig('projects/spark.yml', `${PROJECT_YML}debug:\n  context: "  Read docs/ARCH.md.  "\n  model: opus\n`);
     assert.deepEqual((await loadProjectConfig(file)).debug, { context: 'Read docs/ARCH.md.', model: 'opus' });
@@ -468,5 +468,32 @@ describe('project debug block and productDebugModel (FAC-40)', () => {
     const configured = { ...base, models: { ...base.models, 'product-debug': 'haiku' } };
     assert.equal(productDebugModel(configured, project), 'haiku');
     assert.equal(productDebugModel(configured, { ...project, debug: { model: 'opus' } }), 'opus');
+  });
+});
+
+describe('slack.triggers (FAC-43)', () => {
+  const withRule = (rule: string): string =>
+    FACTORY_YML.replace('    C0123ABCD: spark\n', `    C0123ABCD: spark\n  triggers:\n    - ${rule}\n`);
+  const RULE = "project: spark\n      match: '\\[Error report'\n      workflow: product-debug";
+
+  it('loads a rule and keeps its fields', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', withRule(`${RULE}\n      channel: C0123ABCD`)));
+    assert.deepEqual(config.slack.triggers, [{ project: 'spark', match: '\\[Error report', workflow: 'product-debug', channel: 'C0123ABCD' }]);
+  });
+
+  it('a config without rules has none', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+    assert.deepEqual(config.slack.triggers, []);
+  });
+
+  it('rejects bad rules, naming the key', async () => {
+    const bad: [string, string][] = [
+      ["project: spark\n      match: '[Error report'\n      workflow: product-debug", 'match'],
+      ["project: spark\n      match: x\n      workflow: foo", 'workflow'],
+      ['project: other\n      match: x\n      workflow: change', 'project'],
+      ['project: spark\n      match: x\n      workflow: change\n      channel: C9', 'channel'],
+      ['project: spark\n      match: x\n      workflow: change\n      extra: 1', 'extra'],
+    ];
+    for (const [rule, key] of bad) await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', withRule(rule))), key);
   });
 });

@@ -3,6 +3,9 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
+import { REQUEST_TYPES } from '../types.js';
+import type { RequestType } from '../types.js';
+import type { TriggerRule } from '../config.js';
 import type { Channel, ChannelFile, PostOptions, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
@@ -390,6 +393,8 @@ export interface Mention {
   messageTs: string;
   /** The user id of the author, `unknown` when Slack gives none. */
   user: string;
+  /** Set only when a trigger rule matched: the workflow to run instead of routing. */
+  workflow?: RequestType | undefined;
 }
 
 /** The fields of an `app_mention` event the listener reads. */
@@ -408,6 +413,59 @@ export function mentionFrom(event: MentionEvent, channels: ReadonlySet<string>):
     messageTs: event.ts,
     user: event.user ?? 'unknown',
   };
+}
+
+/** The fields of a `message` event the listener reads. */
+export interface MessageEvent {
+  channel: string;
+  ts: string;
+  thread_ts?: string | undefined;
+  user?: string | undefined;
+  text?: string | undefined;
+  subtype?: string | undefined;
+  bot_id?: string | undefined;
+}
+
+/** A trigger rule ready to match: its channels, its compiled regex and its workflow. */
+export interface CompiledTrigger {
+  channels: ReadonlySet<string>;
+  pattern: RegExp;
+  workflow: RequestType;
+}
+
+/** Compiles rules: a rule without `channel` covers every channel of its project. */
+export function compileTriggers(rules: readonly TriggerRule[], channels: Record<string, string>): CompiledTrigger[] {
+  return rules.map((rule) => ({
+    channels: new Set(
+      rule.channel !== undefined
+        ? [rule.channel]
+        : Object.entries(channels)
+            .filter(([, project]) => project === rule.project)
+            .map(([id]) => id),
+    ),
+    pattern: new RegExp(rule.match),
+    workflow: rule.workflow,
+  }));
+}
+
+/**
+ * The mention a top-level human message makes when a rule matches it, else `undefined`: edits,
+ * deletes, bot posts, thread replies, empty text, and messages that mention the bot (the
+ * `app_mention` path handles those) never match. With an unknown bot id any `<@` is skipped.
+ */
+export function triggerFrom(
+  event: MessageEvent,
+  rules: readonly CompiledTrigger[],
+  selfUserId: string | undefined,
+): Mention | undefined {
+  if (event.subtype !== undefined || event.bot_id !== undefined || event.user === undefined) return undefined;
+  if (event.thread_ts !== undefined && event.thread_ts !== event.ts) return undefined;
+  const text = event.text ?? '';
+  if (text === '') return undefined;
+  if (selfUserId === undefined ? text.includes('<@') : text.includes(`<@${selfUserId}`)) return undefined;
+  const rule = rules.find((r) => r.channels.has(event.channel) && r.pattern.test(text));
+  if (rule === undefined) return undefined;
+  return { thread: { channel: event.channel, threadTs: event.ts }, messageTs: event.ts, user: event.user, workflow: rule.workflow };
 }
 
 /** One button click (`block_actions`) the listener accepted. */
@@ -538,6 +596,8 @@ function describe(err: unknown): string {
 export interface MentionIntake {
   /** One `app_mention` event: ignored outside the channels or when already seen; else acknowledged and queued. */
   receive(event: MentionEvent): Promise<void>;
+  /** One `message` event: queued like a mention when a trigger rule matches it; else ignored. */
+  message(event: MessageEvent): Promise<void>;
   /** One `block_actions` body: ignored outside the channels, outside the namespace or when already seen; else queued. */
   click(body: unknown): Promise<void>;
   /** Queues mentions (already acknowledged earlier) in order, without `onReceived`. */
@@ -551,6 +611,10 @@ export interface MentionIntakeOptions {
   queue: MentionQueue;
   handlers: MentionHandlers;
   log: (line: string) => void;
+  /** Trigger rules for `message`; default none. */
+  triggers?: readonly CompiledTrigger[];
+  /** The bot's user id, once known. */
+  selfUserId?: () => string | undefined;
 }
 
 /** Builds the intake over a queue and the handlers. Effects: only the handlers and `log`. */
@@ -576,20 +640,33 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
     );
   };
 
+  const accept = async (mention: Mention): Promise<void> => {
+    const key = `${mention.thread.channel}/${mention.messageTs}`;
+    if (!remember(key)) return;
+    if (handlers.onReceived !== undefined) {
+      try {
+        await handlers.onReceived(mention);
+      } catch (err) {
+        log(`slack: could not acknowledge ${key} — ${describe(err)}`);
+      }
+    }
+    enqueue(mention);
+  };
+  const triggers = options.triggers ?? [];
+
   return {
     async receive(event) {
       const mention = mentionFrom(event, channels);
       if (mention === undefined) return;
-      const key = `${mention.thread.channel}/${mention.messageTs}`;
-      if (!remember(key)) return;
-      if (handlers.onReceived !== undefined) {
-        try {
-          await handlers.onReceived(mention);
-        } catch (err) {
-          log(`slack: could not acknowledge ${key} — ${describe(err)}`);
-        }
-      }
-      enqueue(mention);
+      await accept(mention);
+    },
+
+    async message(event) {
+      if (triggers.length === 0) return;
+      if (!channels.has(event.channel)) return;
+      const mention = triggerFrom(event, triggers, options.selfUserId?.());
+      if (mention === undefined) return;
+      await accept(mention);
     },
 
     async click(body) {
@@ -627,8 +704,15 @@ export function deferredMentionsPath(home: string): string {
 /** Appends one mention as a JSON line, creating the file and its directory when missing. */
 export async function appendDeferredMention(file: string, mention: Mention): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  const line = JSON.stringify({ thread: mention.thread, messageTs: mention.messageTs, user: mention.user });
+  const line = JSON.stringify({
+    thread: mention.thread, messageTs: mention.messageTs, user: mention.user,
+    ...(mention.workflow !== undefined ? { workflow: mention.workflow } : {}),
+  });
   await appendFile(file, `${line}\n`, 'utf8');
+}
+
+function isRequestType(value: unknown): value is RequestType {
+  return typeof value === 'string' && (REQUEST_TYPES as readonly string[]).includes(value);
 }
 
 function isMention(value: unknown): value is Mention {
@@ -659,6 +743,7 @@ export function parseDeferredMentions(text: string, log: (line: string) => void)
       thread: { channel: value.thread.channel, threadTs: value.thread.threadTs },
       messageTs: value.messageTs,
       user: value.user,
+      ...(isRequestType((value as { workflow?: unknown }).workflow) ? { workflow: (value as { workflow: RequestType }).workflow } : {}),
     });
   });
   return mentions;
@@ -700,6 +785,8 @@ export interface SlackListenerOptions {
   channels: Iterable<string>;
   /** URL prefixes that stay clickable in posted text. */
   linkPrefixes?: readonly string[];
+  /** Trigger rules: top-level messages matching one start its workflow without a mention. */
+  triggers?: readonly CompiledTrigger[];
   /** Receives one line per logged event. Default `console.error`. */
   log?: (line: string) => void;
 }
@@ -740,6 +827,8 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
   const channel = createSlackChannel(app.client, { linkPrefixes: options.linkPrefixes ?? [] });
   const queue = createMentionQueue((err) => log(`slack: mention handler failed — ${describe(err)}`));
   let intake: MentionIntake | undefined;
+  let selfUserId: string | undefined;
+  const triggers = options.triggers ?? [];
 
   app.error(async (error) => {
     log(`slack: listener error — ${describe(error)}`);
@@ -751,16 +840,28 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
 
     async start(handlers: MentionHandlers, replay: readonly Mention[] = []): Promise<void> {
       if (intake !== undefined) throw new Error('the Slack listener is already started');
-      const started = createMentionIntake({ channels, queue, handlers, log });
+      const started = createMentionIntake({ channels, queue, handlers, log, triggers, selfUserId: () => selfUserId });
       intake = started;
       app.event('app_mention', async ({ event }) => {
         await started.receive(event);
       });
+      if (triggers.length > 0) {
+        app.event('message', async ({ event }) => {
+          await started.message(event as MessageEvent);
+        });
+      }
       app.action({ type: 'block_actions', action_id: /^factory\./ }, async ({ ack, body }) => {
         await ack();
         await started.click(body);
       });
       await app.init();
+      if (triggers.length > 0) {
+        try {
+          selfUserId = (await app.client.auth.test()).user_id;
+        } catch (err) {
+          log(`slack: could not look up the bot user id; messages with a mention are skipped by trigger rules — ${describe(err)}`);
+        }
+      }
       // Initialised: the Web API client works. No event arrives before `app.start`.
       started.replay(replay);
       await app.start();
