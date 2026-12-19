@@ -65,7 +65,7 @@ function unreadable(id: string, home: string, err: unknown): TaskOverview {
   };
 }
 
-async function classify(factory: Pick<FactoryConfig, 'home' | 'taskPrefix'>, id: string): Promise<TaskOverview> {
+export async function classify(factory: Pick<FactoryConfig, 'home' | 'taskPrefix'>, id: string): Promise<TaskOverview> {
   const { home } = factory;
   let live: boolean;
   let last: LastRun | undefined;

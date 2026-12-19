@@ -28,7 +28,7 @@ npm run watch [-- --config <factory.yml>]
   (`src/web/`), started with `node --import tsx src/web/cli.ts --config <file>` from the checkout
   root, with the same stdio and IPC channel. It answers `GET /hello` with
   `{ "message": "hello world" }`, `GET /api/v1/overview` (read-only JSON of ongoing and completed
-  tasks, contract in `src/web/api.ts`) and serves a React dashboard at `/` (`src/web/ui/`), bundled
+  tasks, contract in `src/web/api.ts`), `GET /api/v1/tasks/:id` (read-only JSON of one task: its fields, summary, log events and runs with timeline, PR, branch, cost and artifact names; 404 `ApiError` for an unknown or malformed id, which is checked against `<prefix>-<n>` before any file access) and serves a React dashboard at `/` (`src/web/ui/`) whose tasks link to a hash-routed detail page (`#/tasks/<ID>`, with a link back to the overview), bundled
   in memory with esbuild when the server starts; a failed bundle exits 1 and the watch retries with
   backoff. It never writes tasks or runs. Before it is exposed beyond loopback it needs login, HTTPS
   and an allowed-origin setting; a non-loopback `web.host` logs a warning. It listens on
@@ -170,6 +170,7 @@ src/web/
   server.ts     createWebServer() (GET /hello, the overview API, the UI files) and main(): config, bundle, listen, IPC, shutdown
   api.ts        the JSON contract
   overview.ts   reads tasks/ and runs/ and classifies tasks
+  detail.ts     reads one task's file, log and run directories for GET /api/v1/tasks/:id
   bundle.ts     buildUi()
   ui/           the React app
   cli.ts        the entry point the watch spawns

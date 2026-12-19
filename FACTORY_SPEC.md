@@ -30,4 +30,4 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 11 | Technology and layout | [11-technology-and-layout.md](docs/spec/11-technology-and-layout.md) | Runtime, dependencies, `exec` helper, source tree, core interfaces |
 | 12 | Testing | [12-testing.md](docs/spec/12-testing.md) | Test suite scope, `npm test`, `npm run typecheck`, fakes |
 | 13 | Known limits | [13-known-limits.md](docs/spec/13-known-limits.md) | Accepted gaps: no sandbox, flaky tests, re-runs, queue persistence, dispatcher deadlock, PR follow-up |
-| 14 | Watch | [14-watch.md](docs/spec/14-watch.md) | `npm run watch`: keep the listener on the newest verified upstream commit |
+| 14 | Watch | [14-watch.md](docs/spec/14-watch.md) | `npm run watch`: keep the listener on the newest verified upstream commit; its web server serves the dashboard, `GET /api/v1/overview` and the task detail endpoint `GET /api/v1/tasks/:id` with a detail page |

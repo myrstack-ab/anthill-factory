@@ -57,6 +57,8 @@ src/
   watch/supervisor.ts   the listener child: spawn, drain over IPC, restart with backoff
   watch/notify.ts       update notices via chat.postMessage over fetch
   web/server.ts         the Fastify web server: GET /hello, GET /api/v1/overview, the UI files (§14)
+  web/detail.ts         reads one task's file, log and runs for GET /api/v1/tasks/:id (read-only)
+  web/ui/task.tsx       the task detail page (hash route `#/tasks/<ID>`; route.ts parses it)
   web/api.ts            the JSON contract of the overview (types only)
   web/overview.ts       reads tasks/ and runs/, classifies each task (read-only)
   web/bundle.ts         bundles the React UI in memory with esbuild

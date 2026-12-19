@@ -10,7 +10,7 @@ function ago(iso: string | undefined, now: number): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
-const LABELS: Record<TaskOverview['state'], string> = {
+export const LABELS: Record<TaskOverview['state'], string> = {
   running: 'Running',
   queued: 'Not started',
   waiting: 'Waiting',
@@ -28,6 +28,8 @@ const LABELS: Record<TaskOverview['state'], string> = {
 export function StatusBadge({ state }: { state: TaskOverview['state'] }) {
   return <span className="tag">{LABELS[state]}</span>;
 }
+
+const taskHref = (id: string): string => `#/tasks/${encodeURIComponent(id)}`;
 
 function Links({ task }: { task: TaskOverview }) {
   return (
@@ -61,7 +63,9 @@ export function TaskItem({ task, now }: { task: TaskOverview; now: number }) {
       >
         <StatusBadge state={task.state} />
         <h4>
-          <span className="id">{task.id}</span> {task.title}
+          <a className="task-link" href={taskHref(task.id)}>
+            <span className="id">{task.id}</span> {task.title}
+          </a>
         </h4>
         <span className="m">Needs action · {where(task, now)}</span>
         <div className="row">
@@ -82,8 +86,12 @@ export function TaskItem({ task, now }: { task: TaskOverview; now: number }) {
   return (
     <li data-task={task.id} data-state={task.state}>
       <i className={`dot ${dot}`} />
-      <span className="id">{task.id}</span>
-      <span className="t">{task.title}</span>
+      <a className="task-link" href={taskHref(task.id)}>
+        <span className="id">{task.id}</span>
+      </a>
+      <span className="t">
+        <a className="task-link" href={taskHref(task.id)}>{task.title}</a>
+      </span>
       <span className="m">
         {LABELS[task.state]}
         {where(task, now) !== '' && ` · ${task.state === 'queued' ? where(task, now).replace(' ago', '') : where(task, now)}`}
