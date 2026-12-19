@@ -331,7 +331,7 @@ export async function main(argv: string[]): Promise<number> {
           (settings.notify === undefined ? '' : `; notices to ${settings.notify}`),
       );
       const stop = startWatch({
-        spawnListener: () => spawnListenerProcess(CHECKOUT_ROOT, configFile),
+        spawnListener: (options) => spawnListenerProcess(CHECKOUT_ROOT, configFile, options),
         spawnWeb: () => spawnWebProcess(CHECKOUT_ROOT, configFile),
         updater,
         notify: (text) => notifier.notify(text),

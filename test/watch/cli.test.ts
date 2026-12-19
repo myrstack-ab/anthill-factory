@@ -378,10 +378,10 @@ describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, 
     w.listeners[0]!.say({ type: 'ready' });
     w.webs[0]!.say({ type: 'ready' });
     await flush();
-    assert.deepEqual(w.listeners[0]!.sent, [{ type: 'drain' }]);
+    assert.deepEqual(w.listeners[0]!.sent, [{ type: 'drain', restart: true }]);
     w.listeners[0]!.exit(0);
     await flush();
-    assert.deepEqual(w.webs[0]!.sent, [{ type: 'drain' }]);
+    assert.deepEqual(w.webs[0]!.sent, [{ type: 'drain', restart: true }]);
     assert.equal(w.webs.length, 1, 'not yet restarted');
     w.webs[0]!.exit(0);
     await flush();

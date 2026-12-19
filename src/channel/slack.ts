@@ -683,10 +683,15 @@ export async function takeDeferredMentions(file: string, log: (line: string) => 
 /** A message the listener sends to the watch. */
 export type ListenerMessage = { type: 'ready' } | { type: 'drained' } | { type: 'shutdown' };
 /** A message the watch sends to the listener. */
-export type WatchMessage = { type: 'drain' };
+export type WatchMessage = { type: 'drain'; restart?: boolean };
 
 export function isDrainMessage(message: unknown): message is WatchMessage {
   return typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'drain';
+}
+
+/** True for the drain of a self-update restart: the listener posts no offline message (FAC-37). */
+export function isRestartDrain(message: unknown): boolean {
+  return isDrainMessage(message) && message.restart === true;
 }
 
 export interface SlackListenerOptions {

@@ -102,3 +102,19 @@ A project can also take its tasks from GitHub issues. The optional `github-issue
   factory backlog is the canonical record of the task. A failure to label or comment is logged and never loses the task.
 - **Local copy is master.** An issue is imported once (the task's `issue` field is the dedupe key); later changes
   to the issue do not alter the task.
+
+### Online and offline messages
+
+Once the listener is connected and the GitHub issue pollers run, it posts one top-level message in
+every channel of `slack.channels` (so a project with two channels gets two). The text is the headline
+`factory online. Listening to slack messages and Github issues` and a summary line
+`<project> · <repo>@<base> · issues: <label> / <n> min`. When `github-issues` is absent or
+`enabled: false`, the headline ends with `(issue listening is off)` and the summary says `issues: off`.
+
+When the listener stops for good (SIGINT, SIGTERM, a drain by `factory watch` being stopped, or a
+shutdown request) it posts `factory offline` in every channel, after the in-flight work has finished and
+before the process exits. A drain for a self-update restart (`{ type: 'drain', restart: true }`) and the
+listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither message.
+
+A failed post is logged (`presence: could not post in <channel> — <reason>`), each post is capped at
+10 s, and start and stop go on normally. A crash or kill posts nothing.
