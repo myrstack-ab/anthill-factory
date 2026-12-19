@@ -555,7 +555,7 @@ export async function takeDeferredMentions(file: string, log: (line: string) => 
 // ---- parent IPC (WATCH_SPEC.md §2) ----
 
 /** A message the listener sends to the watch. */
-export type ListenerMessage = { type: 'ready' } | { type: 'drained' };
+export type ListenerMessage = { type: 'ready' } | { type: 'drained' } | { type: 'shutdown' };
 /** A message the watch sends to the listener. */
 export type WatchMessage = { type: 'drain' };
 

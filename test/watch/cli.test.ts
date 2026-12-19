@@ -358,6 +358,21 @@ describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, 
     assert.notEqual(w.listeners[0], w.webs[0]);
   });
 
+  it('a shutdown message from the listener drains both, exits 0 and restarts nothing (FAC-29)', async () => {
+    const w = setup();
+    w.listeners[0]!.say({ type: 'ready' });
+    w.webs[0]!.say({ type: 'ready' });
+    w.listeners[0]!.say({ type: 'shutdown' });
+    await flush();
+    assert.deepEqual(w.listeners[0]!.sent, [{ type: 'drain' }]);
+    w.listeners[0]!.exit(0);
+    w.webs[0]!.exit(0);
+    await flush();
+    assert.deepEqual(w.finished, [0]);
+    assert.equal(w.listeners.length, 1);
+    assert.equal(w.webs.length, 1);
+  });
+
   it('an applied update drains the web server, which is spawned again afterwards', async () => {
     const w = setup([{ kind: 'update', from: 'a'.repeat(40), to: 'b'.repeat(40) }]);
     w.listeners[0]!.say({ type: 'ready' });

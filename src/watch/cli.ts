@@ -248,6 +248,7 @@ export function startWatch(deps: WatchDeps): StopHandlers {
     spawn: deps.spawnListener,
     timers: deps.timers,
     log,
+    onShutdown: () => stop.onSigterm(),
     onFatal: (code) => {
       loop.stop();
       web.kill();

@@ -10,7 +10,7 @@ import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosi
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
-import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion } from '../work/order.js';
+import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
 import type { WorkDir } from '../work/workdir.js';
@@ -176,9 +176,14 @@ export async function decisionProblems(task: Task, step: string, work: WorkDir, 
 /** Read-only access to GitHub for `list_tasks`; default the GitHub CLI. Tests pass a fake. */
 export interface ControllerOptions {
   pullRequestStatus?: PullRequestStatusReader;
+  /** Stops the factory watch process; absent outside the watch listener, where `shutdown_factory` refuses. */
+  shutdown?: () => Promise<void>;
 }
 
-/** The four tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`. */
+export const SHUTDOWN_QUESTION =
+  'Are you sure you want to shut down the factory watch process completely? Reply "yes" and mention me in this thread to confirm. Any other reply cancels.';
+
+/** The five tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const prefix = ctx.factory.taskPrefix;
 
@@ -409,7 +414,19 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask] as unknown as SdkTool[];
+  const shutdownFactory = tool(
+    'shutdown_factory',
+    'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
+    {},
+    async () => {
+      if (options.shutdown === undefined) return fail('this factory is not running under the watch listener; there is nothing to shut down');
+      await writeShutdown(ctx.factory.home, ctx.thread, { requestedBy: session.requestedBy, askedAt: new Date().toISOString() });
+      await ctx.channel.post(ctx.thread, SHUTDOWN_QUESTION);
+      return ok('The confirmation question is posted. Nothing is shut down until the person replies "yes". Finish with outcome done and a short reply.');
+    },
+  );
+
+  return [getTask, listTasks, updateTask, resumeTask, shutdownFactory] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */
