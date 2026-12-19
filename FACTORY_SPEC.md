@@ -13,7 +13,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router and request types (`debug` in `anthill-factory`, [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md)), flows (`one-shot`, `solution`, `investigate`, `revision`), thread pipeline, controller, judge, run order, task pipeline steps |
 | 4.3 | How a run ends | [04.3-how-a-run-ends.md](docs/spec/04.3-how-a-run-ends.md) | Table of run endings: producer, task status, thread message |
 | 4.4 | Metrics | [04.4-metrics.md](docs/spec/04.4-metrics.md) | `src/metrics.ts` facade and the `metrics.json` shape per run |
-| 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `survey` and the brief, `plan`, revision rounds, session strategies, plan fields, sign-off gates, `sketch`, references, pictures; brief/spec/sign-off/sketches templates |
+| 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `survey` and the brief, `plan`, revision rounds, session strategies, plan fields, unsupervised mode, sign-off gates, `sketch`, references, pictures; brief/spec/sign-off/sketches templates |
 | 5 | Task model | [05-task-model.md](docs/spec/05-task-model.md) | The `tasks/<ID>.md` file: frontmatter fields and body sections |
 | 6 | Factory home | [06-factory-home.md](docs/spec/06-factory-home.md) | Runtime state layout under `home`: tasks, runs, work directories, slots |
 | 7 | Verification | [07-verification.md](docs/spec/07-verification.md) | The three verification questions and their mechanisms |

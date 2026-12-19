@@ -256,6 +256,16 @@ waits; the task's status is `waiting`. Anyone in the thread answers by mentionin
 round of the plan or the mock-ups; *no-go* discards the task. The pull request's report carries
 the spec's summary and names who approved what, with a link to their message.
 
+### Unsupervised mode
+
+Ask for "unsupervised" or "autonomous" execution in the thread and the job skips every sign-off:
+it takes its own recommendations, posts no plan or mock-ups for approval, and runs until it has
+opened the pull request. Nothing else turns it on (not urgency, not "just do it"); a caller can
+also pass the flag programmatically (`TaskRunOptions.unsupervised`), or a person can write
+`unsupervised: yes` in the task file. The run stops and reports the reason in the thread, instead
+of guessing, when the request is dangerous or ill-advised, or a product ambiguity remains that the
+code and the thread cannot settle. Mention the bot with an answer to have it judged again.
+
 Exit codes: 0; 1 for a harness error; 2 for a usage or configuration error.
 
 ## Watch (self-updating run)

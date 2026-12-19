@@ -52,6 +52,9 @@ A map of the code this task touches, written by the `survey` step before this de
 ## The sign-off decision
 {{signoffRule}}
 
+## Unsupervised mode
+{{unsupervisedRule}}
+
 ## The spec file
 Write the design into `{{specFile}}`. The file holds the title line, the round line and one `##` section per part of the design; on the first round each section reads `(none)`. Keep the title, the round line and the headings as they are, add no other `##` section, and replace each `(none)` with the section's text:
 - `## Summary`: the solution in two or three sentences, for a person deciding whether to approve it.
@@ -66,6 +69,7 @@ Write plain Markdown; use `###` or lower for headings inside a section. Keep it 
 
 ## What to return
 - `signoff`: `needed` (`true` or `false`) and `reason` (one sentence), by the rules above.
+- `stop` (optional, unsupervised mode only): `reason` — see "Unsupervised mode" above; otherwise leave it out.
 - `note`: one or two sentences on what this round did — the first round: the approach; a revision: what changed.
 
 ## When to call `abort`

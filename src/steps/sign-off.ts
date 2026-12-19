@@ -407,7 +407,7 @@ export const planSignOffGate: SignOffGate = {
   slot: SIGNOFF_SLOTS.plan,
   subject: 'plan',
   revise: 'plan',
-  applies: (task) => task.signoff === true,
+  applies: (task) => task.signoff === true && task.unsupervised !== true,
   async roundOf({ work }) {
     return (await requireSpec(work)).round ?? 1;
   },
@@ -489,7 +489,7 @@ export const sketchSignOffGate: SignOffGate = {
   slot: SIGNOFF_SLOTS.sketches,
   subject: 'sketches',
   revise: 'sketch',
-  applies: (task) => hasSketches(task),
+  applies: (task) => hasSketches(task) && task.unsupervised !== true,
   async roundOf({ work }) {
     return (await requireSketches(work)).round;
   },

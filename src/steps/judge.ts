@@ -24,6 +24,8 @@ export const judgeSchema = z.object({
   plan: z.object({ sketch: z.enum(SKETCH_PLANS), reason: z.string() }),
   /** The flow (FACTORY_SPEC §4.2): the sequence of steps the task runs. */
   flow: z.object({ name: z.enum(FLOW_NAMES), reason: z.string() }),
+  /** Unsupervised mode (FACTORY_SPEC §4.5): requested only when the thread explicitly asks; `quote` holds those words. */
+  unsupervised: z.object({ requested: z.boolean(), quote: z.string() }).optional(),
 });
 export type JudgeOutput = z.infer<typeof judgeSchema>;
 
@@ -45,6 +47,42 @@ export interface JudgeArtifact {
   plan: { sketch?: SketchPlan; written: PlanDecision | null };
   /** The flow on the task after the step, what this run wrote, and the agent's own answer. */
   flow: { name?: FlowName; written: FlowDecision | null; agent?: { name: FlowName; reason: string } };
+  /** Unsupervised mode after the step, what this run wrote, and the agent's own answer. */
+  unsupervised: { on: boolean; written: UnsupervisedDecision | null; agent?: { requested: boolean; quote: string } };
+}
+
+/** The unsupervised flag one `judge` run wrote to a task. */
+export interface UnsupervisedDecision {
+  unsupervised: true;
+  quote: string;
+}
+
+const UNSUPERVISED_WORDS = /\b(unsupervised|autonomous(ly)?)\b/i;
+const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * The `unsupervised` flag `judge` writes (FACTORY_SPEC §4.5): only when the field is undecided, the
+ * agent says it was requested, and its quote holds "unsupervised" or "autonomous" and appears in a
+ * thread message or in the task description — the flag comes only from words a person wrote.
+ */
+export function unsupervisedDecision(
+  task: Pick<Task, 'unsupervised' | 'description'>,
+  answer: { requested: boolean; quote: string } | undefined,
+  messages: readonly { text: string }[],
+): UnsupervisedDecision | undefined {
+  if (task.unsupervised !== undefined || answer === undefined || !answer.requested) return undefined;
+  const quote = answer.quote.replace(/\s+/g, ' ').trim();
+  if (!UNSUPERVISED_WORDS.test(quote)) return undefined;
+  const wanted = collapse(quote);
+  const found = [task.description, ...messages.map((m) => m.text)].some((text) => collapse(text).includes(wanted));
+  return found ? { unsupervised: true, quote } : undefined;
+}
+
+/** With unsupervised mode on there is no sign-off of mock-ups: an undecided `sketch` becomes `none`. */
+export function unsupervisedPlanAnswer(answer: PlanAnswer | undefined, on: boolean): PlanAnswer | undefined {
+  if (!on) return answer;
+  const reason = (answer?.reason ?? '').replace(/\s+/g, ' ').trim() || 'no reason given';
+  return { sketch: 'none', reason: `unsupervised mode: no mock-ups to sign off; the judge said: ${reason}` };
 }
 
 /** The flow one `judge` run wrote to a task. */
@@ -128,7 +166,7 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits?: SizeLimits, prUrl?: string): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'unsupervised'>, limits?: SizeLimits, prUrl?: string): string {
   const size = (flow: FlowName): string => {
     const l = flowLimits(flow, limits!);
     return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
@@ -140,6 +178,11 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
     task.sketch === undefined
       ? '- `sketch`: undecided — decide it.'
       : `- \`sketch\`: ${task.sketch} — decided; it stands whatever you answer.`,
+    task.unsupervised === true
+      ? '- `unsupervised`: yes — decided.'
+      : task.unsupervised === undefined
+        ? '- `unsupervised`: undecided — set it only on an explicit request.'
+        : '- `unsupervised`: no — decided.',
   ];
   if (prUrl !== undefined) {
     lines.push(`- The task has an open pull request ${prUrl}. Answer \`revision\` to revise it; any other flow stops the run.`);
@@ -246,7 +289,9 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const agentReason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
       // The flow is decided first: an investigation has no change to verify, so it needs no criteria.
       const flowAnswer = (output as Partial<JudgeOutput>).flow;
-      const answer = (output as Partial<JudgeOutput>).plan;
+      const unsupervised = unsupervisedDecision(task, output.unsupervised, [{ text: task.description }, ...messages]);
+      const unsupervisedOn = task.unsupervised === true || unsupervised !== undefined;
+      const answer = unsupervisedPlanAnswer((output as Partial<JudgeOutput>).plan, unsupervisedOn);
       const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl);
       const chosen = flow?.flow ?? task.flow;
       if (chosen === 'revision') return finishRevision(ctx, task, output, flow, agentFlow, called.costUsd);
@@ -274,11 +319,13 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
         auto,
         status: 'triaged',
         ...planUpdate,
+        ...(unsupervised !== undefined ? { unsupervised: true } : {}),
         ...flowUpdate,
         ...(description !== undefined ? { description } : {}),
       });
       if (plan !== undefined) await ctx.tasks.appendPlan(task.id, plan.entry);
       if (description !== undefined) await ctx.tasks.appendLog(task.id, 'judge: description revised');
+      if (unsupervised !== undefined) await ctx.tasks.appendLog(task.id, `judge: unsupervised — "${unsupervised.quote}"`);
       if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
       ctx.task = await ctx.tasks.appendLog(task.id, overruled && !output.auto ? `judge: overruled by the order of ${ctx.order!.requestedBy} — ${reason}` : auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
 
@@ -297,6 +344,11 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
           ...(ctx.task.flow !== undefined ? { name: ctx.task.flow } : {}),
           written: flow ?? null,
           ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
+        },
+        unsupervised: {
+          on: unsupervisedOn,
+          written: unsupervised ?? null,
+          ...(output.unsupervised !== undefined ? { agent: output.unsupervised } : {}),
         },
       };
       await ctx.run.write('judge', artifact);
@@ -335,6 +387,7 @@ async function finishRevision(
       written: flow ?? null,
       ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
     },
+    unsupervised: { on: task.unsupervised === true, written: null },
   };
   await ctx.run.write('judge', artifact);
   if (!output.auto) return { kind: 'stop', status: 'validation', reason };

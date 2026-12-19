@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 
 import type { ProjectConfig, SessionStrategy } from '../../src/config.js';
 import { worktreePath } from '../../src/git/workspace.js';
-import { checkSpecDraft, createPlanStep, emptySpec, planDraftText, planEntriesText, planSchema, signoffDecision, signoffRuleText } from '../../src/steps/plan.js';
+import { checkSpecDraft, createPlanStep, emptySpec, planDraftText, planEntriesText, planSchema, signoffDecision, signoffRuleText, unsupervisedRuleText } from '../../src/steps/plan.js';
 import type { PlanArtifact } from '../../src/steps/plan.js';
 import type { StepResult } from '../../src/types.js';
 import { parseSpecSlot, renderSpecSlot, specDocumentOf } from '../../src/work/slots.js';
@@ -774,5 +774,36 @@ describe('plan — the agent writes the spec file (EVAL_SPEC.md A6b)', () => {
     assert.deepEqual(specDocumentOf(parseSpecSlot(renderSpecSlot(original)), 'FAC-0', 1), original);
     const empty = doc('FAC-0', 1, { changes: [], risks: '' });
     assert.equal(renderSpecSlot(specDocumentOf(parseSpecSlot(renderSpecSlot(empty)), 'FAC-0', 1)), renderSpecSlot(empty));
+  });
+});
+
+describe('plan — unsupervised mode (FACTORY_SPEC §4.5)', () => {
+  const stopping = (reason: string): AgentScript => {
+    const base = planned({ needed: true });
+    return async (req) => {
+      const r = await (base as unknown as (q: AnyAgentRequest) => Promise<{ output: object }>)(req);
+      return { ...r, output: { ...r.output, stop: { reason } } } as AnyAgentResult;
+    };
+  };
+
+  it('unsupervisedRuleText: both texts', () => {
+    assert.match(unsupervisedRuleText({}), /Leave `stop` out/);
+    const on = unsupervisedRuleText({ unsupervised: true });
+    assert.match(on, /No person signs this plan off/);
+    assert.match(on, /dangerous or ill-advised/);
+  });
+
+  it('a stop on an unsupervised task ends the run, sets auto false, logs, writes no spec', async () => {
+    const run = await runPlan([stopping('Which   greeting?')], { prepare: async (c) => { c.task = await fx.tasks.update(c.task.id, { unsupervised: true }); } });
+    assert.deepEqual(run.result, { kind: 'stop', reason: 'Which greeting?' });
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.auto, false);
+    assert.ok(stored.log.some((l) => l.includes('plan: stopped — Which greeting?')));
+    assert.equal(await run.ctx.work!.filled('spec'), false);
+  });
+
+  it('without unsupervised the same answer continues', async () => {
+    const run = await runPlan([stopping('x')]);
+    assert.deepEqual(run.result, { kind: 'continue' });
   });
 });

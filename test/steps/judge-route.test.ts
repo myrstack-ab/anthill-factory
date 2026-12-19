@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { judgeSchema, createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
+import { judgeSchema, createJudgeStep, flowDecision, planDecision, planFieldsText, unsupervisedDecision } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { TaskUpdate } from '../../src/tasks/store.js';
 import type { StepResult } from '../../src/types.js';
@@ -387,6 +387,95 @@ describe('judge — the investigate flow', () => {
     const limits = { files: 10, lines: 400 };
     assert.doesNotMatch(planFieldsText({}, limits), /investigate: at most/);
     assert.doesNotMatch(planFieldsText({ flow: 'investigate' }, limits), /Size limits/);
+  });
+});
+
+// ---- unsupervised mode (FACTORY_SPEC §4.5) ----
+
+describe('unsupervisedDecision (FACTORY_SPEC §4.5)', () => {
+  const task = { description: 'Add the thing.' };
+  const thread = [{ text: 'Please run this  unsupervised, I am away.' }, { text: 'Be AUTONOMOUS about it' }];
+
+  it('requested with the word in the thread: written, quote kept', () => {
+    assert.deepEqual(unsupervisedDecision(task, { requested: true, quote: 'run this unsupervised' }, thread), { unsupervised: true, quote: 'run this unsupervised' });
+  });
+
+  it('"autonomous" is written too', () => {
+    assert.deepEqual(unsupervisedDecision(task, { requested: true, quote: 'be autonomous' }, thread), { unsupervised: true, quote: 'be autonomous' });
+  });
+
+  it('the quote can come from the task description', () => {
+    const d = { description: 'Run autonomously please.' };
+    assert.ok(unsupervisedDecision(d, { requested: true, quote: 'autonomously' }, []));
+  });
+
+  it('a quote without the keyword is ignored', () => {
+    assert.equal(unsupervisedDecision(task, { requested: true, quote: 'I am away' }, thread), undefined);
+  });
+
+  it('a quote that is not in the thread is ignored', () => {
+    assert.equal(unsupervisedDecision(task, { requested: true, quote: 'go unsupervised now' }, thread), undefined);
+  });
+
+  it('not requested or no answer: undefined', () => {
+    assert.equal(unsupervisedDecision(task, { requested: false, quote: 'unsupervised' }, thread), undefined);
+    assert.equal(unsupervisedDecision(task, undefined, thread), undefined);
+  });
+
+  it('already decided: undefined', () => {
+    assert.equal(unsupervisedDecision({ ...task, unsupervised: false }, { requested: true, quote: 'unsupervised' }, thread), undefined);
+    assert.equal(unsupervisedDecision({ ...task, unsupervised: true }, { requested: true, quote: 'unsupervised' }, thread), undefined);
+  });
+});
+
+describe('judge — unsupervised mode (FACTORY_SPEC §4.5)', () => {
+  const asked = (quote: string, requested = true): AgentScript => {
+    const base = judgedRoute({ sketch: 'options' }) as { output: object };
+    return okResult({ ...base.output, unsupervised: { requested, quote } });
+  };
+
+  it('an explicit request in the thread sets the flag, logs it and forces sketch none', async () => {
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'Please do this unsupervised.' }]);
+    const run = await runJudge(asked('do this unsupervised'));
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.unsupervised, true);
+    assert.equal(stored.sketch, 'none');
+    assert.match(run.file, /^unsupervised: yes$/m);
+    assert.ok(stored.log.some((l) => l.includes('judge: unsupervised — "do this unsupervised"')));
+    const artifact = JSON.parse(await readFile(join(run.ctx.run.path, 'judge.json'), 'utf8')) as JudgeArtifact;
+    assert.equal(artifact.unsupervised.on, true);
+  });
+
+  it('an ordinary request leaves it unset', async () => {
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'The empty state needs a call to action.' }]);
+    const run = await runJudge(judgedRoute({ sketch: 'options' }));
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.unsupervised, undefined);
+    assert.equal(stored.sketch, 'options');
+    assert.doesNotMatch(run.file, /unsupervised/);
+  });
+
+  it('a claim whose words are not in the thread leaves it unset', async () => {
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'Just do it quickly.' }]);
+    const run = await runJudge(asked('run unsupervised'));
+    assert.equal((await fx.tasks.read(run.ctx.task.id)).unsupervised, undefined);
+  });
+
+  it('a task that already has the flag keeps it and gets sketch none', async () => {
+    const run = await runJudge(judgedRoute({ sketch: 'options' }), { unsupervised: true });
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.unsupervised, true);
+    assert.equal(stored.sketch, 'none');
+  });
+
+  it('auto: false on an unsupervised task stops with the reason', async () => {
+    const run = await runJudge(judgedRoute({ sketch: 'none' }, false), { unsupervised: true });
+    assert.equal(run.result.kind, 'stop');
+  });
+
+  it('planFieldsText shows the state', () => {
+    assert.match(planFieldsText({}), /`unsupervised`: undecided/);
+    assert.match(planFieldsText({ unsupervised: true }), /`unsupervised`: yes/);
   });
 });
 

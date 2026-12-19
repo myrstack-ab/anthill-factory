@@ -18,6 +18,8 @@ export const planSchema = z.object({
   signoff: z.object({ needed: z.boolean(), reason: z.string() }),
   /** One or two sentences on what this round did, for the task log. */
   note: z.string(),
+  /** Unsupervised mode only: the change is dangerous or ill-advised, or a product ambiguity stays open. Ends the run. */
+  stop: z.object({ reason: z.string() }).optional(),
 });
 export type PlanOutput = z.infer<typeof planSchema>;
 
@@ -114,6 +116,8 @@ export interface PlanArtifact {
   /** The `signoff` field this run wrote; null when the field was already decided. */
   written: SignoffDecision | null;
   costUsd: number;
+  /** The reason the run stopped instead of writing a spec (unsupervised mode). */
+  stopped?: string;
 }
 
 export interface PlanOptions {
@@ -150,6 +154,17 @@ export function signoffRuleText(task: Pick<Task, 'signoff'>): string {
     '',
     '`needed: false` otherwise: a routine change whose design follows from the request and the code.',
   ].join('\n');
+}
+
+/** The `unsupervisedRule` placeholder: whether a person signs the plan off, and when to stop instead. */
+export function unsupervisedRuleText(task: Pick<Task, 'unsupervised'>): string {
+  if (task.unsupervised !== true) {
+    return "This task runs with a person's sign-off where the rules call for one. Leave `stop` out.";
+  }
+  return [
+    'No person signs this plan off and the build starts right after it. Take your own recommendation on every design choice and name it in Alternatives.',
+    'Return `stop: { reason }` instead, and the run ends, only when the change is dangerous or ill-advised, or a product ambiguity remains that the code, the task and the thread cannot settle. The reason says what is open, in words the requester can act on.',
+  ].join(' ');
 }
 
 /** The `planEntries` placeholder: the plan fields and the task's Plan entries. */
@@ -265,6 +280,7 @@ export function createPlanStep(options: PlanOptions = {}): Step {
           context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
           previous: previousText(previous, round, feedback),
           signoffRule: signoffRuleText(task),
+          unsupervisedRule: unsupervisedRuleText(task),
           notes: chosen.notes,
         },
       };
@@ -295,6 +311,14 @@ export function createPlanStep(options: PlanOptions = {}): Step {
       const spec = checked.spec;
       if (previous !== undefined && renderSpecSlot({ ...spec, round: round - 1 }) === planDraftText(task.id, round - 1, previous)) {
         return { kind: 'abort', reason: 'plan revision changed nothing', ...detail };
+      }
+      if (task.unsupervised === true && output.stop !== undefined) {
+        const reason = oneLine(output.stop.reason) || 'no reason given';
+        await ctx.tasks.update(task.id, { auto: false });
+        ctx.task = await ctx.tasks.appendLog(task.id, `plan: stopped — ${reason}`);
+        const stopped: PlanArtifact = { round, spec, signoff: output.signoff, written: null, costUsd, stopped: reason };
+        await ctx.run.write('plan', stopped);
+        return { kind: 'stop', reason };
       }
       await work.write('spec', renderSpecSlot(spec));
 

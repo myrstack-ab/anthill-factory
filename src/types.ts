@@ -96,6 +96,8 @@ export interface Task {
   flow?: FlowName;
   /** Plan field `signoff: yes` / `signoff: no` in the file (ROUTE_SPEC §2); undefined while undecided. */
   signoff?: boolean;
+  /** `unsupervised: yes`: no person signs anything off and the run goes straight to the pull request (FACTORY_SPEC §4.5). */
+  unsupervised?: boolean;
   project: string;
   /** `slack:<channel>/<thread-ts>/<message-ts>` */
   source: string;
