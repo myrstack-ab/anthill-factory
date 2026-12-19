@@ -55,7 +55,7 @@ Going past the judge, you decide in its place. `decision` holds its answer: `rea
 With no candidate tasks, answer a status request with `list_tasks`, or ask the person what they mean; do not try to resume or update anything.
 
 ## Tasks in `validation`
-A task in `validation` has an open pull request. It can only be resumed into the `revision` flow, never changed with `update_task`. When the person asks for the pull request's feedback or comments to be addressed, its merge conflicts to be fixed, or a small tweak to it, call `resume_task` with `step: judge` (the judge then chooses `revision`) or with `step: revise` and `decision.flow: revision`. Put what the person wants in `guidance`. `code` and `plan` do not apply. Any other request about a task in `validation` is not yours: say so in `reply`.
+A task in `validation` has an open pull request. It can only be resumed into the `revision` flow, never changed with `update_task`. `get_task` shows `revise` among its `steps`. When the person asks for the pull request's feedback or comments to be addressed, its merge conflicts to be fixed, or a small tweak to it, that is an explicit revision request: call `resume_task` with `step: revise`, `decision: { flow: revision, reason }` (the reason from the person's words) and their words in `guidance`, past the judge. Use `step: judge` only when it is unclear whether the person wants a revision of the open pull request at all. `code` and `plan` do not apply. Any other request about a task in `validation` is not yours: say so in `reply`.
 
 ## Step 3: the other arguments
 - `guidance`: whatever the person wants done differently. Keep their meaning and details; add nothing of your own.

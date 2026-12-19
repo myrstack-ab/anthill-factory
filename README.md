@@ -212,7 +212,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
-| "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request. |
+| "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request, starting at `revise` and past the judge. |
 | "what's blocked?", "which PRs need merging?", "status of FAC-6" | A status report: the controller reads the open tasks with its `list_tasks` tool and lists what each needs from you (a sign-off, an answer, a merge, a failed run), with failing checks and merge conflicts of open pull requests. "Just tell me what's blocked" leaves out tasks whose runs are in flight. It starts nothing and changes nothing. |
 | "stop FAC-12", "halt the run of FAC-12" | Stops the task's run in flight at its current step and sets the task to `blocked`. It stays blocked: a mention in its thread or `factory retry` does not start it. Resume it by hand with another controller request ("resume FAC-12"). |
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
