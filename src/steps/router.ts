@@ -108,8 +108,8 @@ async function namedTasksOf(ctx: RunContext, keys: readonly string[]): Promise<N
  * `change`, `question` or `controller`, and in the factory's own project also `debug`
  * (FACTORY_DEBUG_SPEC.md §3); a type the project does not have counts as an unusable answer. It is told which of the named keys are filed tasks. A failed
  * or unusable answer falls back to `controller` when the message names a filed task of another thread
- * (a change request would file it again) or the controller waits for an answer in the thread, else to `change`; `controller` falls back to `change` when
- * there is no task it could act on.
+ * (a change request would file it again) or the controller waits for an answer in the thread, else to `change`. A `controller` answer stands
+ * without a candidate task: a keyless request (a status report) runs the controller, which can read but change nothing.
  */
 export const routerStep: Step = {
   name: 'router',
@@ -153,9 +153,6 @@ export const routerStep: Step = {
         artifact = parsed.success
           ? { type: parsed.data.type, reason: parsed.data.reason, fallback: false, costUsd: called.costUsd }
           : { type: fallbackType, reason: 'invalid router output', fallback: true, costUsd: called.costUsd };
-        if (artifact.type === 'controller' && (message === undefined || (await controllableKeys(ctx, thread.messages, message, asked)).length === 0)) {
-          artifact = { type: DEFAULT_REQUEST_TYPE, reason: 'controller without a task to act on', fallback: true, costUsd: called.costUsd };
-        }
       }
     }
     // A thread that moved on to something else no longer answers the controller's question.

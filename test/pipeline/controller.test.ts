@@ -524,4 +524,24 @@ describe('controller — a status report (FAC-25)', () => {
     assert.equal(await readFile(join(fx.home, 'tasks', 'FAC-1.md'), 'utf8'), files);
     assert.match(postTexts(fx).at(-1) ?? '', /REPORT FAC-1/);
   });
+  it('a keyless report in a new thread runs the controller, starts no run and changes no task', async () => {
+    const rig = await afterDeclined('ctl-report-new-thread', 'unused');
+    const { fx, agents } = rig;
+    const before = await fx.tasks.list();
+    const extractCalls = agents.callsTo('extract').length;
+    let listed = '';
+    agents.queue('router', toController).queue('controller', async (req) => {
+      const tool = (req.tools as SdkTool[]).find((t) => t.name === 'list_tasks')!;
+      listed = ((await tool.handler({}, {})) as { content: { text: string }[] }).content[0]!.text;
+      return okResult({ outcome: 'done', reply: 'REPORT FAC-1 waits.' });
+    });
+    const result = await mention(rig, 'backlog status check');
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.match(listed, /FAC-1/);
+    assert.equal(agents.callsTo('controller').length, 1);
+    assert.equal(agents.callsTo('extract').length, extractCalls);
+    assert.deepEqual(result.tasks, []);
+    assert.deepEqual(await fx.tasks.list(), before);
+    assert.match(postTexts(fx).at(-1) ?? '', /REPORT FAC-1/);
+  });
 });
