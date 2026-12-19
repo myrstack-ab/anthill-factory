@@ -61,7 +61,7 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
 }
 
 /** The request types the router picks between (FACTORY_SPEC §4.2). */
-export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug'] as const;
+export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug'] as const;
 export type RequestType = (typeof REQUEST_TYPES)[number];
 /** The type of a request the router could not classify. */
 export const DEFAULT_REQUEST_TYPE: RequestType = 'change';
@@ -71,6 +71,7 @@ export const SEQUENCES: Readonly<Record<RequestType, readonly string[]>> = {
   question: ['read-thread', 'router', 'investigate'],
   controller: ['read-thread', 'router', 'controller'],
   debug: ['read-thread', 'router', 'factory-debug'],
+  'product-debug': ['read-thread', 'router', 'product-debug'],
 };
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;

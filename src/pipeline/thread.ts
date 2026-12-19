@@ -14,6 +14,7 @@ import { controllerMessage, createControllerStep, elsewhere, resumeLines } from 
 import { isShutdownConfirmation, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
 import type { ControllerArtifact } from '../steps/controller.js';
+import { createProductDebugStep } from '../steps/product-debug.js';
 import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
@@ -34,11 +35,11 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
 
 /**
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
- * investigate, factory-debug, controller. `SEQUENCES` picks which of them a request type runs.
+ * investigate, factory-debug, product-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
 export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void> } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
-  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createControllerStep({
+  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
   })];
@@ -288,7 +289,7 @@ export function createThreadPipeline(
             filed = [taskId];
             filedTasks = [await tasks.read(taskId)];
           }
-        } else if (ending.kind === 'stopped' && type !== 'debug') {
+        } else if (ending.kind === 'stopped' && type !== 'debug' && type !== 'product-debug') {
           // A stop before filing (no request found) still starts the thread's blocked, waiting and
           // `auto: no` tasks again (spec §3); the run then counts as completed, with nothing filed.
           const again = rerunTasksOf(await tasks.list(), thread, (id) => isStopped(deps.factory.home, id));

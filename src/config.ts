@@ -66,6 +66,8 @@ export const factoryConfigSchema = z
       investigate: z.string().min(1).optional(),
       /** The `factory-debug` step's model, also its readers'; default `DEFAULT_MODELS['factory-debug']`. */
       'factory-debug': z.string().min(1).optional(),
+      /** The `product-debug` step's model; default `DEFAULT_MODELS['product-debug']`. A project's `debug.model` wins. */
+      'product-debug': z.string().min(1).optional(),
       /** The `router` step's model; default `DEFAULT_MODELS.router`. */
       router: z.string().min(1).optional(),
       /** The model that classifies sign-off answers (both gates); default `DEFAULT_MODELS['sign-off']`. */
@@ -230,6 +232,7 @@ export const DEFAULT_MODELS = {
   ideation: 'sonnet',
   reader: 'haiku',
   'factory-debug': 'opus',
+  'product-debug': 'sonnet',
 } as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */
@@ -238,6 +241,11 @@ export function stepModel(config: FactoryConfig, step: keyof FactoryConfig['mode
   if (configured !== undefined) return configured;
   if (step in DEFAULT_MODELS) return DEFAULT_MODELS[step as keyof typeof DEFAULT_MODELS];
   throw new Error(`factory.yml: no model for step ${step}`);
+}
+
+/** The model of the `product-debug` debugger: the project's `debug.model`, else `models.product-debug`, else the default. */
+export function productDebugModel(factory: FactoryConfig, project: ProjectConfig): string {
+  return project.debug?.model ?? stepModel(factory, 'product-debug');
 }
 
 /**
@@ -293,6 +301,14 @@ export const projectConfigSchema = z
         'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES),
       })
       .optional(),
+    /** The `product-debug` workflow's settings (non-factory projects). */
+    debug: z
+      .strictObject({
+        /** Free-form project-specific instructions for the debugger agent. */
+        context: z.string().optional(),
+        model: z.string().min(1).optional(),
+      })
+      .optional(),
   })
   .transform((c) => ({
     name: c.name,
@@ -309,6 +325,14 @@ export const projectConfigSchema = z
       stepTimeoutMinutes: c.limits['step-timeout-minutes'],
       revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
+    ...(c.debug === undefined
+      ? {}
+      : {
+          debug: {
+            ...(c.debug.context !== undefined ? { context: c.debug.context.trim() } : {}),
+            ...(c.debug.model !== undefined ? { model: c.debug.model } : {}),
+          },
+        }),
     ...(c['github-issues'] === undefined
       ? {}
       : {

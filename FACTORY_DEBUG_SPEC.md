@@ -40,6 +40,8 @@ elsewhere. This is the only gate:
 
 No flow, task field, controller tool or run order knows about debugging.
 
+The non-factory counterpart is `product-debug` (`SEQUENCES['product-debug'] = ['read-thread', 'router', 'product-debug']`, docs/spec/04.2-pipelines.md): a read-only debugger for any other project, with a per-project `debug.context` and `debug.model`. The two are mutually exclusive: `debug` exists only in `anthill-factory`, `product-debug` only elsewhere.
+
 ## 3. Router
 
 `SEQUENCES.debug = ['read-thread', 'router', 'factory-debug']`.

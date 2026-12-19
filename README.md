@@ -77,6 +77,7 @@ it needs no public URL.
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
 | `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
@@ -127,6 +128,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. The `solution` flow raises them to at least 50 files and 5000 lines. |
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
+| `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
 | `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 
@@ -231,6 +233,14 @@ saying whether a fix was proposed and what is happening to its task (just filed 
 the factory and a concrete change removes it, the step also files that change as an ordinary task, which
 runs like any other change: the judge decides its criteria, flow and whether it runs automatically. See
 [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md).
+
+In every other project the router has a **product-debug** request type instead; it is mutually exclusive with
+**debug**, so each project has exactly one of the two. Mention the bot with a request to debug or diagnose a
+problem in the product (a bug, an error, unexpected behaviour). The `product-debug` step gives a read-only agent
+(default model `sonnet`; `Read`, `Glob`, `Grep`, read-only `git`, no shell, no Slack) your message and the thread
+as instructions, working on the project's code at `base`. The bot posts the diagnosis, evidence and next steps in
+the thread and files no task. Set `debug.context` in `projects/<name>.yml` to inject project-specific instructions
+(files to read, techniques to use), and `debug.model` to change the model.
 
 ## Controlling a filed task
 

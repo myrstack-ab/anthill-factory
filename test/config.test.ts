@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, projectConfigPath, readerModel, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -342,7 +342,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
@@ -448,5 +448,25 @@ describe('github-issues (FAC-35)', () => {
   it('rejects a missing enabled and an unknown key', async () => {
     await assertInvalid(load('github-issues:\n  label: x\n'), 'github-issues');
     await assertInvalid(load('github-issues:\n  enabled: true\n  webhook: yes\n'), 'github-issues');
+  });
+});
+
+describe('project debug block and productDebugModel (FAC-40)', () => {
+  const base: FactoryConfig = { home: 'h', taskPrefix: 'FAC', slack: { channels: {} }, models: { extract: 'm', judge: 'm', review: 'm' }, dryRun: true };
+  it('accepts debug.context and debug.model, trimming the context', async () => {
+    const file = await writeConfig('projects/spark.yml', `${PROJECT_YML}debug:\n  context: "  Read docs/ARCH.md.  "\n  model: opus\n`);
+    assert.deepEqual((await loadProjectConfig(file)).debug, { context: 'Read docs/ARCH.md.', model: 'opus' });
+  });
+  it('has no debug without the block, and rejects an unknown key under it', async () => {
+    assert.equal((await loadProjectConfig(await writeConfig('projects/spark.yml', PROJECT_YML))).debug, undefined);
+    await assert.rejects(loadProjectConfig(await writeConfig('projects/spark.yml', `${PROJECT_YML}debug:\n  tone: loud\n`)));
+  });
+  it('productDebugModel: sonnet by default, models.product-debug, then the project debug.model', async () => {
+    const project = await loadProjectConfig(await writeConfig('projects/spark.yml', PROJECT_YML));
+    assert.equal(DEFAULT_MODELS['product-debug'], 'sonnet');
+    assert.equal(productDebugModel(base, project), 'sonnet');
+    const configured = { ...base, models: { ...base.models, 'product-debug': 'haiku' } };
+    assert.equal(productDebugModel(configured, project), 'haiku');
+    assert.equal(productDebugModel(configured, { ...project, debug: { model: 'opus' } }), 'opus');
   });
 });

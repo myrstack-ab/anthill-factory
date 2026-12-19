@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { z } from 'zod';
 
 import {
   AGENT_STEPS,
+  callAgent,
   criteriaBlock,
   dataBlock,
   FOLLOWUP_PROMPTS,
@@ -15,7 +17,7 @@ import {
   taskBlock,
 } from '../../src/agents/prompt.js';
 import type { Task } from '../../src/types.js';
-import { dataBlocks, fakeProject, hasPlaceholder, withoutDataBlocks } from '../fixture.js';
+import { dataBlocks, factoryConfig, fakeProject, hasPlaceholder, makeFixture, newRun, okResult, scriptedAgents, withoutDataBlocks } from '../fixture.js';
 
 const TASK: Task = {
   id: 'FAC-7',
@@ -77,7 +79,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug', 'product-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -108,6 +110,11 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         package: dataBlock('package', '# Debug package'),
         packageDir: '/runs/threads/1.2/debug-package',
       },
+      'product-debug': {
+        request: dataBlock('request', 'Why does it crash?'),
+        thread: dataBlock('thread', '[]'),
+        context: '',
+      },
       investigate: { task: taskBlock(TASK) },
       ideation: {
         clone: '/clone',
@@ -132,7 +139,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         judgeNotes: 'None.',
         maxChars: '40,000',
       },
-      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.', factoryTypes: '' },
+      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.', projectTypes: '' },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
@@ -316,5 +323,23 @@ describe('intent and ideation prompts (FAC-39)', () => {
     assert.match(block, /Intent:\nINTENT-TEXT/);
     assert.doesNotMatch(block, /Description:/);
     assert.match(taskBlock(TASK), /Description:/);
+  });
+});
+
+describe('callAgent — AgentCall.model', () => {
+  it('is used when given, else the step model', async () => {
+    const fx = await makeFixture('call-model');
+    try {
+      for (const [model, expected] of [[undefined, 'sonnet'], ['opus', 'opus']] as const) {
+        const ctx = await newRun(fx);
+        ctx.factory = factoryConfig(fx);
+        const agents = scriptedAgents().queue('product-debug', okResult({ ok: true }));
+        ctx.agents = agents;
+        await callAgent(ctx, { step: 'product-debug', access: 'read', ...(model !== undefined ? { model } : {}), schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
+        assert.equal(agents.calls[0]!.model, expected);
+      }
+    } finally {
+      await fx.cleanup();
+    }
   });
 });
