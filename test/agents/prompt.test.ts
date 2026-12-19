@@ -76,8 +76,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router and controller (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller']);
+  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router, controller and factory-debug (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -102,7 +102,14 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const project = projectVars(fakeProject());
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
-      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.', factoryFlows: '' },
+      'factory-debug': {
+        task: taskBlock(TASK),
+        criteria: criteriaBlock(TASK),
+        package: dataBlock('package', '# Debug package'),
+        packageDir: '/runs/FAC-7/1/debug-package',
+        findings: 'None.',
+      },
       investigate: { task: taskBlock(TASK) },
       survey: {
         clone: '/repos/fake',

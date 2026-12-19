@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
+import { flowRefusal, isFactoryProject } from '../factory-project.js';
 import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, TASK_STATUSES, TASK_TYPES } from '../types.js';
 import type { Criterion, CriterionMethod, Task, TaskStatus, TaskType } from '../types.js';
 
@@ -61,6 +62,9 @@ const frontmatterSchema = z.object({
   signoff: z.enum(['yes', 'no']).optional(),
   project: z.string(),
   source: z.string(),
+}).superRefine((fm, ctx) => {
+  const refusal = fm.flow === undefined ? undefined : flowRefusal(fm.flow, isFactoryProject(fm.project));
+  if (refusal !== undefined) ctx.addIssue({ code: 'custom', path: ['flow'], message: refusal });
 });
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -258,6 +262,8 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
       const task = await read(id);
       const defined = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
       const next: Task = { ...task, ...defined };
+      const refusal = next.flow === undefined ? undefined : flowRefusal(next.flow, isFactoryProject(next.project));
+      if (refusal !== undefined) throw new Error(`${id}: ${refusal}`);
       next.title = oneLine(next.title);
       next.description = next.description.trim();
       return save(next);

@@ -66,7 +66,7 @@ The flow is the sequence of steps the task runs:
 
 - `investigate` — a request that expects only information back, no action and no code change: a question about the project that its files can answer. "How big is the button and when does the user see it?" is an investigation. "Can we make the button bigger?" is a change request, not an investigation. A request that asks for information and a change is a change request.
 - `revision` — only for a task that already has an open pull request (the task state listed under "The route" then says so). The request asks to address feedback or comments on that pull request, fix its merge conflicts, or make small tweaks to the shipped work. Answer `revision` for such a request; the task keeps its criteria and description. A task with an open pull request that runs any other flow is stopped, so answer `revision` when the request is about that pull request and `auto: false` when it is something else. Never answer `revision` for a task without an open pull request.
-
+{{factoryFlows}}
 When in doubt between the change flows, answer `solution`; when in doubt between a question and a change, it is a change request. `sketch: single` or `options` means `solution`. A change that would not plausibly fit the `one-shot` size limit is `solution`, however simple it is.
 
 For `investigate`: return `auto: true` when the question is understandable, with `criteria: []` and `plan.sketch: none`. Return `auto: false` only when it is unclear what is asked. Do not answer the question yourself; the `investigate` step does.

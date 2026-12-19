@@ -16,12 +16,13 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | `sign-off` | none (runs inside `plan-sign-off` and `sketch-sign-off`) | `{ decision: 'approve' \| 'revise' \| 'reject' \| 'none'; option?; feedback?; by?; quote? }` (§4.5) |
 | `implement` | write (worktree; reads the work directory); reader agents when the `brief` slot is empty | `{ summary: string }` |
 | `revise` | write (worktree), git read-only (§9.1), reader agents | `{ summary: string }` (the `revision` flow, §4.2) |
+| `factory-debug` | files (worktree; reads the work package), extra tool `git` (read-only: log, show, diff, blame, grep, rev-parse, rev-list, ls-files, ls-tree, cat-file, shortlog, describe, merge-base, name-rev, status; no shell, no write command), reader agents on the step's model; no Slack tool. Only in project `anthill-factory` | `{ outcome: 'fix' \| 'file'; diagnosis: string; evidence: string[]; change: string; nextSteps: string[] }` (§4.2) |
 | `review` | read (worktree and the work directory) | §7.4 |
 | `investigate` | read (project clone), reader agents | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `survey`, `plan`,
 `sketch`, `investigate`, `sign-off`, `router`, `controller` and `revise` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
-`haiku`, `sonnet` and `sonnet` when it names none.
+`haiku`, `sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`.
 
 **Reader agents.** A request with `readers: { model }` gives its agent one
 subagent, `reader`: a read-only code reader (`Read`, `Glob`, `Grep`, the

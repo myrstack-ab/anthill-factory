@@ -85,4 +85,8 @@ The `survey` artifact is `{ baseSha, chars, costUsd, readerCalls }` (§4.5).
 Besides the steps' own artifacts a task run has `process` (`{ pid }`, written
 at the start: it tells a crashed run from a live one), `order` (the run order
 it started with, when there is one), `workspace` (`{ branch, baseSha }`, from
-`prepare`) and `ending`.
+`prepare`) and `ending`. Every task run and thread run also has `factory`
+(`{ commit }`: HEAD of the factory checkout when the run started, `null` when
+unknown; runs made before it existed have none). A `factory-debug` run also holds
+`debug-package/`, the work package of the step (§4.2: request, thread, a copy of the
+data files of the target thread's runs, commits, an index).

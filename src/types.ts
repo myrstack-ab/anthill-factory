@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'factory-debug'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -40,9 +40,14 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
+  'factory-debug': ['judge', 'prepare', 'factory-debug', 'gates', 'prove', 'review', 'open-pr', 'report'],
 };
 /** How often a failed check sends a revision back to `revise` (FAC-24). */
 export const REVISION_ROUNDS = 2;
+/** The step that makes the change of a flow, and that a failed check sends the run back to. */
+export function fixStep(flow: FlowName | undefined): 'implement' | 'factory-debug' {
+  return flow === 'factory-debug' ? 'factory-debug' : 'implement';
+}
 /** The flow of a task with none recorded. */
 export const DEFAULT_FLOW: FlowName = 'solution';
 

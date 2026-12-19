@@ -68,6 +68,7 @@ it needs no public URL.
 | `slack.channels` | Channel id → project name. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
@@ -183,6 +184,16 @@ Sonnet agent, whose git is read-only, edits the files; the harness commits, runs
 and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
 without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
+
+A fifth flow, `factory-debug`, exists only in the factory's own project, `anthill-factory`; other
+projects never see it. Mention the bot there with a request to debug a Slack thread where something went
+wrong with the factory (a link to the thread, or "this thread"). The judge picks the flow, the harness
+copies the thread and the data files of its runs, with the factory commit each run executed at, into a work
+package, and an opus agent (with opus reader agents, file tools and read-only `git`; no shell, no Slack)
+diagnoses the problem from your description. When the diagnosis is unambiguous and the fix is small, local
+and low-risk, with no change to a product concept, flow, data format or spec rule, it fixes the problem in
+the same run and the usual gates, review and pull request follow. Otherwise it files the task with its
+findings and suggested next steps (`triaged`, nothing implemented).
 
 ## Controlling a filed task
 

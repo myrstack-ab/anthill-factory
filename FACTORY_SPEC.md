@@ -10,7 +10,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 3 | Trigger and Slack behaviour | [03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md) | `app_mention` handling, acknowledgement, thread reading and replies |
 | 4 | Runs, steps and outcomes | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | Section heading; content is in §4.1–§4.5 |
 | 4.1 | Step contract | [04.1-step-contract.md](docs/spec/04.1-step-contract.md) | The `Step` interface, `RunContext`, `StepResult` outcomes |
-| 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router, flows (`one-shot`, `solution`, `investigate`, `revision`), thread pipeline, controller, judge, run order, task pipeline steps |
+| 4.2 | Two pipelines | [04.2-pipelines.md](docs/spec/04.2-pipelines.md) | Router, flows (`one-shot`, `solution`, `investigate`, `revision`, `factory-debug`), thread pipeline, controller, judge, run order, task pipeline steps |
 | 4.3 | How a run ends | [04.3-how-a-run-ends.md](docs/spec/04.3-how-a-run-ends.md) | Table of run endings: producer, task status, thread message |
 | 4.4 | Metrics | [04.4-metrics.md](docs/spec/04.4-metrics.md) | `src/metrics.ts` facade and the `metrics.json` shape per run |
 | 4.5 | Route: plan, sketches and sign-off gates | [04.5-route-plan-sketches-sign-off.md](docs/spec/04.5-route-plan-sketches-sign-off.md) | `survey` and the brief, `plan`, revision rounds, session strategies, plan fields, sign-off gates, `sketch`, references, pictures; brief/spec/sign-off/sketches templates |

@@ -64,6 +64,8 @@ export const factoryConfigSchema = z
       sketch: z.string().min(1).optional(),
       /** The `investigate` step's model; default `DEFAULT_MODELS.investigate`. */
       investigate: z.string().min(1).optional(),
+      /** The `factory-debug` step's model, also its readers'; default `DEFAULT_MODELS['factory-debug']`. */
+      'factory-debug': z.string().min(1).optional(),
       /** The `router` step's model; default `DEFAULT_MODELS.router`. */
       router: z.string().min(1).optional(),
       /** The model that classifies sign-off answers (both gates); default `DEFAULT_MODELS['sign-off']`. */
@@ -224,6 +226,7 @@ export const DEFAULT_MODELS = {
   controller: 'sonnet',
   survey: 'haiku',
   reader: 'haiku',
+  'factory-debug': 'opus',
 } as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */

@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { judgeSchema, createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
+import { judgeSchema, judgeSchemaFor, createJudgeStep, flowDecision, planDecision, planFieldsText } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { TaskUpdate } from '../../src/tasks/store.js';
+import { FLOWS } from '../../src/types.js';
 import type { StepResult } from '../../src/types.js';
 import { approvedSketchCriterion, renderSignoffSlot } from '../../src/work/slots.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import {
   DEFAULT_CRITERIA,
   factoryConfig,
+  fakeProject,
   judged,
   okResult,
   judgedRoute,
@@ -105,15 +107,15 @@ describe('planDecision — the plan field judge writes (FACTORY_SPEC §4.5)', ()
 
 describe('planFieldsText — what the judge prompt says about the plan field', () => {
   it('names sketch undecided or decided, and lists earlier Plan entries', () => {
-    const decided = planFieldsText({ sketch: 'options', plan: ['2026-12-01 sketch: options — EARLIER-ENTRY'] });
+    const decided = planFieldsText({ sketch: 'options', plan: ['2026-12-01 sketch: options — EARLIER-ENTRY'] }, undefined, false);
     assert.match(decided, /`sketch`: options — decided/);
     assert.ok(decided.includes('EARLIER-ENTRY'), decided);
-    assert.match(planFieldsText({}), /`sketch`: undecided/);
+    assert.match(planFieldsText({}, undefined, false), /`sketch`: undecided/);
   });
 
   it('says nothing about signoff: plan decides it', () => {
-    assert.doesNotMatch(planFieldsText({ sketch: 'none' }), /signoff/);
-    assert.doesNotMatch(planFieldsText({}), /signoff/);
+    assert.doesNotMatch(planFieldsText({ sketch: 'none' }, undefined, false), /signoff/);
+    assert.doesNotMatch(planFieldsText({}, undefined, false), /signoff/);
   });
 });
 
@@ -328,11 +330,11 @@ describe('judge — the flow is stored, logged and recorded', () => {
 
   it('the prompt shows both flows\' limits while undecided, only the decided flow\'s otherwise', async () => {
     const limits = { files: 10, lines: 400 };
-    const undecided = planFieldsText({}, limits);
+    const undecided = planFieldsText({}, limits, false);
     assert.match(undecided, /`flow`: undecided/);
     assert.match(undecided, /one-shot: at most 10 files and 400 lines/);
     assert.match(undecided, /solution: at most 50 files and 5000 lines/);
-    const decided = planFieldsText({ flow: 'one-shot' }, limits);
+    const decided = planFieldsText({ flow: 'one-shot' }, limits, false);
     assert.match(decided, /`flow`: one-shot — decided/);
     assert.doesNotMatch(decided, /solution: at most/);
     const run = await runJudge(flowAnswer('solution'));
@@ -385,8 +387,68 @@ describe('judge — the investigate flow', () => {
 
   it('planFieldsText lists no size limit for investigate', () => {
     const limits = { files: 10, lines: 400 };
-    assert.doesNotMatch(planFieldsText({}, limits), /investigate: at most/);
-    assert.doesNotMatch(planFieldsText({ flow: 'investigate' }, limits), /Size limits/);
+    assert.doesNotMatch(planFieldsText({}, limits, false), /investigate: at most/);
+    assert.doesNotMatch(planFieldsText({ flow: 'investigate' }, limits, false), /Size limits/);
+  });
+});
+
+describe('judge — the factory-debug flow, anthill-factory only (FAC-23)', () => {
+  const debugAnswer = okResult({
+    auto: true,
+    reason: 'A debug request.',
+    criteria: DEFAULT_CRITERIA,
+    plan: { sketch: 'none', reason: 'No design.' },
+    flow: { name: 'factory-debug', reason: 'The thread went wrong.' },
+  });
+
+  async function runIn(project: string) {
+    const filed = await fx.tasks.create({
+      title: 'Debug that thread',
+      type: 'bug',
+      project,
+      source: `slack:C0123ABCD/${TS1}/${TS2}`,
+      description: 'Please debug https://x.slack.com/archives/C0123ABCD/p1734251000001200',
+    });
+    const ctx = await newRun(fx, { taskId: filed.id, project: fakeProject({ name: project }) });
+    ctx.work = createWorkDir(fx.home, filed.id);
+    ctx.factory = factoryConfig(fx);
+    const agents = scriptedAgents().queue('judge', debugAnswer);
+    ctx.agents = agents;
+    const result = await createJudgeStep({ remote: fx.origin }).run(ctx);
+    return { ctx, agents, result, task: await fx.tasks.read(filed.id) };
+  }
+
+  it('judgeSchema parses factory-debug; judgeSchemaFor(false) rejects it', () => {
+    const answer = { auto: true, reason: 'r', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'factory-debug', reason: 'r' } };
+    assert.equal(judgeSchema.safeParse(answer).success, true);
+    assert.equal(judgeSchemaFor(true).safeParse(answer).success, true);
+    assert.equal(judgeSchemaFor(false).safeParse(answer).success, false);
+    assert.equal(judgeSchemaFor(false).safeParse({ ...answer, flow: { name: 'solution', reason: 'r' } }).success, true);
+  });
+
+  it('in anthill-factory the flow is written and routes to the debug step', async () => {
+    const run = await runIn('anthill-factory');
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.task.flow, 'factory-debug');
+    assert.ok(run.task.log.some((l) => l.includes('judge: flow factory-debug')));
+    assert.ok(FLOWS['factory-debug'].includes('factory-debug'));
+  });
+
+  it('in another project the answer is refused and nothing is written', async () => {
+    const run = await runIn('fake');
+    assert.deepEqual(run.result, { kind: 'stop', reason: 'flow factory-debug does not exist in this project' });
+    assert.equal(run.task.flow, undefined);
+    assert.equal(run.task.status, 'new');
+  });
+
+  it('the judge prompt shows the flow, and its size line, only for anthill-factory', async () => {
+    const factory = await runIn('anthill-factory');
+    const other = await runIn('fake');
+    const withFlow = factory.agents.calls[0]!.prompt;
+    const without = other.agents.calls[0]!.prompt;
+    assert.match(withFlow, /`factory-debug` —/);
+    assert.match(withFlow, /factory-debug: at most/);
+    assert.doesNotMatch(without, /factory-debug/);
   });
 });
 
@@ -419,7 +481,7 @@ describe('judge — the revision flow (FAC-24)', () => {
   });
 
   it('planFieldsText names the open pull request and leaves revision out of the size limits', () => {
-    const text = planFieldsText({}, { files: 5, lines: 50 }, 'https://github.com/owner/fake/pull/7');
+    const text = planFieldsText({}, { files: 5, lines: 50 }, false, 'https://github.com/owner/fake/pull/7');
     assert.match(text, /open pull request https:\/\/github\.com\/owner\/fake\/pull\/7. Answer `revision`/);
     assert.doesNotMatch(text, /- revision: at most/);
   });
