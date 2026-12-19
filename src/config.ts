@@ -255,6 +255,11 @@ export function watchSettings(config: FactoryConfig): WatchConfig {
 /** The default of a project's `limits.revision-rounds`. */
 export const DEFAULT_REVISION_ROUNDS = 3;
 
+/** The default label of the GitHub issues sync (FAC-35). */
+export const DEFAULT_ISSUE_LABEL = 'READY';
+/** The default minutes between two polls of the GitHub issues sync (FAC-35). */
+export const DEFAULT_ISSUE_INTERVAL_MINUTES = 5;
+
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
 
@@ -277,6 +282,14 @@ export const projectConfigSchema = z
       /** How many rounds a sign-off gate's subject may have before the gate gives up (FACTORY_SPEC §4.5). */
       'revision-rounds': positiveInt.default(DEFAULT_REVISION_ROUNDS),
     }),
+    /** GitHub issues sync (FAC-35): off when the block is absent. */
+    'github-issues': z
+      .strictObject({
+        enabled: z.boolean(),
+        label: z.string().min(1).default(DEFAULT_ISSUE_LABEL),
+        'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES),
+      })
+      .optional(),
   })
   .transform((c) => ({
     name: c.name,
@@ -293,6 +306,15 @@ export const projectConfigSchema = z
       stepTimeoutMinutes: c.limits['step-timeout-minutes'],
       revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
+    ...(c['github-issues'] === undefined
+      ? {}
+      : {
+          githubIssues: {
+            enabled: c['github-issues'].enabled,
+            label: c['github-issues'].label,
+            intervalMinutes: c['github-issues']['interval-minutes'],
+          },
+        }),
   }));
 
 export type ProjectConfig = z.output<typeof projectConfigSchema>;

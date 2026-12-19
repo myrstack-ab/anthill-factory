@@ -10,6 +10,8 @@ export interface NewTask {
   type: TaskType;
   project: string;
   source: string;
+  /** The GitHub issue the task comes from, `<owner>/<repo>#<number>` (FAC-35). */
+  issue?: string;
   description: string;
   /** Ids of the tasks this one comes after (FAC-30). */
   after?: string[];
@@ -65,6 +67,7 @@ const frontmatterSchema = z.object({
   after: z.array(z.string()).optional(),
   project: z.string(),
   source: z.string(),
+  issue: z.string().optional(),
 });
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
@@ -102,6 +105,7 @@ export function renderTask(task: Task): string {
       ...(task.after === undefined || task.after.length === 0 ? {} : { after: task.after }),
       project: task.project,
       source: task.source,
+      ...(task.issue === undefined ? {} : { issue: task.issue }),
     },
     { lineWidth: 0 },
   );
@@ -248,6 +252,7 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
         status: input.status ?? 'new',
         project: input.project,
         source: input.source,
+        ...(input.issue === undefined ? {} : { issue: input.issue }),
         description: input.description.trim(),
         ...(input.after !== undefined && input.after.length > 0 ? { after: input.after } : {}),
         acceptance: [],

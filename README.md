@@ -91,6 +91,25 @@ it needs no public URL.
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
 
+## GitHub issues
+
+Add a `github-issues` block to a project to take tasks from its GitHub issues:
+
+```yaml
+github-issues:
+  enabled: true
+  label: READY          # default READY
+  interval-minutes: 5   # default 5
+```
+
+GitHub has no websocket for issues and the factory has no public hostname, so `factory slack` **polls**: every
+`interval-minutes` it lists the open issues with the label. Each new one gets its own thread in the project's
+Slack channel and a task, which the judge then routes like any Slack task (one-shot, solution, …); updates and
+go/no-go requests appear in that thread. Then the factory adds the `SUBMITTED_TO_FACTORY` label to the issue and
+comments with what happens next. From then on the factory's task is the master: **later edits to the issue are not
+honored**. To import an issue again, remove `SUBMITTED_TO_FACTORY`. The GitHub CLI login of the host needs rights
+to create labels and to edit and comment on issues. At most 100 issues are read per poll.
+
 ## Adding a project
 
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
@@ -108,6 +127,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. The `solution` flow raises them to at least 50 files and 5000 lines. |
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
+| `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`

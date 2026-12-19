@@ -64,3 +64,24 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
   acceptance criteria.
+
+### GitHub issues trigger
+
+A project can also take its tasks from GitHub issues. The optional `github-issues` block of
+`projects/<name>.yml` (§8) turns it on; without the block nothing is polled.
+
+- **Polling, not webhooks.** GitHub has no websocket feed for issues and the factory has no public hostname,
+  so `factory slack` lists the repository's issues once per `interval-minutes` (default 5) for every project
+  with `github-issues.enabled`. Polls never overlap; a failed poll is logged and tried again at the next one.
+- **Label.** Only open issues with the configured `label` (default `READY`) are imported. An issue that already
+  carries `SUBMITTED_TO_FACTORY` is skipped; to submit it again, remove that label.
+- **Own thread.** For each new issue the factory posts a top-level message in the project's Slack channel. That
+  message is the task's thread, so updates, go/no-go requests, buttons and controller commands work as for any
+  task. The task is filed with that thread as `source` and `issue: <owner>/<repo>#<number>` (§5), then dispatched
+  and run through the same pipeline as a Slack-originated task: `judge` first, which picks the flow (§4.2).
+- **Label and comment.** After import the factory adds the `SUBMITTED_TO_FACTORY` label (creating it when missing)
+  and comments on the issue: the task id, what happens next (dispatched automatically, or waiting for someone
+  to start or approve it in the Slack thread), and that later edits to the issue will not be honored because the
+  factory backlog is the canonical record of the task. A failure to label or comment is logged and never loses the task.
+- **Local copy is master.** An issue is imported once (the task's `issue` field is the dedupe key); later changes
+  to the issue do not alter the task.

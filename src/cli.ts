@@ -26,6 +26,10 @@ import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 import { createTaskStore } from './tasks/store.js';
+import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
+import type { IssuePoller } from './intake/github-issues.js';
+import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues } from './git/issues.js';
+import { realTimers } from './watch/supervisor.js';
 import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
 
 const USAGE = `Usage:
@@ -344,6 +348,32 @@ async function slackCommand(args: string[]): Promise<number> {
   }, replay);
   out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
 
+  // GitHub issues sync (FAC-35): one poller per project that turns it on.
+  const pollers: IssuePoller[] = [];
+  for (const [name, project] of projects) {
+    const settings = project.githubIssues;
+    if (settings === undefined || !settings.enabled) continue;
+    const slackChannel = channelIds.find((id) => factory.slack.channels[id] === name);
+    if (slackChannel === undefined) continue;
+    const importer = createIssueImporter({
+      project,
+      channel: listener.channel,
+      tasks: createTaskStore(factory.home, factory.taskPrefix),
+      slackChannel,
+      issues: {
+        list: (repo, label) => listLabelledIssues(repo, label),
+        ensureLabel: (repo) => ensureSubmittedLabel(repo),
+        addLabel: (repo, number, label) => addIssueLabel(repo, number, label),
+        comment: (repo, number, body) => commentOnIssue(repo, number, body),
+      },
+      dispatch: submit,
+      dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+      log: logErr,
+    });
+    out(`polling GitHub issues of ${project.repo} (label ${settings.label}, every ${settings.intervalMinutes} min)`);
+    pollers.push(startIssuePolling(importer, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
+  }
+
   // Started by `factory watch` with an IPC channel (WATCH_SPEC.md §2).
   const parent = process.send === undefined ? undefined : process;
   void sendToParent({ type: 'ready' });
@@ -361,6 +391,7 @@ async function slackCommand(args: string[]): Promise<number> {
     out(
       `draining${listener.queue.pending > 0 ? ` — the run in flight finishes, queued mentions are deferred (${listener.queue.pending} running or queued)` : ''}`,
     );
+    for (const poller of pollers) await poller.stop();
     await listener.drain();
     const deferred = dispatcher.drain();
     for (const job of deferred) await appendDeferredTask(deferredTasksFile, job);
@@ -370,6 +401,7 @@ async function slackCommand(args: string[]): Promise<number> {
     await sendToParent({ type: 'drained' });
   } else {
     out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
+    for (const poller of pollers) await poller.stop();
     await listener.stop();
     await listener.queue.idle();
     await dispatcher.idle();

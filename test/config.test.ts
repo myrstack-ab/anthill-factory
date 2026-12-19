@@ -426,3 +426,27 @@ describe('agents.cache-ttl — the prompt cache lifetime (EVAL_SPEC.md A1b)', ()
     await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', `${FACTORY_YML}agents:\n  cache-ttl: 10m\n`)), 'agents.cache-ttl');
   });
 });
+
+describe('github-issues (FAC-35)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+
+  it('is off when the block is absent', async () => {
+    assert.equal((await load('')).githubIssues, undefined);
+  });
+
+  it('defaults the label to READY and the interval to 5 minutes', async () => {
+    assert.deepEqual((await load('github-issues:\n  enabled: true\n')).githubIssues, { enabled: true, label: 'READY', intervalMinutes: 5 });
+  });
+
+  it('keeps a custom label and interval', async () => {
+    const config = await load('github-issues:\n  enabled: true\n  label: factory-go\n  interval-minutes: 1\n');
+    assert.deepEqual(config.githubIssues, { enabled: true, label: 'factory-go', intervalMinutes: 1 });
+  });
+
+  it('rejects a missing enabled and an unknown key', async () => {
+    await assertInvalid(load('github-issues:\n  label: x\n'), 'github-issues');
+    await assertInvalid(load('github-issues:\n  enabled: true\n  webhook: yes\n'), 'github-issues');
+  });
+});

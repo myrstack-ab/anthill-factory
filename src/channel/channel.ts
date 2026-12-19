@@ -43,6 +43,8 @@ export interface Channel {
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   /** Posts the text with the files attached as one reply in the thread; resolves with the ts of that message. */
   postFiles(thread: ThreadRef, text: string, files: ChannelFile[], options?: PostOptions): Promise<{ ts: string }>;
+  /** Posts a top-level message that starts a new thread; resolves with that thread. Optional: only the Slack channel has it. */
+  open?(channel: string, text: string, options?: PostOptions): Promise<ThreadRef>;
   /** Replaces the text of a message the bot posted and drops its buttons. Optional: callers skip it when absent. */
   update?(thread: ThreadRef, ts: string, text: string, options?: PostOptions): Promise<void>;
 }
