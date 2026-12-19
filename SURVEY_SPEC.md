@@ -112,8 +112,8 @@ parent writes each task in the `Agent` call's `prompt`). Content:
 
 ### 3.2 The agent call
 
-- Step name `survey`, model `models.survey` (default `haiku`), access `read`, cwd the project clone
-  at `origin/<base>` (`cloneAtBase`), read roots the work directory, `readers: { model: readerModel }`.
+- Step name `survey`, model `models.survey` (default `haiku`), access `read`, cwd the task's own
+  `<home>/worktrees/<ID>-base` worktree at `origin/<base>` (`cloneAtBase`), read roots the work directory, `readers: { model: readerModel }`.
 - Prompt `src/prompts/survey.md` (§3.4), vars: project vars, task block, acceptance criteria block,
   the `context` slot (an attached document, `None.` when empty), `judgeNotes` (§6), `maxChars`.
 - Output schema `{ brief: string, note: string }`.

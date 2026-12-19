@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
-import { ensureClone, git, quoteArg } from '../git/workspace.js';
+import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
 import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
 import type { TaskUpdate } from '../tasks/store.js';
@@ -103,8 +105,17 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
     timeoutMs,
     ...(remote !== undefined ? { remote } : {}),
   });
-  await git(repo, `checkout --detach --force ${quoteArg(`origin/${ctx.project.base}`)}`, timeoutMs);
-  return repo;
+  // The task's own detached worktree: no step checks out the shared clone, so parallel runs never share a tree.
+  // A thread run with no task (a question) gets a worktree named for the mention; `investigate` removes it.
+  const owner = ctx.task?.id ?? `thread-${ctx.mentionTs ?? ctx.thread.threadTs}`;
+  const path = worktreePath(ctx.factory.home, owner, 'base');
+  const target = `origin/${ctx.project.base}`;
+  if (existsSync(join(path, '.git'))) {
+    await git(path, `checkout --detach --force ${quoteArg(target)}`, timeoutMs);
+  } else {
+    await createDetachedWorktree(repo, path, target);
+  }
+  return path;
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */

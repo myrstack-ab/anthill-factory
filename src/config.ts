@@ -32,6 +32,14 @@ export const WARM_MINUTES: Readonly<Record<CacheTtl, { default: number; max: num
   '1h': { default: 55, max: 59 },
 };
 
+/** The `dispatch` section of factory.yml: the limits of the task dispatcher. */
+export interface DispatchConfig {
+  concurrencyLimit: number;
+  pendingLimit: number;
+}
+export const DEFAULT_CONCURRENCY_LIMIT = 2;
+export const DEFAULT_PENDING_LIMIT = 5;
+
 export const factoryConfigSchema = z
   .strictObject({
     home: z.string().min(1).default('./data'),
@@ -91,6 +99,14 @@ export const factoryConfigSchema = z
         notify: z.string().min(1).optional(),
       })
       .optional(),
+    dispatch: z
+      .strictObject({
+        /** How many task runs execute at once. */
+        'concurrency-limit': z.number().int().min(1).default(DEFAULT_CONCURRENCY_LIMIT),
+        /** How many more jobs may wait (queued, or waiting for input); ongoing jobs <= concurrency + pending. */
+        'pending-limit': z.number().int().min(0).default(DEFAULT_PENDING_LIMIT),
+      })
+      .default({ 'concurrency-limit': DEFAULT_CONCURRENCY_LIMIT, 'pending-limit': DEFAULT_PENDING_LIMIT }),
     web: z
       .strictObject({
         /** The address the web server listens on. */
@@ -108,6 +124,7 @@ export const factoryConfigSchema = z
       models: typeof c.models;
       dryRun: boolean;
       agents?: AgentsConfig;
+      dispatch?: DispatchConfig;
       watch?: WatchConfig;
       web?: WebConfig;
     } = {
@@ -121,6 +138,7 @@ export const factoryConfigSchema = z
         cacheTtl: c.agents['cache-ttl'],
         warmMinutes: c.agents['warm-minutes'] ?? WARM_MINUTES[c.agents['cache-ttl']].default,
       },
+      dispatch: { concurrencyLimit: c.dispatch['concurrency-limit'], pendingLimit: c.dispatch['pending-limit'] },
     };
     if (c.watch !== undefined) {
       config.watch = {
@@ -183,6 +201,11 @@ export interface WatchConfig {
 
 /** The default upstream check interval of `factory watch`. */
 export const DEFAULT_WATCH_INTERVAL_MINUTES = 5;
+
+/** The dispatcher limits of a factory config, with the defaults for an absent `dispatch` section. */
+export function dispatchOf(config: Pick<FactoryConfig, 'dispatch'>): DispatchConfig {
+  return config.dispatch ?? { concurrencyLimit: DEFAULT_CONCURRENCY_LIMIT, pendingLimit: DEFAULT_PENDING_LIMIT };
+}
 
 /** `home` is an absolute path once loaded with `loadFactoryConfig`. */
 export type FactoryConfig = z.output<typeof factoryConfigSchema>;

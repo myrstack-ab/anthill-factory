@@ -421,6 +421,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
     assert.equal(normPath(at(seen, 0).cwd), normPath(worktreeOf(flow.fx)));
     assert.equal(at(seen, 0).existed, true);
     assert.equal(existsSync(worktreeOf(flow.fx)), false);
+    assert.equal(existsSync(worktreePath(flow.fx.home, flow.task.id, 'base')), false, 'the read-only -base worktree is removed when the run ends');
     assert.equal(existsSync(`${worktreeOf(flow.fx)}-prove`), false);
   });
 
@@ -450,9 +451,9 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('each agent request carries the access, working directory, model and transcript path of its step (spec §9)', () => {
     const dir = flow.run.runDir ?? '';
     const expected = [
-      { step: 'judge', access: 'read', cwd: repoPath(flow.fx.home, 'fake'), model: 'model-judge' },
+      { step: 'judge', access: 'read', cwd: worktreePath(flow.fx.home, flow.task.id, 'base'), model: 'model-judge' },
       // `models.plan` is not configured: the default (FACTORY_SPEC §8).
-      { step: 'plan', access: 'files', cwd: repoPath(flow.fx.home, 'fake'), model: 'opus' },
+      { step: 'plan', access: 'files', cwd: worktreePath(flow.fx.home, flow.task.id, 'base'), model: 'opus' },
       { step: 'implement', access: 'write', cwd: worktreeOf(flow.fx), model: 'model-implement' },
       { step: 'review', access: 'read', cwd: worktreeOf(flow.fx), model: 'model-review' },
     ];

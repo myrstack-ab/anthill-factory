@@ -302,6 +302,8 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     const expected = worktreePath(home, taskId, run.n);
     if (existsSync(expected)) paths.add(expected);
   }
+  const readOnly = worktreePath(home, taskId, 'base');
+  if (existsSync(readOnly)) paths.add(readOnly);
   for (const path of paths) {
     await attempt('remove worktree', () => removeWorktree(repoPath(home, deps.project.name), path));
   }

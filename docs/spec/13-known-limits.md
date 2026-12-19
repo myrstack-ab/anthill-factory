@@ -26,6 +26,10 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records
   them in the deferred-mentions file instead.
+- **Dispatcher state.** Queued and waiting jobs are in memory only: a restart
+  forgets the waiting set (a resumed waiting task counts as a new job), and a
+  crash loses the queue (task files remain; mention again). If every ongoing
+  job waits for input nothing starts: a deadlock until someone answers.
 - **Pull request follow-up.** Nothing watches CI or the merge: a task stays
   `validation` until a person changes it.
 - **Detail lines.** Each line of an abort detail in a thread message is cut at

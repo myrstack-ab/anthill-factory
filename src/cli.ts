@@ -1,4 +1,6 @@
 #!/usr/bin/env -S npx tsx
+import { createDispatcher, appendDeferredTask, deferredTasksPath, takeDeferredTasks } from './dispatch/dispatcher.js';
+import type { SubmitOutcome, TaskJob } from './dispatch/dispatcher.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -18,7 +20,7 @@ import {
 } from './channel/slack.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
-import { cacheTtlOf, ConfigError, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
+import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
 import type { ProjectConfig } from './config.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
@@ -212,6 +214,7 @@ async function runCommand(args: string[]): Promise<number> {
 function runLine(mention: Mention, result: ThreadRunResult): string {
   const { ending } = result;
   const parts = [`thread ${ending.kind}${ending.kind === 'completed' ? '' : ` at ${ending.step} — ${ending.reason}`}`];
+  for (const d of result.dispatched) parts.push(`${d.taskId} ${d.outcome}`);
   for (const task of result.tasks) {
     const e = task.ending;
     parts.push(`${task.taskId} ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [${task.status}]`);
@@ -266,6 +269,30 @@ async function slackCommand(args: string[]): Promise<number> {
     pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents }));
   }
 
+  const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);
+  const limits = dispatchOf(factory);
+  const dispatcher = createDispatcher({
+    limits: { concurrency: limits.concurrencyLimit, pending: limits.pendingLimit },
+    async run(job) {
+      const name = factory.slack.channels[job.thread.channel];
+      const pipeline = name === undefined ? undefined : pipelines.get(name);
+      if (pipeline === undefined) throw new Error(`no project for channel ${job.thread.channel}`);
+      return pipeline.taskPipeline.run(job.taskId, job.thread, job.options);
+    },
+    onFinished(job, result) {
+      const e = result.ending;
+      out(`task ${job.taskId} ${e.kind}${e.kind === 'completed' ? '' : ` at ${e.step} — ${e.reason}`} [${result.status}]`);
+    },
+    onError: (err) => logErr(`task run failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`),
+  });
+  const submit = (job: TaskJob): SubmitOutcome => dispatcher.submit(job);
+
+  // Task jobs a drained predecessor deferred: submitted before new arrivals.
+  const deferredTasksFile = deferredTasksPath(factory.home);
+  const deferredJobs = await takeDeferredTasks(deferredTasksFile, logErr);
+  for (const job of deferredJobs) submit(job);
+  if (deferredJobs.length > 0) out(`resubmitted ${deferredJobs.length} deferred task(s)`);
+
   // Mentions a drained predecessor recorded (WATCH_SPEC.md §3): queued ahead of new arrivals.
   const deferredFile = deferredMentionsPath(factory.home);
   const replay = await takeDeferredMentions(deferredFile, (line) => console.error(`${new Date().toISOString()} ${line}`));
@@ -289,7 +316,11 @@ async function slackCommand(args: string[]): Promise<number> {
       const name = factory.slack.channels[mention.thread.channel];
       const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
-      const result = await pipeline.run(mention.thread, { runTs: mention.messageTs });
+      const result = await pipeline.run(mention.thread, {
+        runTs: mention.messageTs,
+        dispatch: submit,
+        dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+      });
       out(runLine(mention, result));
     },
   }, replay);
@@ -312,12 +343,17 @@ async function slackCommand(args: string[]): Promise<number> {
       `draining${listener.queue.pending > 0 ? ` — the run in flight finishes, queued mentions are deferred (${listener.queue.pending} running or queued)` : ''}`,
     );
     await listener.drain();
+    const deferred = dispatcher.drain();
+    for (const job of deferred) await appendDeferredTask(deferredTasksFile, job);
+    if (deferred.length > 0) out(`deferred ${deferred.length} queued task(s) → ${deferredTasksFile}`);
+    await dispatcher.idle();
     out('drained');
     await sendToParent({ type: 'drained' });
   } else {
     out(`stopping${listener.queue.pending > 0 ? ` — ${listener.queue.pending} mention(s) still running or queued` : ''}`);
     await listener.stop();
     await listener.queue.idle();
+    await dispatcher.idle();
   }
   if (process.connected) process.disconnect?.();
   return 0;
