@@ -45,6 +45,21 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - When the `controller` needs an answer it asks in the thread and starts
   nothing. A later mention in that thread that the router takes as the answer
   goes back to it; a mention classified as anything else drops the question.
+- **Buttons (FAC-33).** The plan sign-off (a second message after the spec upload, because
+  `files.uploadV2` takes no blocks) carries **Go** and **Abandon**; the shutdown question carries
+  **Confirm shutdown** and **Cancel**. A click is a Bolt `block_actions` payload delivered over the
+  Socket Mode connection once `interactivity.is_enabled` is true in the app manifest: no request URL,
+  no new scope (`chat:write` covers `chat.postMessage` with blocks and `chat.update`) and no new
+  event. The listener acks within 3 s, then queues the click in the same queue as the mentions, so a
+  click never races a run. Action ids are in the `factory.` namespace; a click in a channel that is
+  not configured is ignored, and a replayed `action_ts` is deduped. The click is handled by plain
+  code (no agent): only the task's requester (plan) or the person who asked (shutdown) may click;
+  another user's click does nothing. A click on an answered or stale question replaces the message
+  with a note. The message is replaced with the outcome (`chat.update`), which removes the buttons.
+  A click during a drain is dropped and the buttons stay. The text replies remain a working
+  fallback, and the only way to ask for changes. **Manual manifest update** for an existing app: set
+  `interactivity.is_enabled: true` (App Manifest, or Interactivity & Shortcuts → On), save, restart
+  `factory watch`; see README *Slack setup*.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and

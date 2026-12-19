@@ -63,7 +63,7 @@ src/
   web/cli.ts            the entry point the watch spawns for it
 test/                   mirrors src/; fixture.ts builds a temp remote repo, a fake
                         project and a scripted AgentRunner
-slack-app-manifest.yml  the Slack app definition
+slack-app-manifest.yml  the Slack app definition (Socket Mode, interactivity on for buttons)
 README.md               setup and commands
 ```
 

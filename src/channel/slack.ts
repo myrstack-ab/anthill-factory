@@ -108,7 +108,7 @@ export function restoreMentions(neutralised: string, mentions: readonly string[]
 export interface SlackWebApi {
   reactions: Pick<webApi.WebClient['reactions'], 'add'>;
   conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
-  chat: Pick<webApi.WebClient['chat'], 'postMessage'>;
+  chat: Pick<webApi.WebClient['chat'], 'postMessage' | 'update'>;
   auth: Pick<webApi.WebClient['auth'], 'test'>;
   files: Pick<webApi.WebClient['files'], 'uploadV2'>;
 }
@@ -229,10 +229,29 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
 
   async function post(thread: ThreadRef, text: string, options: PostOptions = {}): Promise<{ ts: string }> {
     const before = clockTs();
+    const body = outgoing(text, options);
+    const buttons = options.buttons ?? [];
     const result = await client.chat.postMessage({
       channel: thread.channel,
       thread_ts: thread.threadTs,
-      text: outgoing(text, options),
+      text: body,
+      ...(buttons.length === 0
+        ? {}
+        : {
+            blocks: [
+              { type: 'section', text: { type: 'mrkdwn', text: body } },
+              {
+                type: 'actions',
+                elements: buttons.map((b) => ({
+                  type: 'button',
+                  action_id: b.actionId,
+                  text: { type: 'plain_text', text: b.label },
+                  ...(b.value === undefined ? {} : { value: b.value }),
+                  ...(b.style === undefined ? {} : { style: b.style }),
+                })),
+              },
+            ],
+          }),
       link_names: false,
       unfurl_links: false,
       unfurl_media: false,
@@ -279,6 +298,16 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     },
 
     post,
+
+    async update(thread: ThreadRef, ts: string, text: string, options: PostOptions = {}): Promise<void> {
+      const body = outgoing(text, options);
+      await client.chat.update({
+        channel: thread.channel,
+        ts,
+        text: body,
+        blocks: [{ type: 'section', text: { type: 'mrkdwn', text: body } }],
+      });
+    },
 
     async postFiles(thread: ThreadRef, text: string, files: ChannelFile[], options: PostOptions = {}): Promise<{ ts: string }> {
       if (files.length === 0) return post(thread, text, options);
@@ -336,6 +365,46 @@ export function mentionFrom(event: MentionEvent, channels: ReadonlySet<string>):
     thread: { channel: event.channel, threadTs: event.thread_ts ?? event.ts },
     messageTs: event.ts,
     user: event.user ?? 'unknown',
+  };
+}
+
+/** One button click (`block_actions`) the listener accepted. */
+export interface ButtonClick {
+  thread: ThreadRef;
+  /** The ts of the message the button is on. */
+  messageTs: string;
+  actionId: string;
+  value: string;
+  /** The user id of the clicker. */
+  user: string;
+  actionTs: string;
+}
+
+/** The action ids of the factory's buttons start with this. */
+export const ACTION_NAMESPACE = 'factory.';
+
+/** The click in a `block_actions` body, or undefined for a channel not in `channels` or an action outside the namespace. */
+export function clickFrom(body: unknown, channels: ReadonlySet<string>): ButtonClick | undefined {
+  const b = body as {
+    channel?: { id?: string };
+    container?: { message_ts?: string; thread_ts?: string };
+    message?: { ts?: string; thread_ts?: string };
+    user?: { id?: string };
+    actions?: { action_id?: string; value?: string; action_ts?: string }[];
+  } | null;
+  const channel = b?.channel?.id ?? undefined;
+  const action = b?.actions?.[0];
+  const messageTs = b?.container?.message_ts ?? b?.message?.ts;
+  if (channel === undefined || !channels.has(channel)) return undefined;
+  if (action?.action_id === undefined || !action.action_id.startsWith(ACTION_NAMESPACE)) return undefined;
+  if (messageTs === undefined) return undefined;
+  return {
+    thread: { channel, threadTs: b?.message?.thread_ts ?? b?.container?.thread_ts ?? messageTs },
+    messageTs,
+    actionId: action.action_id,
+    value: action.value ?? '',
+    user: b?.user?.id ?? 'unknown',
+    actionTs: action.action_ts ?? messageTs,
   };
 }
 
@@ -412,6 +481,8 @@ export interface MentionHandlers {
    * that was queued and not started or that arrived during the drain. A rejection is logged.
    */
   onDeferred?: (mention: Mention) => Promise<void>;
+  /** Called from the queue for a button click, in order with the mentions. A rejection is logged. While draining the click is dropped (the buttons stay). */
+  onClick?: (click: ButtonClick) => Promise<void>;
 }
 
 /** Mention ids remembered to drop an event Slack delivers twice. */
@@ -425,6 +496,8 @@ function describe(err: unknown): string {
 export interface MentionIntake {
   /** One `app_mention` event: ignored outside the channels or when already seen; else acknowledged and queued. */
   receive(event: MentionEvent): Promise<void>;
+  /** One `block_actions` body: ignored outside the channels, outside the namespace or when already seen; else queued. */
+  click(body: unknown): Promise<void>;
   /** Queues mentions (already acknowledged earlier) in order, without `onReceived`. */
   replay(mentions: readonly Mention[]): void;
   /** Drains the queue: the job in flight finishes, the rest go to `onDeferred`; resolves when the queue is idle. */
@@ -475,6 +548,17 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
         }
       }
       enqueue(mention);
+    },
+
+    async click(body) {
+      const click = clickFrom(body, channels);
+      if (click === undefined || handlers.onClick === undefined) return;
+      const key = `click/${click.thread.channel}/${click.actionTs}`;
+      if (!remember(key)) return;
+      queue.push(
+        () => handlers.onClick!(click),
+        () => log(`slack: click ${click.actionId} on ${click.messageTs} dropped while draining; the buttons stay`),
+      );
     },
 
     replay(mentions) {
@@ -624,6 +708,10 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
       intake = started;
       app.event('app_mention', async ({ event }) => {
         await started.receive(event);
+      });
+      app.action({ type: 'block_actions', action_id: /^factory\./ }, async ({ ack, body }) => {
+        await ack();
+        await started.click(body);
       });
       await app.init();
       // Initialised: the Web API client works. No event arrives before `app.start`.

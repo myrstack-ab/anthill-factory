@@ -1,4 +1,7 @@
 import type { ThreadRef } from '../channel/channel.js';
+import type { ButtonClick } from '../channel/slack.js';
+import { handleButton } from './buttons.js';
+import type { ButtonOutcome } from './buttons.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import { factoryCommit } from '../runs/factory-commit.js';
 import type { FactoryArtifact } from '../runs/factory-commit.js';
@@ -135,6 +138,8 @@ export interface ThreadPipeline {
   taskPipeline: TaskPipeline;
   /** Runs the thread pipeline, posts its outcome, then runs every filed task and every task of the thread due a new run. It never throws. */
   run(thread: ThreadRef, options?: ThreadRunOptions): Promise<ThreadRunResult>;
+  /** Handles a button click with plain code (no agent); see `handleButton`. */
+  click(click: ButtonClick, options?: Pick<ThreadRunOptions, 'dispatch' | 'dispatchState'>): Promise<ButtonOutcome>;
 }
 
 /**
@@ -154,6 +159,7 @@ export function createThreadPipeline(
   return {
     steps,
     taskPipeline,
+    click: (click, options = {}) => handleButton(deps, click, { ...options, taskPipeline }),
     async run(threadRef: ThreadRef, options: ThreadRunOptions = {}): Promise<ThreadRunResult> {
       const thread: ThreadRef = { channel: threadRef.channel, threadTs: threadRef.threadTs };
       const errors: string[] = [];

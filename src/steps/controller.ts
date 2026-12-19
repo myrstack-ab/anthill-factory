@@ -1,3 +1,4 @@
+import { shutdownButtons } from '../channel/buttons.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
@@ -196,7 +197,7 @@ export interface ControllerOptions {
 }
 
 export const SHUTDOWN_QUESTION =
-  'Are you sure you want to shut down the factory watch process completely? Reply "yes" and mention me in this thread to confirm. Any other reply cancels.';
+  'Are you sure you want to shut down the factory watch process completely? Click Confirm, or reply "yes" and mention me in this thread. Any other reply cancels.';
 
 /** The task `raw` names in this project, or the error text. Normalising the key rules out paths. */
 async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | { error: string }> {
@@ -515,7 +516,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     async () => {
       if (options.shutdown === undefined) return fail('this factory is not running under the watch listener; there is nothing to shut down');
       await writeShutdown(ctx.factory.home, ctx.thread, { requestedBy: session.requestedBy, askedAt: new Date().toISOString() });
-      await ctx.channel.post(ctx.thread, SHUTDOWN_QUESTION);
+      await ctx.channel.post(ctx.thread, SHUTDOWN_QUESTION, { buttons: shutdownButtons() });
       return ok('The confirmation question is posted. Nothing is shut down until the person replies "yes". Finish with outcome done and a short reply.');
     },
   );

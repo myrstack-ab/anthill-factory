@@ -54,6 +54,15 @@ Token Scopes** (or paste the current manifest under **App Manifest**), then **In
 Reinstall to Workspace**. If the **Bot User OAuth Token** shown afterwards differs, update
 `SLACK_BOT_TOKEN` in `.env`.
 
+**Buttons (interactivity).** The plan sign-off and the shutdown question carry buttons (**Go** /
+**Abandon**, **Confirm shutdown** / **Cancel**). Clicks reach the bot over the same Socket Mode
+connection, so no request URL is needed, and no scope is added. An app created from an older
+manifest must turn interactivity on once: api.slack.com/apps → your app → **App Manifest** → set
+`settings: interactivity: is_enabled: true` (as in `slack-app-manifest.yml`) → **Save**, or
+**Interactivity & Shortcuts** → switch **On**. Slack should not ask for a reinstall; if it does,
+reinstall. Then restart `factory watch`. Until this is done a click shows Slack's own error; the
+text replies keep working.
+
 The bot acts only on a mention in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.
 
@@ -241,6 +250,13 @@ What to know:
 - Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. Closing also refuses `validation` and `done` tasks. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
 
 ## Plan, sketches and sign-off
+
+The plan message is followed by a short message with **Go** and **Abandon** buttons. Only the task's
+requester's click counts (anyone, when the requester is unknown). **Go** approves the plan and starts
+the task, **Abandon** closes it as `discarded`; the buttons are then replaced by the outcome. No
+model call is made for a click. Typing *go*, *no-go* or a change request still works, and is the only
+way to ask for changes. The shutdown question has **Confirm shutdown** and **Cancel** buttons the
+same way (only the person who asked may click); replying "yes" with a mention still works.
 
 Before the plan, the `survey` step maps the code the task touches — files, interfaces, data, tests,
 conventions and docs, with `path:line` references — into the task's brief, delegating the reading to

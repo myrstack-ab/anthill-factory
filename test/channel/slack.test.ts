@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ThreadRef } from '../../src/channel/channel.js';
-import { createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
+import { clickFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
 import type { SlackWebApi } from '../../src/channel/slack.js';
 import { taskEndingMessage } from '../../src/pipeline/task.js';
 
@@ -41,6 +41,8 @@ interface FakeSlack {
   replies: RepliesCall[];
   /** Every `chat.postMessage` call, in order. */
   posted: PostCall[];
+  /** Every `chat.update` call, in order. */
+  updated: Record<string, unknown>[];
   /** How many times `auth.test` was called. */
   authCalls(): number;
 }
@@ -71,6 +73,7 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
   let authCalls = 0;
   const replies: RepliesCall[] = [];
   const posted: PostCall[] = [];
+  const updated: Record<string, unknown>[] = [];
 
   const client = {
     auth: {
@@ -96,6 +99,10 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
         posted.push({ ...args });
         return { ok: true };
       },
+      async update(args: Record<string, unknown>) {
+        updated.push({ ...args });
+        return { ok: true };
+      },
     },
     reactions: {
       async add() {
@@ -104,7 +111,7 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
     },
   };
 
-  return { client: client as unknown as SlackWebApi, replies, posted, authCalls: () => authCalls };
+  return { client: client as unknown as SlackWebApi, replies, posted, updated, authCalls: () => authCalls };
 }
 
 const HUMAN_1: FakeMessage = { ts: '1734251000.001200', user: 'U1', text: 'The greeting should address the whole world.' };
@@ -417,5 +424,72 @@ describe('Slack channel — the mentions a post may ping (FACTORY_SPEC §4.5 sig
     const slack = fakeSlack();
     await createSlackChannel(slack.client).post(THREAD, '<@U0REQ1> hi');
     assert.equal(slack.posted[0]?.text, '&lt;@U0REQ1&gt; hi');
+  });
+});
+
+describe('Slack channel — buttons (FAC-33)', () => {
+  const BUTTONS = [
+    { actionId: 'factory.plan.go', label: 'Go', value: 'v', style: 'primary' as const },
+    { actionId: 'factory.plan.abandon', label: 'Abandon', value: 'v', style: 'danger' as const },
+  ];
+
+  it('post with buttons sends a section and an actions block with distinct action ids, and keeps the text', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, 'FAC-1: sign off', { buttons: BUTTONS });
+    const call = slack.posted[0] as unknown as { text: string; blocks: { type: string; elements?: { action_id: string; text: { text: string } }[] }[] };
+    assert.equal(call.text, 'FAC-1: sign off');
+    assert.deepEqual(call.blocks.map((b) => b.type), ['section', 'actions']);
+    assert.deepEqual(call.blocks[1]!.elements!.map((e) => [e.action_id, e.text.text]), [['factory.plan.go', 'Go'], ['factory.plan.abandon', 'Abandon']]);
+  });
+
+  it('post without buttons sends no blocks', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).post(THREAD, 'hi');
+    assert.equal('blocks' in (slack.posted[0] as object), false);
+  });
+
+  it('update replaces the text and sends the section only', async () => {
+    const slack = fakeSlack();
+    await createSlackChannel(slack.client).update!(THREAD, '1.2', 'done');
+    const call = slack.updated[0] as { channel: string; ts: string; text: string; blocks: { type: string }[] };
+    assert.deepEqual([call.channel, call.ts, call.text], [THREAD.channel, '1.2', 'done']);
+    assert.deepEqual(call.blocks.map((b) => b.type), ['section']);
+  });
+
+  const body = (channel: string, actionId: string) => ({
+    channel: { id: channel },
+    container: { message_ts: '5.5' },
+    message: { ts: '5.5', thread_ts: '1.1' },
+    user: { id: 'U1' },
+    actions: [{ action_id: actionId, value: 'x', action_ts: '9.9' }],
+  });
+
+  it('clickFrom parses a block_actions body; ignores other channels and other action ids', () => {
+    const channels = new Set([THREAD.channel]);
+    assert.deepEqual(clickFrom(body(THREAD.channel, 'factory.plan.go'), channels), {
+      thread: { channel: THREAD.channel, threadTs: '1.1' },
+      messageTs: '5.5',
+      actionId: 'factory.plan.go',
+      value: 'x',
+      user: 'U1',
+      actionTs: '9.9',
+    });
+    assert.equal(clickFrom(body('C0OTHER', 'factory.plan.go'), channels), undefined);
+    assert.equal(clickFrom(body(THREAD.channel, 'other.thing'), channels), undefined);
+  });
+
+  it('the intake queues a click once per action_ts', async () => {
+    const queue = createMentionQueue(() => undefined);
+    const seen: string[] = [];
+    const intake = createMentionIntake({
+      channels: [THREAD.channel],
+      queue,
+      handlers: { onMention: async () => undefined, onClick: async (c) => void seen.push(c.actionId) },
+      log: () => undefined,
+    });
+    await intake.click(body(THREAD.channel, 'factory.plan.go'));
+    await intake.click(body(THREAD.channel, 'factory.plan.go'));
+    await queue.idle();
+    assert.deepEqual(seen, ['factory.plan.go']);
   });
 });
