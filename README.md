@@ -201,7 +201,7 @@ thread and the data files of its tasks and runs, with the factory commit each ru
 package, and a read-only opus agent (with opus reader agents, `Read`, `Glob`, `Grep` and read-only `git`;
 no shell, no Slack) diagnoses the problem against the factory's current code. The bot posts the
 diagnosis, its evidence and suggested next steps in the thread; the message opens with a `Status:` line
-saying whether a fix was proposed and what is happening to its task (just filed, queued, being worked on, done and so on). When the evidence points to one cause in
+saying whether a fix was proposed and what is happening to its task (just filed and queued to run, queued, being worked on, done and so on). When the evidence points to one cause in
 the factory and a concrete change removes it, the step also files that change as an ordinary task, which
 runs like any other change: the judge decides its criteria, flow and whether it runs automatically. See
 [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md).
