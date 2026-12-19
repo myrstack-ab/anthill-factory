@@ -26,7 +26,7 @@ export interface RunOrder {
 }
 
 /** The agent steps whose model an order may change, and the models it may name. */
-export const OVERRIDABLE_MODEL_STEPS = ['judge', 'plan', 'sketch', 'implement', 'review', 'investigate', 'factory-debug'] as const;
+export const OVERRIDABLE_MODEL_STEPS = ['judge', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate', 'factory-debug'] as const;
 export const OVERRIDE_MODELS = ['haiku', 'sonnet', 'opus'] as const;
 
 const model = z.enum(OVERRIDE_MODELS).optional();
@@ -39,7 +39,7 @@ export const overridesSchema = z.strictObject({
   stepTimeoutMinutes: z.number().min(1).max(120).optional().describe('Time limit of one step in minutes (1-120).'),
   revisionRounds: z.number().int().min(1).max(10).optional().describe('How many rounds a plan or sketch sign-off may take (1-10).'),
   models: z
-    .strictObject({ judge: model, plan: model, sketch: model, implement: model, review: model, investigate: model })
+    .strictObject({ judge: model, plan: model, sketch: model, implement: model, revise: model, review: model, investigate: model })
     .optional()
     .describe('The model of an agent step.'),
 });

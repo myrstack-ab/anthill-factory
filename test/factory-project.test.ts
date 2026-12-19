@@ -21,7 +21,7 @@ describe('factory-only features (isFactory)', () => {
   it('flowsFor lists factory-debug only for the factory', () => {
     assert.deepEqual(FACTORY_ONLY_FLOWS, ['factory-debug']);
     assert.deepEqual(flowsFor(true), [...FLOW_NAMES]);
-    assert.deepEqual(flowsFor(false), ['one-shot', 'solution', 'investigate']);
+    assert.deepEqual(flowsFor(false), ['one-shot', 'solution', 'investigate', 'revision']);
   });
 
   it('flowRefusal refuses a factory-only flow elsewhere, without naming the factory', () => {

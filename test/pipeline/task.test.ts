@@ -171,10 +171,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, factory-debug, implement, gates, prove, review, open-pr, report', () => {
+  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, factory-debug, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'factory-debug', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'investigate'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'factory-debug', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -200,7 +200,8 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
       'judge survey plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
-    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && name !== 'factory-debug'));
+    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && name !== 'factory-debug' && !(FLOWS.revision.includes(name) && name !== 'judge')));
+    assert.equal(names('revision'), 'judge pr-checkout revise revision-checks push-revision');
     assert.equal(names('factory-debug'), 'judge prepare factory-debug gates prove review open-pr report');
     assert.equal(names('investigate'), 'judge investigate');
     assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);

@@ -25,6 +25,7 @@ models:                # model per agent step
   sign-off: haiku      # optional, default haiku (both sign-off gates)
   router: haiku        # optional, default haiku (the request router, §4.2)
   controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
+  revise: sonnet       # optional, default sonnet (the revision flow's agent, §4.2)
   factory-debug: opus  # optional, default opus (the factory-debug step and its readers, §4.2; anthill-factory only)
   reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
 dry-run: false         # true: open-pr writes the report and skips push and PR

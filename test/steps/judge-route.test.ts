@@ -451,3 +451,72 @@ describe('judge — the factory-debug flow, anthill-factory only (FAC-23)', () =
     assert.doesNotMatch(without, /factory-debug/);
   });
 });
+
+describe('judge — the revision flow (FAC-24)', () => {
+  const answer = (name: string, auto = true): AgentScript =>
+    okResult({
+      auto,
+      reason: `Judged ${name}.`,
+      criteria: [{ method: 'inspect', text: 'REPLACED-CRITERION' }],
+      description: 'REPLACED-DESCRIPTION',
+      plan: { sketch: 'options', reason: 'r' },
+      flow: { name, reason: `FLOW-${name}` },
+    });
+  const withPr = async (ctx: TaskRunContext): Promise<void> => {
+    await ctx.run.write('pr', { url: 'https://github.com/owner/fake/pull/7' });
+  };
+  const shipped: TaskUpdate = { status: 'validation', auto: true, flow: 'solution', sketch: 'none' };
+
+  it('judgeSchema accepts revision and the prompt describes it', async () => {
+    const parsed = judgeSchema.safeParse({ auto: true, reason: 'r', criteria: [], plan: { sketch: 'none', reason: 'r' }, flow: { name: 'revision', reason: 'r' } });
+    assert.equal(parsed.success, true);
+    assert.match(await readFile(new URL('../../src/prompts/judge.md', import.meta.url), 'utf8'), /`revision`/);
+  });
+
+  it('flowDecision: with a pull request revision is written over a decided flow, any other answer writes nothing', () => {
+    const task = { status: 'validation', flow: 'solution' } as const;
+    assert.deepEqual(flowDecision(task, { name: 'revision', reason: 'Fix it.' }, 'none', 'u'), { flow: 'revision', reason: 'Fix it.' });
+    assert.equal(flowDecision(task, { name: 'solution', reason: 'x' }, 'none', 'u'), undefined);
+    assert.deepEqual(flowDecision({}, { name: 'revision', reason: 'x' }, 'none'), { flow: 'solution', reason: 'no open pull request to revise' });
+  });
+
+  it('planFieldsText names the open pull request and leaves revision out of the size limits', () => {
+    const text = planFieldsText({}, { files: 5, lines: 50 }, false, 'https://github.com/owner/fake/pull/7');
+    assert.match(text, /open pull request https:\/\/github\.com\/owner\/fake\/pull\/7. Answer `revision`/);
+    assert.doesNotMatch(text, /- revision: at most/);
+  });
+
+  it('a shipped task is sent to revision: criteria, description and status stay, the flow is recorded', async () => {
+    const run = await runJudge(answer('revision'), shipped, withPr);
+    assert.deepEqual(run.result, { kind: 'continue' });
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.flow, 'revision');
+    assert.equal(stored.status, 'validation');
+    assert.equal(stored.description, 'The empty state shows nothing.');
+    assert.equal(stored.acceptance.some((c) => c.text === 'REPLACED-CRITERION'), false);
+    assert.match(run.agents.callsTo('judge')[0]?.prompt ?? '', /open pull request https:\/\/github\.com\/owner\/fake\/pull\/7/);
+  });
+
+  it('a shipped task the judge sends to another flow stops with status validation and is left as it was', async () => {
+    const run = await runJudge(answer('solution'), shipped, withPr);
+    assert.equal(run.result.kind, 'stop');
+    const stopped = run.result as { reason: string; status?: string };
+    assert.equal(stopped.status, 'validation');
+    assert.match(stopped.reason, /has an open pull request; only the revision flow runs on it — Judged solution\./);
+    const stored = await fx.tasks.read(run.ctx.task.id);
+    assert.equal(stored.flow, 'solution');
+    assert.equal(stored.status, 'validation');
+  });
+
+  it('auto: no on a revision stops with status validation', async () => {
+    const run = await runJudge(answer('revision', false), shipped, withPr);
+    assert.equal(run.result.kind, 'stop');
+    assert.equal((run.result as { status?: string }).status, 'validation');
+    assert.equal((await fx.tasks.read(run.ctx.task.id)).status, 'validation');
+  });
+
+  it('a task with no pull request that is answered revision runs solution', async () => {
+    const run = await runJudge(answer('revision'));
+    assert.equal((await fx.tasks.read(run.ctx.task.id)).flow, 'solution');
+  });
+});

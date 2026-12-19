@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.js';
 import type { ExecResult } from '../exec.js';
@@ -305,4 +305,89 @@ export function changedLines(files: ChangedFile[]): number {
 function unquotePath(path: string): string {
   if (!(path.startsWith('"') && path.endsWith('"') && path.length >= 2)) return path;
   return path.slice(1, -1).replace(/\\(["\\tn])/g, (_, c: string) => (c === 't' ? '\t' : c === 'n' ? '\n' : c));
+}
+
+// ---- Pull request branches (FAC-24) ----
+
+/** `git fetch origin <branches>` in the clone, so `origin/<branch>` is current. */
+export async function fetchBranches(repo: string, branches: readonly string[], timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
+  await withRepoLock(repo, () => git(repo, `fetch origin ${branches.map(quoteArg).join(' ')}`, timeoutMs));
+}
+
+export interface CreatePrWorktreeOptions {
+  repo: string;
+  path: string;
+  /** The pull request's head branch; an existing local branch of that name is reset to `start`. */
+  branch: string;
+  /** The commit or remote branch the worktree starts at, e.g. `origin/<branch>`. */
+  start: string;
+}
+
+/** Creates a worktree on an existing remote branch: `worktree add -B <branch> <path> <start>`. */
+export async function createPrWorktree(options: CreatePrWorktreeOptions): Promise<Workspace> {
+  const { repo, path, branch, start } = options;
+  const baseSha = await revParse(repo, start);
+  await removeWorktree(repo, path);
+  await mkdir(dirname(path), { recursive: true });
+  await withRepoLock(repo, () => git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`));
+  return { path, branch, baseSha };
+}
+
+/** The paths with an unresolved merge conflict. */
+export async function unmergedPaths(worktree: string): Promise<string[]> {
+  const out = await git(worktree, '-c core.quotepath=false diff --name-only --diff-filter=U');
+  return out.split(/\r?\n/).filter((line) => line !== '');
+}
+
+/** True when `git status --porcelain` lists nothing. */
+export async function isClean(worktree: string): Promise<boolean> {
+  return (await git(worktree, 'status --porcelain')).trim() === '';
+}
+
+/**
+ * `path:line` of each conflict-marker line (`<<<<<<< ` or `>>>>>>> `) in the files that differ from
+ * `baseSha` in the working tree: tracked and unmerged files, and new ones.
+ */
+export async function conflictMarkers(worktree: string, baseSha: string): Promise<string[]> {
+  const flags = '-c core.quotepath=false';
+  const changed = await git(worktree, `${flags} diff --name-only --diff-filter=AMU ${baseSha}`);
+  const untracked = await git(worktree, `${flags} ls-files --others --exclude-standard`);
+  const names = [...new Set([...changed.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter((line) => line !== ''))];
+  const found: string[] = [];
+  for (const name of names) {
+    let text: string;
+    try {
+      text = await readFile(join(worktree, name), 'utf8');
+    } catch {
+      continue;
+    }
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (line.startsWith('<<<<<<< ') || line.startsWith('>>>>>>> ')) found.push(`${name}:${i + 1}`);
+    });
+  }
+  return found;
+}
+
+/** What a step must not change: HEAD, the branch HEAD names, the given branch refs and the stash list. */
+export async function gitSnapshot(worktree: string, branch: string): Promise<string> {
+  const parts = await Promise.all([
+    gitRaw(worktree, 'rev-parse HEAD'),
+    gitRaw(worktree, 'symbolic-ref HEAD'),
+    gitRaw(worktree, `for-each-ref ${quoteArg(`refs/heads/${branch}`)}`),
+    gitRaw(worktree, 'stash list'),
+  ]);
+  return parts.map((r) => `${r.exitCode}:${r.output.trim()}`).join('\n');
+}
+
+/** Adds `pattern` to the clone's `info/exclude` (shared by its worktrees) unless it is there. */
+export async function excludePath(worktree: string, pattern: string): Promise<void> {
+  const file = resolve(worktree, (await git(worktree, 'rev-parse --git-path info/exclude')).trim());
+  let current = '';
+  try {
+    current = await readFile(file, 'utf8');
+  } catch {
+    await mkdir(dirname(file), { recursive: true });
+  }
+  if (current.split(/\r?\n/).includes(pattern)) return;
+  await writeFile(file, `${current}${current === '' || current.endsWith('\n') ? '' : '\n'}${pattern}\n`, 'utf8');
 }

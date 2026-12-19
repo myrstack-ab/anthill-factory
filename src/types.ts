@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'factory-debug'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'factory-debug'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -39,8 +39,11 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
     'gates', 'prove', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
+  revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
   'factory-debug': ['judge', 'prepare', 'factory-debug', 'gates', 'prove', 'review', 'open-pr', 'report'],
 };
+/** How often a failed check sends a revision back to `revise` (FAC-24). */
+export const REVISION_ROUNDS = 2;
 /** The step that makes the change of a flow, and that a failed check sends the run back to. */
 export function fixStep(flow: FlowName | undefined): 'implement' | 'factory-debug' {
   return flow === 'factory-debug' ? 'factory-debug' : 'implement';
@@ -120,7 +123,7 @@ export type StepResult =
       kind: 'stop';
       reason: string;
       /** The status the exit routine sets instead of `triaged` (ROUTE_SPEC §7). */
-      status?: 'discarded';
+      status?: 'discarded' | 'validation';
     }
   | { kind: 'abort'; reason: string; detail?: string }
   | {
@@ -150,7 +153,7 @@ export interface RunEnding {
   reason: string;
   detail?: string;
   /** A stopped run whose step asked for this status (`stop` with `status`). */
-  status?: 'discarded';
+  status?: 'discarded' | 'validation';
 }
 
 export interface RunContext {
@@ -226,6 +229,8 @@ export interface AgentRequest<T> {
   session?: { id: string; resume: boolean };
   /** Lets the agent delegate reading to read-only subagents (SURVEY_SPEC.md §2). Needs `cwd`. */
   readers?: { model: string };
+  /** The shell may run only read-only git commands (FAC-24). */
+  gitReadOnly?: boolean;
 }
 
 /**

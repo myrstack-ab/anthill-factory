@@ -10,6 +10,7 @@ import type { TaskUpdate } from '../tasks/store.js';
 import { approvedSketchCriterion, readSignoffSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
 import { stepTimeoutMs } from './gates.js';
+import { openPullRequestUrl } from './revision.js';
 import { recordSession } from './session.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -67,12 +68,19 @@ export interface FlowDecision {
  * are due, which one-shot would drop; otherwise the answer is used.
  */
 export function flowDecision(
-  task: Pick<Task, 'flow' | 'signoff'>,
+  task: Pick<Task, 'flow' | 'signoff'> & { status?: Task['status'] },
   answer: { name: FlowName; reason: string } | undefined,
   sketch: SketchPlan | undefined,
+  prUrl?: string,
 ): FlowDecision | undefined {
+  // A task with an open pull request runs the revision flow or nothing (FAC-24), even over a decided flow.
+  if (task.status === 'validation' && prUrl !== undefined) {
+    if (answer?.name !== 'revision') return undefined;
+    return { flow: 'revision', reason: answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given' };
+  }
   if (task.flow !== undefined || answer === undefined) return undefined;
   const reason = answer.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+  if (answer.name === 'revision') return { flow: 'solution', reason: 'no open pull request to revise' };
   if (answer.name === 'one-shot' && (sketch === 'single' || sketch === 'options' || task.signoff === true)) {
     return { flow: 'solution', reason: `mock-ups or a sign-off are due, which one-shot skips; the judge said: ${reason}` };
   }
@@ -129,7 +137,7 @@ export async function cloneAtBase(ctx: RunContext, remote: string | undefined): 
 }
 
 /** The task's `sketch` field and Plan entries as the judge prompt shows them. */
-export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits: SizeLimits | undefined, isFactory: boolean): string {
+export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, limits: SizeLimits | undefined, isFactory: boolean, prUrl?: string): string {
   const size = (flow: FlowName): string => {
     const l = flowLimits(flow, limits!);
     return `${flow}: at most ${l.files} files and ${l.lines} lines added plus removed`;
@@ -142,8 +150,11 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
       ? '- `sketch`: undecided — decide it.'
       : `- \`sketch\`: ${task.sketch} — decided; it stands whatever you answer.`,
   ];
+  if (prUrl !== undefined) {
+    lines.push(`- The task has an open pull request ${prUrl}. Answer \`revision\` to revise it; any other flow stops the run.`);
+  }
   if (limits !== undefined) {
-    const flows = (task.flow === undefined ? flowsFor(isFactory) : [task.flow]).filter((f) => f !== 'investigate');
+    const flows = (task.flow === undefined ? flowsFor(isFactory) : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
     if (flows.length > 0) lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
   }
   if (task.plan !== undefined && task.plan.length > 0) {
@@ -156,12 +167,12 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow'>, lim
 const FACTORY_FLOWS_TEXT = `- \`factory-debug\` — a request to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to the thread, or "this thread"): a failed run, a wrong answer, a stuck task. An agent reads the thread and the data files of its runs, then fixes the problem itself when the diagnosis is unambiguous and the fix is small, local and low-risk, or else files its findings with suggested next steps. Answer \`sketch: none\`, write criteria that either a fix or a filed diagnosis can meet, and keep any Slack link in the description. A plain question about the code is \`investigate\`, not this flow.`;
 
 /** The vars of the judge prompt. */
-export function judgeVars(ctx: RunContext, task: Task, messages: unknown, isFactory: boolean): Record<string, string> {
+export function judgeVars(ctx: RunContext, task: Task, messages: unknown, isFactory: boolean, prUrl?: string): Record<string, string> {
   return {
     ...projectVars(ctx.project),
     task: taskBlock(task),
     thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
-    planFields: planFieldsText(task, ctx.project.limits, isFactory),
+    planFields: planFieldsText(task, ctx.project.limits, isFactory, prUrl),
     factoryFlows: isFactory ? `\n${FACTORY_FLOWS_TEXT}\n` : '',
   };
 }
@@ -220,19 +231,26 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       await ctx.run.write('thread', thread);
 
       const repo = await cloneAtBase(ctx, options.remote);
+      // The open pull request of a shipped task: only the revision flow may run on it (FAC-24).
+      const prUrl = task.status === 'validation' ? await openPullRequestUrl(ctx.factory.home, task.id) : undefined;
 
       const called = await callAgent(ctx, {
         step: 'judge',
         access: 'read',
         cwd: repo,
         schema: judgeSchemaFor(isFactory),
-        vars: judgeVars(ctx, task, messages, isFactory),
+        vars: judgeVars(ctx, task, messages, isFactory, prUrl),
       });
       if (!called.ok) return called.result;
       // What the judge examined seeds the `survey` step (SURVEY_SPEC.md §6).
       await recordSession(ctx, 'judge', called, { cwd: repo, session: undefined });
 
       const output = called.output;
+      const agentFlow = (output as Partial<JudgeOutput>).flow;
+      if (prUrl !== undefined && agentFlow?.name !== 'revision') {
+        const why = output.reason.replace(/\s+/g, ' ').trim() || agentFlow?.reason.replace(/\s+/g, ' ').trim() || 'no reason given';
+        return { kind: 'stop', status: 'validation', reason: `${task.id} has an open pull request; only the revision flow runs on it — ${why}` };
+      }
       const criteria = output.criteria
         .map((c) => ({ method: c.method, text: oneLine(c.text, 1000) }))
         .filter((c) => c.text !== '');
@@ -243,8 +261,9 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       // The flow is decided first: an investigation has no change to verify, so it needs no criteria.
       const flowAnswer = (output as Partial<JudgeOutput>).flow;
       const answer = (output as Partial<JudgeOutput>).plan;
-      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch);
-      const chosen = task.flow ?? flow?.flow;
+      const flow = flowDecision(task, flowAnswer, task.sketch ?? answer?.sketch, prUrl);
+      const chosen = flow?.flow ?? task.flow;
+      if (chosen === 'revision') return finishRevision(ctx, task, output, flow, agentFlow, called.costUsd);
       const refused = chosen === undefined ? undefined : flowRefusal(chosen, isFactory);
       if (refused !== undefined) return { kind: 'stop', reason: refused };
       const override =
@@ -302,6 +321,40 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       return { kind: 'continue' };
     },
   };
+}
+
+/**
+ * The end of `judge` for the revision flow (FAC-24): the task keeps its criteria, description and
+ * plan fields and its status `validation`; the judge's answer decides `auto` and the flow is recorded.
+ */
+async function finishRevision(
+  ctx: RunContext,
+  task: Task,
+  output: JudgeOutput,
+  flow: FlowDecision | undefined,
+  flowAnswer: JudgeOutput['flow'] | undefined,
+  costUsd: number,
+): Promise<StepResult> {
+  const reason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
+  await ctx.tasks.update(task.id, { auto: output.auto, ...(flow !== undefined ? { flow: flow.flow } : {}) });
+  if (flow !== undefined) await ctx.tasks.appendLog(task.id, `judge: flow ${flow.flow} — ${flow.reason}`);
+  ctx.task = await ctx.tasks.appendLog(task.id, output.auto ? 'judge: auto yes' : `judge: auto no — ${reason}`);
+  const artifact: JudgeArtifact = {
+    auto: output.auto,
+    reason,
+    criteria: task.acceptance.map(({ method, text }) => ({ method, text })),
+    agent: { auto: output.auto, reason },
+    costUsd,
+    plan: { ...(ctx.task.sketch !== undefined ? { sketch: ctx.task.sketch } : {}), written: null },
+    flow: {
+      ...(ctx.task.flow !== undefined ? { name: ctx.task.flow } : {}),
+      written: flow ?? null,
+      ...(flowAnswer !== undefined ? { agent: flowAnswer } : {}),
+    },
+  };
+  await ctx.run.write('judge', artifact);
+  if (!output.auto) return { kind: 'stop', status: 'validation', reason };
+  return { kind: 'continue' };
 }
 
 /** `judge` cloning from the project's GitHub repository. */
