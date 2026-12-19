@@ -2,7 +2,7 @@
 # Create a private key in the app installation settings in the organization in Github and set the KEY variable below
 
 APP_ID=6239900                # App settings → "App ID"
-KEY=~/keys/factory-key.pem    # the downloaded private key
+KEY=./keys/factory-key.pem    # the downloaded private key
 REPO=myrstack-ab/anthill-factory      # owner/name of the repo to clone
 
 b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
