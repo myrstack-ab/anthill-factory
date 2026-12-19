@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { ThreadMessage } from '../../src/channel/channel.js';
-import { repoPath } from '../../src/git/workspace.js';
+import { worktreePath } from '../../src/git/workspace.js';
 import { autoOverride, createJudgeStep } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
@@ -262,7 +262,7 @@ describe('judge — the agent request (spec §9)', () => {
     assert.ok(req);
     assert.equal(req.step, 'judge');
     assert.equal(req.access, 'read');
-    assert.equal(normPath(req.cwd ?? ''), normPath(repoPath(fx.home, 'fake')));
+    assert.equal(normPath(req.cwd ?? ''), normPath(worktreePath(fx.home, ctx.task.id, 'base')));
     assert.equal(req.model, 'model-judge');
     assert.equal(normPath(req.transcriptPath), normPath(join(ctx.run.path, 'agent-judge.jsonl')));
   });
@@ -293,7 +293,8 @@ describe('judge — the agent request (spec §9)', () => {
     await runJudge(judged(true));
     await commitToOrigin(fx, { write: { 'NOTES.md': `note ${Date.now()}\n` } }, 'Add a note');
     await runJudge(judged(true));
-    assert.equal(gitOut(repoPath(fx.home, 'fake'), ['rev-parse', 'HEAD']), originHead(fx));
+    const { ctx } = await runJudge(judged(true));
+    assert.equal(gitOut(worktreePath(fx.home, ctx.task.id, 'base'), ['rev-parse', 'HEAD']), originHead(fx));
   });
 });
 
@@ -500,6 +501,6 @@ describe('judge — its reads seed the survey (SURVEY_SPEC.md §6)', () => {
     assert.equal(record.resumable, false);
     assert.deepEqual(record.reads, ['src/greet.js']);
     assert.deepEqual(record.searches, ['Grep greet']);
-    assert.equal(normPath(record.cwd), normPath(repoPath(fx.home, 'fake')));
+    assert.equal(normPath(record.cwd), normPath(worktreePath(fx.home, ctx.task.id, 'base')));
   });
 });

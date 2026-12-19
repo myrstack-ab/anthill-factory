@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.js';
 import type { ExecResult } from '../exec.js';
 
@@ -96,6 +96,27 @@ export function branchName(taskId: string, title: string, run: number = 1): stri
   return run > 1 ? `${name}-${run}` : name;
 }
 
+// ---- Repo lock ----
+
+const repoLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `fn` after every earlier `withRepoLock` call on the same clone has settled. It wraps the single git
+ * commands that write a clone's shared state (clone, fetch, worktree add/remove/prune), so parallel task
+ * runs in one process do not fail on ref or index locks. `fn` must not call `withRepoLock` for the same clone.
+ */
+export function withRepoLock<T>(repo: string, fn: () => Promise<T>): Promise<T> {
+  const key = resolve(repo);
+  const previous = repoLocks.get(key) ?? Promise.resolve();
+  const next = previous.then(fn, fn);
+  const tail = next.catch(() => undefined);
+  repoLocks.set(key, tail);
+  void tail.then(() => {
+    if (repoLocks.get(key) === tail) repoLocks.delete(key);
+  });
+  return next;
+}
+
 // ---- Clone ----
 
 export interface EnsureCloneOptions {
@@ -123,13 +144,13 @@ export async function ensureClone(options: EnsureCloneOptions): Promise<string> 
   const parent = dirname(path);
   await mkdir(parent, { recursive: true });
   const source = options.remote ?? githubRemote(options.repo);
-  await git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs);
+  await withRepoLock(path, () => git(parent, `clone ${quoteArg(source)} ${quoteArg(path)}`, timeoutMs));
   return path;
 }
 
 /** `git fetch origin --prune` in the clone. */
 export async function fetchOrigin(repo: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<void> {
-  await git(repo, 'fetch origin --prune', timeoutMs);
+  await withRepoLock(repo, () => git(repo, 'fetch origin --prune', timeoutMs));
 }
 
 /** Resolves a revision to its full commit sha. */
@@ -169,7 +190,7 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<Wo
   const baseSha = await revParse(repo, `origin/${base}`);
   await removeWorktree(repo, path);
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`);
+  await withRepoLock(repo, () => git(repo, `worktree add --no-track -B ${quoteArg(branch)} ${quoteArg(path)} ${baseSha}`));
   return { path, branch, baseSha };
 }
 
@@ -177,16 +198,16 @@ export async function createWorktree(options: CreateWorktreeOptions): Promise<Wo
 export async function createDetachedWorktree(repo: string, path: string, commit: string): Promise<void> {
   await removeWorktree(repo, path);
   await mkdir(dirname(path), { recursive: true });
-  await git(repo, `worktree add --detach ${quoteArg(path)} ${quoteArg(commit)}`);
+  await withRepoLock(repo, () => git(repo, `worktree add --detach ${quoteArg(path)} ${quoteArg(commit)}`));
 }
 
 /** Removes a worktree and its directory; does nothing when it does not exist. Branches are kept. */
 export async function removeWorktree(repo: string, path: string): Promise<void> {
   if (existsSync(path)) {
-    await gitRaw(repo, `worktree remove --force ${quoteArg(path)}`);
+    await withRepoLock(repo, () => gitRaw(repo, `worktree remove --force ${quoteArg(path)}`));
     if (existsSync(path)) await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  await gitRaw(repo, 'worktree prune');
+  await withRepoLock(repo, () => gitRaw(repo, 'worktree prune'));
 }
 
 // ---- Commit ----

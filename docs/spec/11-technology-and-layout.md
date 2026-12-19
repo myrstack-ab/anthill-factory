@@ -8,8 +8,11 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - Git through the `git` CLI, pull requests through the `gh` CLI, both called
   by the harness via one `exec` helper (shell command, cwd, timeout → exit
   code, combined output).
-- One run at a time per factory process; mentions that arrive during a run
-  queue in memory. Two factory processes never share a factory home.
+- Two in-memory queues per factory process: mentions run one at a time (the
+  thread pipeline only), and the dispatcher (`dispatch/dispatcher.ts`) runs
+  task runs within `dispatch.concurrency-limit`. Read-only steps use the
+  task's own worktree `<home>/worktrees/<ID>-base`; git commands that write
+  the shared clone run one at a time. Two factory processes never share a factory home.
 - Project commands run in the shell environment the factory process was
   started from, so the project's toolchain must be on that environment's
   `PATH`, and the factory runs on an operating system where the project's own

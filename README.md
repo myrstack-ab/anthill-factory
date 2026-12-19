@@ -74,6 +74,8 @@ it needs no public URL.
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |
 | `agents.cache-ttl` | The prompt cache lifetime of every agent call: `5m` (default) or `1h`. `agents.warm-minutes` defaults to 4 with `5m` and 55 with `1h`, and must be below the lifetime. |
+| `dispatch.concurrency-limit` | How many task runs execute at once (integer, at least 1; default 2). Set it to 1 when the project's own commands (tests with a fixed port or a shared absolute path) are not safe to run in parallel. |
+| `dispatch.pending-limit` | How many more jobs may be queued or waiting for input (integer, at least 0; default 5). Ongoing jobs never exceed `concurrency-limit + pending-limit`. |
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
@@ -110,8 +112,17 @@ npm run factory -- slack [--config <factory.yml>]
 ```
 
 Listens for mentions and handles them one at a time; a mention that arrives during a run gets its
-reaction at once and waits its turn. One line per mention and per finished run goes to stdout.
-Ctrl+C stops listening.
+reaction at once and waits its turn. A mention runs only the short thread pipeline (read the thread,
+route, extract, file): the task exists as soon as it is filed. The task run is started later by a
+FIFO dispatcher, which runs at most `dispatch.concurrency-limit` task runs at once (default 2) and
+holds at most `dispatch.pending-limit` more (default 5) queued or waiting for input, so at most
+`concurrency-limit + pending-limit` jobs are ongoing (default 7). A report over that total is not
+started: the task is filed as `blocked` and the thread is told to mention the bot again. A task
+waiting for input (sign-off, go/no-go) stops counting against the running limit, so the next queued
+task starts; the answer in the same thread puts it back in the queue. If every ongoing job waits for
+input nothing new starts (an accepted deadlock) until someone answers or discards one. Each task run
+and each read-only step works in its own git worktree. One line per mention and per finished task run
+goes to stdout. Ctrl+C stops listening.
 
 ```
 npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
@@ -242,7 +253,8 @@ What it does, once at start and then every `watch.interval-minutes` (default 5):
    `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
    `<home>/watch/refused/<sha>.log`.
 3. Drains the listener: the run in flight finishes; queued mentions and mentions arriving
-   meanwhile are recorded in `<home>/deferred-mentions.jsonl` and run first after the restart.
+   meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
+   `<home>/deferred-tasks.jsonl`; both run first after the restart.
 4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
    again.
 

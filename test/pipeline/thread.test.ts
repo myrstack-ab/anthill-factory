@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import type { ThreadMessage } from '../../src/channel/channel.js';
 import type { TaskPipeline } from '../../src/pipeline/task.js';
-import { createThreadPipeline, filedMessage, retryMessage, threadEndingMessage, threadSteps } from '../../src/pipeline/thread.js';
+import { createThreadPipeline, filedMessage, fullMessage, retryMessage, threadEndingMessage, threadSteps } from '../../src/pipeline/thread.js';
 import type { ThreadPipeline } from '../../src/pipeline/thread.js';
 import type { RequestsArtifact } from '../../src/steps/extract.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
@@ -1618,5 +1618,57 @@ describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
     const result = await pipeline.run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'aborted');
     assert.match(at(postTexts(fx), 0), /^Could not process this thread: investigate — investigate gave up: unreadable/);
+  });
+});
+
+describe('thread pipeline — dispatch hand-off (FAC-20)', () => {
+  it('a mention files the tasks and hands them to dispatch; no task run starts inline', async () => {
+    const { fx, agents, pipeline, taskPipeline } = await filingRig('thread-dispatch', TWO_MESSAGES);
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const jobs: string[] = [];
+    const result = await pipeline.run(THREAD, {
+      dispatch: (job) => {
+        jobs.push(job.taskId);
+        return 'queued';
+      },
+    });
+    assert.deepEqual(result.filed, ['FAC-1', 'FAC-2']);
+    assert.deepEqual(result.dispatched, [
+      { taskId: 'FAC-1', outcome: 'queued' },
+      { taskId: 'FAC-2', outcome: 'queued' },
+    ]);
+    assert.deepEqual(result.tasks, []);
+    assert.deepEqual(jobs, ['FAC-1', 'FAC-2']);
+    assert.deepEqual(taskPipeline.ran, []);
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'new');
+  });
+
+  it('a full outcome blocks the task, logs it and tells the thread; a later mention retries it', async () => {
+    const { fx, agents, pipeline } = await filingRig('thread-dispatch-full', TWO_MESSAGES);
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const result = await pipeline.run(THREAD, {
+      dispatch: (job) => (job.taskId === 'FAC-1' ? 'queued' : 'full'),
+      dispatchState: () => ({ ongoing: 7, concurrency: 2, pending: 5 }),
+    });
+    assert.deepEqual(result.dispatched.map((d) => d.outcome), ['queued', 'full']);
+    assert.equal((await fx.tasks.read('FAC-1')).status, 'new');
+    const blocked = await fx.tasks.read('FAC-2');
+    assert.equal(blocked.status, 'blocked');
+    assert.ok(blocked.log.some((l) => l.includes('not started: 7 jobs ongoing (limit 2 + 5)')));
+    assert.ok(postTexts(fx).includes(fullMessage('FAC-2', 7, 2, 5)), postTexts(fx).join('\n'));
+    assert.match(fullMessage('FAC-2', 7, 2, 5), /FAC-2 not started.*7 jobs ongoing.*2 running \+ 5 pending/);
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const again = await pipeline.run(THREAD, { runTs: TS3, dispatch: () => 'queued' });
+    assert.deepEqual(again.dispatched, [{ taskId: 'FAC-2', outcome: 'queued' }]);
+  });
+
+  it('a waiting task is handed over again on a later mention; the dispatcher answers resumed', async () => {
+    const { agents, pipeline, fx } = await filingRig('thread-dispatch-waiting', TWO_MESSAGES);
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    await pipeline.run(THREAD, { dispatch: () => 'queued' });
+    await fx.tasks.update('FAC-1', { status: 'waiting' });
+    agents.queue('extract', extracted(request(TS1), README_REQUEST));
+    const second = await pipeline.run(THREAD, { runTs: TS3, dispatch: () => 'resumed' });
+    assert.deepEqual(second.dispatched, [{ taskId: 'FAC-1', outcome: 'resumed' }]);
   });
 });

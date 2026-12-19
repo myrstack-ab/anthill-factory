@@ -8,6 +8,17 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   then reads the whole thread the mention is in (or the single message when
   the mention is not in a thread).
 - All bot replies go to that thread.
+- A mention runs only the thread pipeline, so a task exists as soon as it is
+  filed. Running filed or retried tasks is the job of the **dispatcher**: a
+  FIFO queue in the `factory slack` process that runs at most
+  `dispatch.concurrency-limit` task runs at once (default 2). It holds at most
+  `dispatch.pending-limit` further jobs (default 5), queued or waiting for
+  input: ongoing jobs are at most `concurrency-limit + pending-limit`. A task
+  over that total is not started; it is set to `blocked` and the thread is
+  told "not started … Mention me in this thread again to retry". A task that
+  waits for input (§4.3) stops counting against the running limit and the next
+  queued task starts; a later mention in the same thread resumes it and is
+  never refused. If all ongoing jobs wait, nothing starts (accepted deadlock).
 - The bot's own messages are never part of the thread the factory reads.
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every

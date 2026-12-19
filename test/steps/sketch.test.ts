@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { repoPath } from '../../src/git/workspace.js';
+import { worktreePath } from '../../src/git/workspace.js';
 import { chromiumAvailable } from '../../src/render/render.js';
 import { checkSketchOutput, createPreviewTool, createSketchStep, optionCount, SKETCH_EXTENSIONS } from '../../src/steps/sketch.js';
 import type { SketchArtifact } from '../../src/steps/sketch.js';
@@ -179,7 +179,7 @@ describe('sketch — round 1 with md options (FACTORY_SPEC §4.5)', () => {
     assert.equal(req.step, 'sketch');
     assert.equal(req.access, 'files');
     assert.equal(normPath(req.cwd ?? ''), normPath(roundDir(run.ctx.work!, 1)));
-    assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(repoPath(fx.home, 'fake'))]);
+    assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(worktreePath(fx.home, run.ctx.task.id, 'base'))]);
     assert.deepEqual((req.tools ?? []).map((t) => t.name), ['preview']);
     assert.equal(req.readers, undefined, 'no reader agents (SURVEY_SPEC.md §4.2)');
     assert.equal(req.model, 'sonnet', 'models.sketch is not configured: the default applies');
@@ -359,7 +359,7 @@ describe('sketch — a revision round (FACTORY_SPEC §4.5)', () => {
   it('the agent works in round-2 and may read the clone and round-1', () => {
     const req = run.agents.calls[0]!;
     assert.equal(normPath(req.cwd ?? ''), normPath(roundDir(run.ctx.work!, 2)));
-    assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(repoPath(fx.home, 'fake')), normPath(round1)]);
+    assert.deepEqual((req.readRoots ?? []).map(normPath), [normPath(worktreePath(fx.home, run.ctx.task.id, 'base')), normPath(round1)]);
   });
 
   it('the prompt carries the previous round\'s slot and the feedback as data blocks', () => {
