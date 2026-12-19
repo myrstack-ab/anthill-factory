@@ -11,7 +11,7 @@ title: Empty state on the projects page has no call to action
 type: tweak
 status: triaged
 auto: yes
-flow: solution                  # optional: one-shot, solution or investigate (§4.2); judge sets it when undecided
+flow: solution                  # optional: one-shot, solution, investigate or revision (§4.2); judge sets it when undecided
 sketch: none
 signoff: no
 project: spark
@@ -50,7 +50,7 @@ https://github.com/owner/repo/pull/34 — runs/FAC-12/1/report.md
 | `source` | `slack:<channel>/<thread-ts>/<message-ts>` |
 
 Status meanings: `new` filed; `triaged` judged; `in-progress` a run holds it;
-`validation` a pull request is open; `done` the pull request merged, or an `investigate` question answered;
+`validation` a pull request is open (only the `revision` flow runs on such a task, §4.2); `done` the pull request merged, or an `investigate` question answered;
 `blocked` a run aborted; `discarded` rejected by a human or PR closed
 unmerged; `waiting` a run is suspended at a step, waiting for a person. The
 reasons for `auto: no` and `blocked` are log lines.

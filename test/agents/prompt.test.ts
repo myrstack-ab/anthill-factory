@@ -76,8 +76,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, review, investigate, router and controller (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'review', 'investigate', 'router', 'controller']);
+  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router and controller (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -150,6 +150,15 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       },
       controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
+      revise: {
+        task: taskBlock(TASK),
+        thread: dataBlock('thread', '[]'),
+        pullRequest: 'https://github.com/o/r/pull/1',
+        descriptionFile: '/w/.factory-revision/pr-description.md',
+        commentsFile: '/w/.factory-revision/pr-comments.md',
+        conflicts: 'None.',
+        findings: 'None.',
+      },
       review: {
         task: taskBlock(TASK),
         criteria: criteriaBlock(TASK),

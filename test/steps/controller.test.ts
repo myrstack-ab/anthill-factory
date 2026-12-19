@@ -9,7 +9,7 @@ import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool } from '../../src/types.js';
 import { writeOrder } from '../../src/work/order.js';
 import { createWorkDir } from '../../src/work/workdir.js';
-import { logTexts, makeFixture, newRun, okResult, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { logTexts, makeFixture, newRun, okResult, openPrBranch, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -381,5 +381,70 @@ describe('controller — the agent and its message (FAC-14)', () => {
     assert.match(text, /For this task: lines 800, review model opus/);
     assert.match(text, /Continues from the code of run 2/);
     assert.match(text, /Replies will appear in its own thread \(9\.9\)/);
+  });
+});
+
+describe('controller — resume_task on a task in validation (FAC-24)', () => {
+  /** A shipped task: status validation, flow solution, an open pull request unless `withPr` is false. */
+  async function shipped(label: string, withPr = true): Promise<Rig> {
+    const r = await rig(label);
+    await setup(r, { status: 'validation', auto: true, flow: 'solution', sketch: 'none' });
+    if (withPr) await openPrBranch(r.fx, r.ctx.task, { write: { 'NEW.md': 'x\n' } });
+    return r;
+  }
+
+  it('resumes at revise with decision.flow revision, starting at pr-checkout', async () => {
+    const r = await shipped('ctl-val-revise');
+    const result = await r.call('resume_task', { key: 'FAC-1', step: 'revise', guidance: 'fix the merge conflicts', decision: { reason: 'Conflicts on the PR.', flow: 'revision' } });
+    assert.equal(result.isError, false, result.text);
+    const resume = r.session.resumes.get('FAC-1');
+    assert.equal(resume?.startAt, 'pr-checkout');
+    assert.equal(resume?.requested, 'revise');
+    assert.equal(resume?.order.guidance, 'fix the merge conflicts');
+  });
+
+  it('resumes at judge with keepResults forced, and refuses plan and code', async () => {
+    const r = await shipped('ctl-val-judge');
+    const result = await r.call('resume_task', { key: 'FAC-1', step: 'judge', guidance: 'address the review comments' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal(r.session.resumes.get('FAC-1')?.keepResults, true);
+    assert.equal(r.session.resumes.get('FAC-1')?.startAt, 'judge');
+    const withPlan = await r.call('resume_task', { key: 'FAC-1', step: 'judge', plan: 'redo' });
+    assert.equal(withPlan.isError, true);
+    const withCode = await r.call('resume_task', { key: 'FAC-1', step: 'revise', code: 'continue', decision: { reason: 'r', flow: 'revision' } });
+    assert.equal(withCode.isError, true);
+    assert.match(withCode.text, /code does not apply/);
+  });
+
+  it('refuses another flow, a missing pull request, and update_task', async () => {
+    const r = await shipped('ctl-val-refuse');
+    const other = await r.call('resume_task', { key: 'FAC-1', step: 'implement', decision: { reason: 'r', flow: 'solution' } });
+    assert.equal(other.isError, true);
+    assert.match(other.text, /only the revision flow can run on it/);
+    const noDecision = await r.call('resume_task', { key: 'FAC-1', step: 'revise' });
+    assert.equal(noDecision.isError, true);
+    assert.equal((await r.call('update_task', { key: 'FAC-1', field: 'auto', value: 'no' })).isError, true);
+
+    const bare = await shipped('ctl-val-nopr', false);
+    const none = await bare.call('resume_task', { key: 'FAC-1', step: 'judge' });
+    assert.equal(none.isError, true);
+    assert.match(none.text, /has no open pull request/);
+  });
+
+  it('flow revision is refused on a task that is not in validation, and by update_task', async () => {
+    const r = await rig('ctl-val-notval');
+    await setup(r, { auto: true, flow: 'solution', sketch: 'none' });
+    const resumed = await r.call('resume_task', { key: 'FAC-1', step: 'revise', decision: { reason: 'r', flow: 'revision' } });
+    assert.equal(resumed.isError, true);
+    const updated = await r.call('update_task', { key: 'FAC-1', field: 'flow', value: 'revision' });
+    assert.equal(updated.isError, true);
+    assert.equal((await r.fx.tasks.read('FAC-1')).flow, 'solution');
+  });
+
+  it('startStepFor maps steps after pr-checkout to pr-checkout', () => {
+    assert.equal(startStepFor('revision', 'revise'), 'pr-checkout');
+    assert.equal(startStepFor('revision', 'push-revision'), 'pr-checkout');
+    assert.equal(startStepFor('revision', 'pr-checkout'), 'pr-checkout');
+    assert.equal(startStepFor('revision', 'judge'), 'judge');
   });
 });

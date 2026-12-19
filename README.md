@@ -69,6 +69,7 @@ it needs no public URL.
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
+| `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
@@ -174,6 +175,15 @@ files and posts the answer with `path:line` sources in the thread. It answers on
 show: no internet research, no speculation, and it says when the files do not hold the answer. No
 branch, commit or pull request is made, and the task ends `done`.
 
+A fourth flow, `revision`, revises the open pull request of a task that is in `validation`: it
+addresses feedback and comments on the pull request, fixes its merge conflicts, or makes small tweaks.
+The harness checks out the pull request's branch, merges the base branch into it (a conflict is left
+for the agent) and writes the pull request description and all its comments into the worktree. A
+Sonnet agent, whose git is read-only, edits the files; the harness commits, runs the project's build
+and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
+without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
+it when it judges a task that has an open pull request.
+
 ## Controlling a filed task
 
 To have the factory work on a task it already filed, mention the bot and say so in your own words. Name
@@ -189,6 +199,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
+| "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own

@@ -56,6 +56,8 @@ export const factoryConfigSchema = z
       review: z.string().min(1),
       /** The `implement` step's model; default `DEFAULT_MODELS.implement`. */
       implement: z.string().min(1).optional(),
+      /** The `revise` step's model; default `DEFAULT_MODELS.revise`. */
+      revise: z.string().min(1).optional(),
       /** The `plan` step's model; default `DEFAULT_MODELS.plan`. */
       plan: z.string().min(1).optional(),
       /** The `sketch` step's model; default `DEFAULT_MODELS.sketch`. */
@@ -213,6 +215,7 @@ export type FactoryConfig = z.output<typeof factoryConfigSchema>;
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
 export const DEFAULT_MODELS = {
   implement: 'sonnet',
+  revise: 'sonnet',
   plan: 'opus',
   sketch: 'sonnet',
   investigate: 'sonnet',
