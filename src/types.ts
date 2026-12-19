@@ -123,7 +123,7 @@ export type StepResult =
       kind: 'stop';
       reason: string;
       /** The status the exit routine sets instead of `triaged` (ROUTE_SPEC §7). */
-      status?: 'discarded' | 'validation';
+      status?: 'discarded' | 'validation' | 'blocked';
     }
   | { kind: 'abort'; reason: string; detail?: string }
   | {
@@ -152,8 +152,8 @@ export interface RunEnding {
   step: string;
   reason: string;
   detail?: string;
-  /** A stopped run whose step asked for this status (`stop` with `status`). */
-  status?: 'discarded' | 'validation';
+  /** A stopped run whose step asked for this status (`stop` with `status`); `blocked`: stopped by a controller request (FAC-28). */
+  status?: 'discarded' | 'validation' | 'blocked';
 }
 
 export interface RunContext {
@@ -172,6 +172,8 @@ export interface RunContext {
   task?: Task;
   /** Task pipeline only: the task's work directory `<home>/work/<ID>/` (ROUTE_SPEC §3). */
   work?: WorkDir;
+  /** Task pipeline only: aborts when a controller request stops the run (FAC-28). */
+  signal?: AbortSignal;
   /** Task pipeline only: the standing order of the `controller` for this task (FACTORY_SPEC §4.2). */
   order?: RunOrder;
   /** Set by `prepare`. */
@@ -231,6 +233,8 @@ export interface AgentRequest<T> {
   readers?: { model: string };
   /** The shell may run only read-only git commands (FAC-24). */
   gitReadOnly?: boolean;
+  /** Ends the call as an error `stopped by request` when it aborts (FAC-28). */
+  signal?: AbortSignal;
 }
 
 /**

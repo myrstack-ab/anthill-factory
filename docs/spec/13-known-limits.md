@@ -24,6 +24,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   base branch. To continue from the last run's code, ask the Controller again.
 - **`done` is not set on merge.** Nothing tracks a merge, so a task held by `after` (§4.6)
   starts when a person names it (*go FAC-32*), unless its prerequisites were set `done` by hand.
+- **A stop reaches a run in another process at its next step.** A controller stop interrupts an agent call at once only when the run is in the listener process; a run started by `factory retry` or `factory run` ends at its next step boundary.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records

@@ -1044,6 +1044,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     ];
     assert.deepEqual(rerunTasksOf(tasks, THREAD), ['FAC-1', 'FAC-3', 'FAC-4', 'FAC-12']);
     assert.deepEqual(rerunTasksOf([], THREAD), []);
+    assert.deepEqual(rerunTasksOf(tasks, THREAD, (id) => id === 'FAC-3' || id === 'FAC-4'), ['FAC-1', 'FAC-12'], 'a stopped task is left out (FAC-28)');
   });
 });
 

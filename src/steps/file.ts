@@ -1,4 +1,5 @@
 import type { RunContext, Step, StepResult } from '../types.js';
+import { isStopped } from '../runs/stop.js';
 import type { RequestsArtifact } from './extract.js';
 
 /**
@@ -46,14 +47,17 @@ export function blockedTasksOf(
 
 /**
  * The ids of the tasks from `thread` that a later mention starts again (spec §3): status `blocked`
- * or `waiting`, or `triaged` with `auto: no`. In the order of `tasks`.
+ * or `waiting`, or `triaged` with `auto: no`. In the order of `tasks`. `skip` leaves a task out
+ * (a task a controller request stopped stays blocked, FAC-28).
  */
 export function rerunTasksOf(
   tasks: readonly { id: string; status: string; auto?: boolean; source: string }[],
   thread: { channel: string; threadTs: string },
+  skip: (id: string) => boolean = () => false,
 ): string[] {
   return tasks
     .filter((task) => {
+      if (skip(task.id)) return false;
       const from = parseTaskSource(task.source)?.thread;
       if (from?.channel !== thread.channel || from.threadTs !== thread.threadTs) return false;
       if (task.status === 'blocked' || task.status === 'waiting') return true;
@@ -80,7 +84,7 @@ export const fileStep: Step = {
     for (const task of all) {
       if (!existing.has(task.source)) existing.set(task.source, task.id);
     }
-    const retry = rerunTasksOf(all, ctx.thread);
+    const retry = rerunTasksOf(all, ctx.thread, (id) => isStopped(ctx.factory.home, id));
 
     const artifact: FiledArtifact = { taskIds: [], skipped: [], retry };
     const idAt: string[] = [];
