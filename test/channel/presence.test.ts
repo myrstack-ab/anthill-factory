@@ -2,8 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  ONLINE_HEADLINE,
-  OFFLINE_MESSAGE,
+  processIdentity,
   announce,
   isUpdateRestart,
   offlineAnnouncements,
@@ -12,19 +11,20 @@ import {
 } from '../../src/channel/presence.js';
 import { fakeProject } from '../fixture.js';
 
+const ID = 'ana@box';
 const ON = fakeProject({ name: 'spark', repo: 'Dwight-D/spark', githubIssues: { enabled: true, label: 'READY', intervalMinutes: 5 } });
 
 describe('online and offline messages (FAC-37)', () => {
   it('online text starts with the headline and summarises the project', () => {
-    const text = onlineMessage('spark', ON);
-    assert.ok(text.startsWith(ONLINE_HEADLINE));
-    assert.ok(text.includes('spark · Dwight-D/spark@main · issues: READY / 5 min'));
+    const lines = onlineMessage('spark', ON, ID).split('\n');
+    assert.equal(lines[0], 'Anthill factory online. Running on ana@box');
+    assert.equal(lines[1], 'spark · Dwight-D/spark@main · issues: READY / 5 min');
   });
 
   it('issue sync off or absent says so', () => {
     for (const project of [fakeProject(), fakeProject({ githubIssues: { enabled: false, label: 'READY', intervalMinutes: 5 } })]) {
-      const text = onlineMessage('portal', project);
-      assert.ok(text.startsWith(ONLINE_HEADLINE));
+      const text = onlineMessage('portal', project, ID);
+      assert.ok(text.startsWith('Anthill factory online. Running on ana@box'));
       assert.ok(text.includes('(issue listening is off)'));
       assert.ok(text.includes('issues: off'));
       assert.ok(!text.includes('READY'));
@@ -34,12 +34,16 @@ describe('online and offline messages (FAC-37)', () => {
   it('one announcement per channel id, none after a self-update restart', () => {
     const channels = { C1: 'spark', C2: 'spark', C3: 'other' };
     const projects = new Map([['spark', ON], ['other', fakeProject()]]);
-    const list = onlineAnnouncements(channels, projects, {});
+    const list = onlineAnnouncements(channels, projects, {}, ID);
     assert.deepEqual(list.map((a) => a.channel), ['C1', 'C2', 'C3']);
-    assert.deepEqual(onlineAnnouncements(channels, projects, { FACTORY_LISTENER_RESTART: 'update' }), []);
+    assert.deepEqual(onlineAnnouncements(channels, projects, { FACTORY_LISTENER_RESTART: 'update' }, ID), []);
     assert.equal(isUpdateRestart({}), false);
     assert.equal(isUpdateRestart({ FACTORY_LISTENER_RESTART: 'x' }), false);
-    assert.deepEqual(offlineAnnouncements(channels).map((a) => a.text), [OFFLINE_MESSAGE, OFFLINE_MESSAGE, OFFLINE_MESSAGE]);
+    assert.deepEqual(offlineAnnouncements(channels, ID).map((a) => a.text), Array(3).fill('Anthill factory offline. Was running on ana@box'));
+  });
+
+  it('processIdentity is user@host', () => {
+    assert.match(processIdentity(), /^[^@\s]+@\S+$/);
   });
 
   it('announce posts every channel, logs a failure and still resolves', async () => {

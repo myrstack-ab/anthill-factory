@@ -107,12 +107,12 @@ A project can also take its tasks from GitHub issues. The optional `github-issue
 
 Once the listener is connected and the GitHub issue pollers run, it posts one top-level message in
 every channel of `slack.channels` (so a project with two channels gets two). The text is the headline
-`factory online. Listening to slack messages and Github issues` and a summary line
+`Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) and a summary line
 `<project> · <repo>@<base> · issues: <label> / <n> min`. When `github-issues` is absent or
 `enabled: false`, the headline ends with `(issue listening is off)` and the summary says `issues: off`.
 
 When the listener stops for good (SIGINT, SIGTERM, a drain by `factory watch` being stopped, or a
-shutdown request) it posts `factory offline` in every channel, after the in-flight work has finished and
+shutdown request) it posts `Anthill factory offline. Was running on <user>@<host>` in every channel, after the in-flight work has finished and
 before the process exits. A drain for a self-update restart (`{ type: 'drain', restart: true }`) and the
 listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither message.
 
