@@ -5,8 +5,11 @@ import { commitAll, removeWorktree, repoPath, worktreePath } from '../git/worksp
 import { metricsSummary, type RunMetrics } from '../metrics.js';
 import { activeTasks } from '../runs/diagnosis.js';
 import type { ProcessArtifact } from '../runs/diagnosis.js';
+import { factoryCommit } from '../runs/factory-commit.js';
+import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
+import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import { gatesStep } from '../steps/gates.js';
 import { implementStep } from '../steps/implement.js';
 import { createInvestigateStep } from '../steps/investigate.js';
@@ -23,7 +26,7 @@ import { createSketchStep } from '../steps/sketch.js';
 import { createSurveyStep } from '../steps/survey.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
-import { DEFAULT_FLOW, FLOWS, flowLimits } from '../types.js';
+import { DEFAULT_FLOW, FLOWS, fixStep, flowLimits } from '../types.js';
 import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
@@ -41,6 +44,8 @@ export interface PipelineDeps {
   tasks?: TaskStore;
   /** Clone source for the project when the factory has no clone yet. Default `git@github.com:<repo>.git`. */
   remote?: string;
+  /** The factory's commit recorded in the `factory` artifact of a run. Default: HEAD of the factory checkout. */
+  factoryCommit?: () => Promise<string | null>;
 }
 
 /** The task store of a set of dependencies. */
@@ -65,6 +70,7 @@ export function taskSteps(options: { remote?: string } = {}): Step[] {
     createSketchStep(remote),
     sketchSignOffStep,
     createPrepareStep(remote),
+    createFactoryDebugStep(remote),
     implementStep,
     gatesStep,
     proveStep,
@@ -86,7 +92,7 @@ export function inFlow(flow: FlowName, step: string): boolean {
 function codeStands(ctx: RunContext): boolean {
   if (ctx.continued === undefined || ctx.findings !== undefined || ctx.rewinds > 0 || ctx.order === undefined) return false;
   const steps = FLOWS[ctx.task?.flow ?? DEFAULT_FLOW];
-  return steps.indexOf(ctx.order.from) > steps.indexOf('implement');
+  return steps.indexOf(ctx.order.from) > steps.indexOf(fixStep(ctx.task?.flow));
 }
 
 /** The work slot each step produces; a run that starts at the step sets the slot aside. */
@@ -358,6 +364,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         const suspended = options.startAt === undefined && task.status === 'waiting' ? await readSuspended(work) : undefined;
         run = await createTaskRunDir(deps.factory.home, taskId);
         await run.write('process', { pid: process.pid } satisfies ProcessArtifact);
+        await run.write('factory', { commit: await (deps.factoryCommit ?? (() => factoryCommit()))() } satisfies FactoryArtifact);
         const order = await readOrder(work);
         if (order !== undefined) await run.write('order', order);
         const context: RunContext = {
@@ -380,7 +387,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         ctx = context;
         ending = await runPipeline(steps, context, {
           ...(options.startAt !== undefined ? { startAt: options.startAt } : suspended === undefined ? {} : { startAt: suspended.step }),
-          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === 'implement' && codeStands(context)),
+          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === fixStep(context.task?.flow) && codeStands(context)),
         });
       } catch (err) {
         ending = {
