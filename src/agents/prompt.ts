@@ -201,6 +201,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     ...(call.readers !== undefined ? { readers: call.readers } : {}),
     ...(call.gitReadOnly === true ? { gitReadOnly: true } : {}),
+    ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     schema: call.schema,
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? stepModel(ctx.factory, call.step),
     ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),

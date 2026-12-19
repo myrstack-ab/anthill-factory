@@ -15,6 +15,7 @@ import type { TaskPipeline, TaskRunResult } from '../src/pipeline/task.js';
 import { runRetry } from '../src/retry.js';
 import type { RetryDeps } from '../src/retry.js';
 import { openRunDir } from '../src/runs/rundir.js';
+import { writeStopMarker } from '../src/runs/stop.js';
 import { parseTaskSource } from '../src/steps/file.js';
 import { createTaskStore } from '../src/tasks/store.js';
 import type { TaskStore } from '../src/tasks/store.js';
@@ -730,5 +731,17 @@ describe('factory — the usage text', () => {
     const result = factory(cli.root, ['help']);
     assert.equal(result.code, 0, result.stderr);
     assert.ok(result.stdout.includes('factory retry <task-id> [--config <factory.yml>] [--dry-run]'), result.stdout);
+  });
+});
+
+describe('factory retry — a task stopped by a controller request (FAC-28)', () => {
+  it('is refused with exit code 2 while stopped.json exists', async () => {
+    const rig = await retryRig('retry-stopped');
+    await rig.fx.tasks.update(rig.taskId, { status: 'blocked' });
+    await writeStopMarker(rig.fx.home, rig.taskId, { requestedBy: 'U1', request: 'stop', at: '2026-01-01T00:00:00Z' });
+    const result = await runRetry(rig.taskId, rig.deps);
+    assert.equal(result.exitCode, 2);
+    assert.match(result.error ?? '', /was stopped by a controller request; resume it with a controller request/);
+    assert.equal(result.run, undefined);
   });
 });

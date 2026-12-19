@@ -8,6 +8,7 @@ import { createPullRequestStatusReader } from '../git/github.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
+import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
 import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
@@ -82,6 +83,13 @@ export interface ResumeRequest {
   thread: { channel: string; threadTs: string };
 }
 
+/** A stop the controller recorded; the harness carries it out once the agent has finished with outcome done. */
+export interface StopRequest {
+  taskId: string;
+  requestedBy: string;
+  request: string;
+}
+
 export interface ControllerSession {
   keys: string[];
   requestedBy: string;
@@ -89,6 +97,7 @@ export interface ControllerSession {
   request: string;
   updates: string[];
   resumes: Map<string, ResumeRequest>;
+  stops: Map<string, StopRequest>;
 }
 
 /** The `controller` artifact. */
@@ -98,6 +107,8 @@ export interface ControllerArtifact {
   reply: string;
   updates: string[];
   resumes: ResumeRequest[];
+  /** Runs stopped (FAC-28); optional so that older artifacts still read. */
+  stops?: StopRequest[];
   costUsd: number;
 }
 
@@ -183,7 +194,7 @@ export interface ControllerOptions {
 export const SHUTDOWN_QUESTION =
   'Are you sure you want to shut down the factory watch process completely? Reply "yes" and mention me in this thread to confirm. Any other reply cancels.';
 
-/** The five tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `shutdown_factory`. */
+/** The six tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const prefix = ctx.factory.taskPrefix;
 
@@ -232,6 +243,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const refusal = await lastRefusal(ctx.factory.home, task.id);
       const code = live ? undefined : await earlierCode(ctx.factory.home, ctx.project, task);
       const order = await readOrder(work);
+      const stopMarker = await readStopMarker(ctx.factory.home, task.id);
       const pullRequest = task.status === 'validation' ? await openPullRequestUrl(ctx.factory.home, task.id) : undefined;
       return ok(
         JSON.stringify(
@@ -256,6 +268,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
             ...(task.status === 'validation' && pullRequest !== undefined ? { pullRequest } : {}),
             ...(code === undefined ? {} : { earlierCode: code }),
             ...(order === undefined ? {} : { standingOrder: order }),
+            ...(stopMarker === undefined ? {} : { stoppedBy: { requestedBy: stopMarker.requestedBy, at: stopMarker.at } }),
             ...(suspended === undefined ? {} : { waitingAt: suspended.step, waitingFor: suspended.waitingFor }),
           },
           null,
@@ -334,6 +347,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       const { task } = found;
       const refused = await mutable(task, { resume: true });
       if (refused !== undefined) return fail(refused);
+      if (session.stops.has(task.id)) return fail(`${task.id} has a stop recorded; stop and resume are separate requests`);
       const source = parseTaskSource(task.source);
       if (source === undefined || source.thread.channel !== ctx.thread.channel) {
         return fail(`${task.id} was not filed from a thread of this channel; it cannot be resumed from here`);
@@ -414,6 +428,27 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const stopTask = tool(
+    'stop_task',
+    "Records that a task's run in flight is to be stopped and the task set to blocked. Nothing happens until you finish with outcome done. The task then stays blocked until a later request resumes it with resume_task.",
+    { key: z.string().describe('The task key, for example FAC-12.') },
+    async (args) => {
+      const found = await lookup(args.key);
+      if ('error' in found) return fail(found.error);
+      const { task } = found;
+      if (!session.keys.includes(task.id)) {
+        return fail(`${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`);
+      }
+      if (task.status === 'done' || task.status === 'discarded' || task.status === 'validation') {
+        return fail(`${task.id} is ${task.status}: it is finished, there is no run to stop`);
+      }
+      if (!(await isRunLive(ctx.factory.home, task.id))) return fail(`${task.id} has no run in flight; nothing to stop`);
+      if (session.resumes.has(task.id)) return fail(`${task.id} already has a resume recorded; stop and resume are separate requests`);
+      session.stops.set(task.id, { taskId: task.id, requestedBy: session.requestedBy, request: session.request });
+      return ok(`${task.id}: recorded, its run will be stopped when you are done`);
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -426,7 +461,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask, shutdownFactory] as unknown as SdkTool[];
+  return [getTask, listTasks, updateTask, resumeTask, stopTask, shutdownFactory] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */
@@ -480,8 +515,22 @@ async function applyResume(ctx: RunContext, resume: ResumeRequest): Promise<void
       await ctx.tasks.appendLog(taskId, `controller: ${over} — ${decisionText(decision)}, asked by ${order.requestedBy}`);
     }
   }
+  await clearStopMarker(ctx.factory.home, taskId);
   await writeOrder(work, order);
   await ctx.tasks.appendLog(taskId, `controller: run from ${resume.requested}, asked by ${order.requestedBy}${order.guidance !== undefined ? ` — ${oneLine(order.guidance, 400)}` : ''}`);
+}
+
+/** Carries out one recorded stop: the marker, the signal to the run of this process, the log line. */
+async function applyStop(ctx: RunContext, stop: StopRequest): Promise<void> {
+  const home = ctx.factory.home;
+  // The run may have ended since the tool checked; a marker then would keep a finished task blocked.
+  if (!(await isRunLive(home, stop.taskId))) {
+    await ctx.tasks.appendLog(stop.taskId, `controller: stop skipped, the run had ended, asked by ${stop.requestedBy}`);
+    return;
+  }
+  await writeStopMarker(home, stop.taskId, { requestedBy: stop.requestedBy, request: stop.request, at: new Date().toISOString() });
+  signalStop(stop.taskId);
+  await ctx.tasks.appendLog(stop.taskId, `controller: run stopped, task blocked, asked by ${stop.requestedBy}`);
 }
 
 /** A decision on one line. */
@@ -508,8 +557,8 @@ export function resumeLines(resume: ResumeRequest): string[] {
 }
 
 /**
- * The `controller` step: an agent whose only tools are `get_task`, `list_tasks`, `update_task` and
- * `resume_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
+ * The `controller` step: an agent whose only tools are `get_task`, `list_tasks`, `update_task`,
+ * `resume_task` and `stop_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
  * with outcome `done` the step applies each decision and writes each order, and the thread pipeline
  * starts the runs. With outcome `ask` nothing recorded is carried out and the question is kept, so
  * that the answer in the thread comes back here (FACTORY_SPEC §4.2).
@@ -523,7 +572,7 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
     if (message === undefined) return { kind: 'stop', reason: 'nothing to act on' };
     const asked = await readQuestion(ctx.factory.home, ctx.thread);
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
-    const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map() };
+    const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map(), stops: new Map() };
 
     const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }, options));
     if (!called.ok) {
@@ -536,11 +585,13 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
 
     const { outcome, reply } = called.output;
     const resumes = outcome === 'ask' ? [] : [...session.resumes.values()];
+    const stops = outcome === 'ask' ? [] : [...session.stops.values()];
+    for (const stop of stops) await applyStop(ctx, stop);
     for (const resume of resumes) await applyResume(ctx, resume);
     if (outcome === 'ask') await writeQuestion(ctx.factory.home, ctx.thread, { question: reply, keys });
     else await clearQuestion(ctx.factory.home, ctx.thread);
 
-    const artifact: ControllerArtifact = { outcome, reply, updates: session.updates, resumes, costUsd: called.costUsd };
+    const artifact: ControllerArtifact = { outcome, reply, updates: session.updates, resumes, stops, costUsd: called.costUsd };
     await ctx.run.write('controller', artifact);
     return { kind: 'continue' };
   },
@@ -553,6 +604,9 @@ export const controllerStep: Step = createControllerStep();
 export function controllerMessage(artifact: ControllerArtifact, current: { channel: string; threadTs: string }): string {
   const lines: string[] = [artifact.reply.trim()];
   for (const update of artifact.updates) lines.push(`- Changed ${update}`);
+  for (const stop of artifact.stops ?? []) {
+    lines.push(`- Stopping ${stop.taskId}: its run ends at the current step; it stays blocked until a controller request resumes it`);
+  }
   for (const resume of artifact.resumes) {
     lines.push(...resumeLines(resume));
     if (elsewhere(resume, current)) lines.push(`  - Replies will appear in its own thread (${resume.thread.threadTs})`);

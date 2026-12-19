@@ -644,3 +644,53 @@ describe('runPipeline — stop with a status (ROUTE_SPEC §7)', () => {
     assert.equal('status' in ending, false);
   });
 });
+
+describe('runPipeline — stopRequested (FAC-28)', () => {
+  it('a stop requested before a step ends the run as stopped/blocked; the step has no timeline entry', async () => {
+    const ctx = await makeCtx();
+    const calls: string[] = [];
+    let asks = 0;
+    const ending = await runPipeline([step('a', calls), step('b', calls)], ctx, {
+      stopRequested: async () => (++asks > 2 ? 'stopped by U1' : undefined),
+    });
+    assert.deepEqual(ending, { kind: 'stopped', step: 'b', reason: 'stopped by U1', status: 'blocked' });
+    assert.deepEqual(calls, ['a']);
+    assert.deepEqual((await ctx.run.timeline()).map((e) => e.step), ['a']);
+  });
+
+  it('a stop requested during a step turns its continue or abort into stopped/blocked', async () => {
+    for (const result of [{ kind: 'continue' }, { kind: 'abort', reason: 'agent error' }] as StepResult[]) {
+      const ctx = await makeCtx();
+      const calls: string[] = [];
+      let on = false;
+      const first: Step = { name: 'a', async run() { on = true; return result; } };
+      const ending = await runPipeline([first, step('b', calls)], ctx, { stopRequested: async () => (on ? 'stopped by U1' : undefined) });
+      assert.deepEqual(ending, { kind: 'stopped', step: 'a', reason: 'stopped by U1', status: 'blocked' });
+      assert.deepEqual(calls, []);
+    }
+  });
+
+  it('a last-step continue and a stop to discarded still stand', async () => {
+    const ctx = await makeCtx();
+    const last: Step = { name: 'a', async run() { return { kind: 'continue' }; } };
+    assert.equal((await runPipeline([last], ctx, { stopRequested: async () => 'x' })).kind, 'stopped', 'checked before the step');
+    let on = false;
+    const done: Step = { name: 'a', async run() { on = true; return { kind: 'continue' }; } };
+    assert.equal((await runPipeline([done], await makeCtx(), { stopRequested: async () => (on ? 'x' : undefined) })).kind, 'completed');
+    const discard: Step = { name: 'a', async run() { on = true; return { kind: 'stop', reason: 'no go', status: 'discarded' }; } };
+    on = false;
+    const ending = await runPipeline([discard, step('b', [])], await makeCtx(), { stopRequested: async () => (on ? 'x' : undefined) });
+    assert.equal(ending.status, 'discarded');
+  });
+
+  it('a suspend replaced by the stop clears suspended.json', async () => {
+    const ctx = await makeCtx();
+    ctx.work = createWorkDir(root, `W-${counter}`);
+    await writeSuspended(ctx.work, { step: 'a', waitingFor: 'x' });
+    let on = false;
+    const wait: Step = { name: 'a', async run() { on = true; return { kind: 'suspend', waitingFor: 'an answer' }; } };
+    const ending = await runPipeline([wait], ctx, { stopRequested: async () => (on ? 'x' : undefined) });
+    assert.equal(ending.status, 'blocked');
+    assert.equal(await readSuspended(ctx.work), undefined);
+  });
+});

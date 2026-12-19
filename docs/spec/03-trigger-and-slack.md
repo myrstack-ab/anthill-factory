@@ -23,7 +23,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every
   task from that thread that is `blocked` or `waiting`, or `triaged` with
-  `auto: no`. A `waiting` task's run starts at the step it is suspended at
+  `auto: no`, except a task a controller request stopped (`stopped.json`, §4.2), which
+  only a controller `resume_task` starts. A `waiting` task's run starts at the step it is suspended at
   (§4.1). A thread with neither ends with `stop` ("no new requests").
   A mention that answers an existing task (a sign-off answer, a reply to an
   `auto: no` question) files nothing: `extract` sees the thread's tasks and
