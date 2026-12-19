@@ -259,7 +259,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
             description: task.description,
             acceptance: task.acceptance.map((c) => `${c.n}. [${c.method}] ${c.text}`),
             log: task.log.slice(-10),
-            steps: FLOWS[flowOf(task)],
+            steps: task.status === 'validation' && pullRequest !== undefined ? FLOWS.revision : FLOWS[flowOf(task)],
             limits: { ...ctx.project.limits, ...flowLimits(flowOf(task), ctx.project.limits) },
             ...(live ? { lastRun: 'in flight' } : last === undefined ? {} : { lastRun: { ...last, ...(last.detail !== undefined ? { detail: last.detail.slice(-4000) } : {}) } }),
             ...(refusal === undefined ? {} : { judgeRefusal: refusal }),

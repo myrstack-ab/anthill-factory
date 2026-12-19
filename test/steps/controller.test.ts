@@ -8,6 +8,7 @@ import { controllerMessage, controllerStep, createControllerTools, SHUTDOWN_QUES
 import type { ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
+import { FLOWS } from '../../src/types.js';
 import { activeTasks } from '../../src/runs/diagnosis.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { PullRequestStatus, PullRequestStatusReader } from '../../src/git/github.js';
@@ -405,6 +406,21 @@ describe('controller — resume_task on a task in validation (FAC-24)', () => {
     assert.equal(resume?.startAt, 'pr-checkout');
     assert.equal(resume?.requested, 'revise');
     assert.equal(resume?.order.guidance, 'fix the merge conflicts');
+  });
+
+  it('get_task lists the revision flow steps for a task in validation with an open pull request', async () => {
+    const r = await shipped('ctl-val-steps');
+    const got = JSON.parse((await r.call('get_task', { key: 'FAC-1' })).text);
+    assert.deepEqual(got.steps, FLOWS.revision);
+    assert.ok(got.steps.includes('revise'));
+  });
+
+  it('the validation section of the prompt sends explicit revision requests to revise, not judge', async () => {
+    const md = await readFile(join(process.cwd(), 'src', 'prompts', 'controller.md'), 'utf8');
+    const section = md.slice(md.indexOf('## Tasks in `validation`'), md.indexOf('## Step 3'));
+    assert.match(section, /`step: revise`/);
+    assert.match(section, /`step: judge` only when it is unclear/);
+    assert.doesNotMatch(section, /the judge then chooses/);
   });
 
   it('resumes at judge with keepResults forced, and refuses plan and code', async () => {
