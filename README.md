@@ -215,6 +215,10 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request, starting at `revise` and past the judge. |
 | "what's blocked?", "which PRs need merging?", "status of FAC-6" | A status report: the controller reads the open tasks with its `list_tasks` tool and lists what each needs from you (a sign-off, an answer, a merge, a failed run), with failing checks and merge conflicts of open pull requests. "Just tell me what's blocked" leaves out tasks whose runs are in flight. It starts nothing and changes nothing. |
 | "stop FAC-12", "halt the run of FAC-12" | Stops the task's run in flight at its current step and sets the task to `blocked`. It stays blocked: a mention in its thread or `factory retry` does not start it. Resume it by hand with another controller request ("resume FAC-12"). |
+| "close FAC-12, it's a duplicate" | Sets the task to `discarded`; it is not implemented. A task waiting for a sign-off or queued is cancelled and stops taking a slot. A task with a run in flight must be stopped first, one in `validation` needs its pull request closed first, and a `done` task cannot be closed. |
+| "close everything up to FAC-15" | The bot lists the exact keys and asks. Close happens only after you confirm ("yes"). |
+| "reopen FAC-12" | Sets a closed task back to `triaged`; it starts nothing. "Resume FAC-12" runs it. |
+| "list the closed tasks" | A status report that includes closed tasks. |
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
@@ -225,7 +229,7 @@ thread.
 
 **When the bot asks back.** If your request can mean two things, or something needed is missing (a task
 too vague for acceptance criteria, for example), the bot asks in the thread and starts nothing. Mention
-it there with your answer; you need not repeat the request or the key. If you mention it about
+it there with your answer; you need not repeat the request or the key. The tasks the question lists become controllable by your answer. If you mention it about
 something else instead, the question is dropped.
 
 What to know:
@@ -234,7 +238,7 @@ What to know:
 - When `judge` refuses a task again, add something that answers its reason, or force the task. The same request is not judged over and over, and a task you forced stays forced when it runs again.
 - Instructions and changed limits stay with the task through sign-offs and later runs, until a run completes, the task is discarded or you give a new order.
 - Continuing from earlier code repeats the baseline and all checks. If that code conflicts with the current base branch the run aborts; ask for a fresh start then.
-- Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
+- Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. Closing also refuses `validation` and `done` tasks. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
 
 ## Plan, sketches and sign-off
 

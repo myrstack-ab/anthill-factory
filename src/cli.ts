@@ -326,6 +326,7 @@ async function slackCommand(args: string[]): Promise<number> {
       const result = await pipeline.run(mention.thread, {
         runTs: mention.messageTs,
         dispatch: submit,
+        cancel: (id) => dispatcher.cancel(id),
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       });
       out(runLine(mention, result));

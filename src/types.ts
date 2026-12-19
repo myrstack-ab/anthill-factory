@@ -166,6 +166,8 @@ export interface RunContext {
   run: RunDir;
   /** Thread pipeline only: the ts of the message that triggered the run. */
   mentionTs?: string;
+  /** Thread pipeline only: removes the task's queued or waiting job from the dispatcher; true when one was removed. Absent without a dispatcher. */
+  cancelJob?: (taskId: string) => boolean;
   /** Thread pipeline only: set by `router`. */
   requestType?: RequestType;
   /** Task pipeline only. */

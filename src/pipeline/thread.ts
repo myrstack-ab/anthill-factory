@@ -118,6 +118,8 @@ export interface ThreadRunOptions {
    */
   dispatch?: (job: TaskJob) => SubmitOutcome;
   /** Ongoing jobs and limits, for the message of a `full` outcome. */
+  /** Removes a task's queued or waiting job from the dispatcher (a controller close). */
+  cancel?: (taskId: string) => boolean;
   dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
 }
 
@@ -186,6 +188,7 @@ export function createThreadPipeline(
           run,
           rewinds: 0,
           ...(options.runTs !== undefined ? { mentionTs: options.runTs } : {}),
+          ...(options.cancel !== undefined ? { cancelJob: options.cancel } : {}),
         };
         // A pending "are you sure" is answered by plain code, before any step runs (FAC-29).
         const pending = await readShutdown(deps.factory.home, thread);

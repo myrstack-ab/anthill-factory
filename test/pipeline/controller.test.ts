@@ -630,3 +630,20 @@ describe('controller — stopping a run (FAC-28)', () => {
     assert.ok(logTexts(await fx.tasks.read('FAC-1')).some((l) => l.startsWith('controller: run from judge')));
   });
 });
+
+describe('controller request — closing (FAC-31)', () => {
+  it('close_task closes the task and reaches the dispatcher through options.cancel', async () => {
+    const { fx, agents, pipeline } = await afterDeclined('ctl-close-cancel', 'close FAC-1, it is a duplicate');
+    agents
+      .queue('router', okResult({ type: 'controller', reason: 'close' }))
+      .queue('controller', controlling([['close_task', { key: 'FAC-1', reason: 'duplicate' }]], 'Closed FAC-1.'));
+    const cancelled: string[] = [];
+    const result = await pipeline.run(THREAD, { runTs: TS2, cancel: (id) => (cancelled.push(id), true) });
+    assert.equal(result.harnessError, false, JSON.stringify(result));
+    assert.deepEqual(cancelled, ['FAC-1']);
+    const task = await fx.tasks.read('FAC-1');
+    assert.equal(task.status, 'discarded');
+    assert.ok(logTexts(task).some((l) => l === 'controller: closed — duplicate, asked by U2'));
+    assert.ok(postTexts(fx).some((p) => p.includes('- Changed FAC-1: closed (was triaged)')));
+  });
+});

@@ -25,12 +25,13 @@ export interface OpenTask {
 export const PULL_REQUEST_STATUS_TIMEOUT_MS = 30_000;
 
 /** The open tasks of the project, by number, each with what it waits for from a person. */
-export async function listOpenTasks(ctx: RunContext, reader: PullRequestStatusReader): Promise<OpenTask[]> {
+export async function listOpenTasks(ctx: RunContext, reader: PullRequestStatusReader, options: { includeClosed?: boolean } = {}): Promise<OpenTask[]> {
   const home = ctx.factory.home;
   const result: OpenTask[] = [];
   for (const task of await ctx.tasks.list()) {
     if (task.project !== ctx.project.name) continue;
-    if (task.status === 'done' || task.status === 'discarded') continue;
+    if (task.status === 'done') continue;
+    if (task.status === 'discarded' && options.includeClosed !== true) continue;
     const thread = slackThreadLink(task.source);
     const entry: OpenTask = {
       key: task.id,
@@ -63,6 +64,8 @@ export async function listOpenTasks(ctx: RunContext, reader: PullRequestStatusRe
     if (live) {
       entry.active = true;
       set('none', 'a run is in flight');
+    } else if (task.status === 'discarded') {
+      set('none', 'closed');
     } else if (task.status === 'validation') {
       if (pullRequest !== undefined && 'error' in pullRequest) set('merge', `the pull request could not be read: ${pullRequest.error}`);
       else if (pullRequest !== undefined && pullRequest.state === 'MERGED') continue;
