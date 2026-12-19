@@ -19,5 +19,5 @@ limits:
   step-timeout-minutes: 20
 github-issues:
   enabled: true
-  label: READY
+  label: auto
   interval-minutes: 1
