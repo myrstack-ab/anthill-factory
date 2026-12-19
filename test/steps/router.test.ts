@@ -1,11 +1,11 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { routerStep, taskKeysIn, triggerMessage } from '../../src/steps/router.js';
+import { routerSchemaFor, routerStep, taskKeysIn, triggerMessage } from '../../src/steps/router.js';
 import type { RouterArtifact } from '../../src/steps/router.js';
 import { readQuestion, writeQuestion } from '../../src/work/order.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
-import { dataBlocks, factoryConfig, makeFixture, newRun, okResult, routed, scriptedAgents, TS1, TS2 } from '../fixture.js';
+import { dataBlocks, factoryConfig, fakeProject, makeFixture, newRun, okResult, routed, scriptedAgents, TS1, TS2 } from '../fixture.js';
 import type { AgentScript, Fixture } from '../fixture.js';
 
 let fx: Fixture;
@@ -30,8 +30,8 @@ const MESSAGES = [
   { ts: TS2, user: 'U2', text: '<@BOT> please' },
 ];
 
-async function route(script: AgentScript | undefined, options: { messages?: typeof MESSAGES; mentionTs?: string; thread?: typeof ELSEWHERE } = {}) {
-  const ctx = await newRun(fx);
+async function route(script: AgentScript | undefined, options: { messages?: typeof MESSAGES; mentionTs?: string; thread?: typeof ELSEWHERE; project?: string } = {}) {
+  const ctx = await newRun(fx, options.project !== undefined ? { project: fakeProject({ name: options.project }) } : {});
   ctx.factory = factoryConfig(fx);
   if (options.thread !== undefined) ctx.thread = options.thread;
   const agents = scriptedAgents();
@@ -146,5 +146,25 @@ describe('router — task keys and the triggering message (FAC-14)', () => {
     assert.equal(triggerMessage(KEYED, undefined)?.user, 'U2');
     assert.equal(triggerMessage(KEYED, 'unknown')?.user, 'U2');
     assert.equal(triggerMessage([], TS1), undefined);
+  });
+});
+
+describe('router — the debug request type (FACTORY_DEBUG_SPEC.md §2, §3)', () => {
+  const DEBUG_RULE = /`debug` \(this project only\)/;
+
+  it('in anthill-factory the schema accepts debug, the prompt has its rule and a debug answer stands', async () => {
+    assert.equal(routerSchemaFor(true).safeParse({ type: 'debug', reason: 'r' }).success, true);
+    const run = await route(routed('debug', 'diagnose'), { project: 'anthill-factory', mentionTs: TS2 });
+    assert.match(run.agents.calls[0]!.prompt, DEBUG_RULE);
+    assert.equal(run.ctx.requestType, 'debug');
+    assert.deepEqual({ type: run.artifact.type, fallback: run.artifact.fallback }, { type: 'debug', fallback: false });
+  });
+
+  it('elsewhere the schema rejects debug, the prompt lacks its rule and a debug answer falls back', async () => {
+    assert.equal(routerSchemaFor(false).safeParse({ type: 'debug', reason: 'r' }).success, false);
+    const run = await route(routed('debug'), { mentionTs: TS2 });
+    assert.doesNotMatch(run.agents.calls[0]!.prompt, /`debug`/);
+    assert.equal(run.ctx.requestType, 'change');
+    assert.equal(run.artifact.fallback, true);
   });
 });

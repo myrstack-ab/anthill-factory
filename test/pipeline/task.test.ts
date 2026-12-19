@@ -171,10 +171,10 @@ function lastPost(fx: Fixture): string {
 }
 
 describe('task pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, factory-debug, implement, gates, prove, review, open-pr, report, the revision steps', () => {
+  it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'factory-debug', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
+      ['judge', 'survey', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -200,9 +200,8 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
       'judge survey plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
-    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && name !== 'factory-debug' && !(FLOWS.revision.includes(name) && name !== 'judge')));
+    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && !(FLOWS.revision.includes(name) && name !== 'judge')));
     assert.equal(names('revision'), 'judge pr-checkout revise revision-checks push-revision');
-    assert.equal(names('factory-debug'), 'judge prepare factory-debug gates prove review open-pr report');
     assert.equal(names('investigate'), 'judge investigate');
     assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);
   });
@@ -238,36 +237,6 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(gitOut(clone, ['branch', '--list', 'factory/*']), '');
     assert.equal(existsSync(join(flow.fx.home, 'worktrees', 'FAC-1')), false);
     assert.equal(existsSync(join(flow.run.runDir ?? '', 'pr.json')), false);
-  });
-
-  it('a factory-debug request in anthill-factory runs judge, prepare and the debug step, files the findings and ends triaged', async () => {
-    const flow = await drive(
-      'flow-factory-debug',
-      (agents) => {
-        agents.queue('judge', judgedFlow('factory-debug')).queue(
-          'factory-debug',
-          okResult({ outcome: 'file', diagnosis: 'DIAG-X', evidence: ['e'], change: 'not fixed', nextSteps: ['NEXT-X'] }),
-        );
-      },
-      { project: fakeProject({ name: 'anthill-factory' }), factoryCommit: async () => 'f'.repeat(40) },
-    );
-    assert.deepEqual(flow.timeline.map((entry) => entry.step), ['judge', 'prepare', 'factory-debug']);
-    assert.equal(flow.task.flow, 'factory-debug');
-    assert.equal(flow.task.status, 'triaged');
-    assert.match(flow.task.description, /NEXT-X/);
-    assert.equal(postTexts(flow.fx).some((t) => t.includes('filed, not implemented automatically') && t.includes('DIAG-X')), true);
-    assert.deepEqual(JSON.parse(await readFile(join(flow.run.runDir ?? '', 'factory.json'), 'utf8')), { commit: 'f'.repeat(40) });
-    assert.equal(existsSync(join(flow.run.runDir ?? '', 'debug-package', 'README.md')), true);
-    assert.equal(flow.agents.callsTo('implement').length, 0);
-  });
-
-  it('a factory-debug answer in another project is not run: the judge stops the task', async () => {
-    const flow = await drive('flow-factory-debug-other', (agents) => {
-      agents.queue('judge', judgedFlow('factory-debug'));
-    });
-    assert.equal(flow.run.ending.kind, 'stopped');
-    assert.equal(flow.task.flow, undefined);
-    assert.deepEqual(flow.timeline.map((entry) => entry.step), ['judge']);
   });
 
   it('every run records the factory commit it ran at', async () => {

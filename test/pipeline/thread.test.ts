@@ -22,6 +22,7 @@ import {
   DEFAULT_TITLE,
   defaultThread,
   extracted,
+  fakeProject,
   gitOut,
   GOOD_CHANGE,
   hasPlaceholder,
@@ -113,10 +114,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, router, extract, file, investigate, controller', () => {
+  it('is the ordered array read-thread, router, extract, file, investigate, factory-debug, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'router', 'extract', 'file', 'investigate', 'controller'],
+      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'controller'],
     );
   });
 });
@@ -1618,6 +1619,56 @@ describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
     const result = await pipeline.run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'aborted');
     assert.match(at(postTexts(fx), 0), /^Could not process this thread: investigate — investigate gave up: unreadable/);
+  });
+});
+
+describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () => {
+  const DIAGNOSIS = { diagnosis: 'DIAGNOSIS-MARKER-4 the router misrouted', evidence: ['router.json'], nextSteps: [] };
+
+  async function debugRig(label: string, answer: AgentScript) {
+    const fx = await fixture(label);
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: '@bot debug this thread' }]);
+    const agents = scriptedAgents().queue('router', routed('debug')).queue('factory-debug', answer);
+    const taskPipeline = recordingTaskPipeline();
+    const project = fakeProject({ name: 'anthill-factory' });
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents, project), threadSteps({ remote: fx.origin }), taskPipeline);
+    return { fx, agents, taskPipeline, pipeline };
+  }
+
+  it('a filed fix task is posted as filed and runs, like a filed change', async () => {
+    const fix = { title: 'Fix the router rule', type: 'bug', description: 'Change the rule.' };
+    const { fx, agents, taskPipeline, pipeline } = await debugRig('thread-debug-fix', okResultOf({ ...DIAGNOSIS, fix }));
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.deepEqual(agents.order(), ['router', 'factory-debug']);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'factory-debug']);
+    assert.deepEqual(result.filed, ['FAC-1']);
+    assert.deepEqual(taskPipeline.ran, ['FAC-1']);
+    const posts = postTexts(fx);
+    assert.equal(posts.length, 2);
+    assert.match(at(posts, 0), /^Diagnosis: DIAGNOSIS-MARKER-4/);
+    assert.equal(at(posts, 1), filedMessage([{ id: 'FAC-1', type: 'bug', title: fix.title }]));
+  });
+
+  it('without a fix nothing else is posted or started, not even a blocked task of the thread', async () => {
+    const { fx, taskPipeline, pipeline } = await debugRig('thread-debug-nofix', okResultOf(DIAGNOSIS));
+    const blocked = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'anthill-factory', source: taskSource(THREAD, TS1), description: 'd' });
+    await fx.tasks.update(blocked.id, { status: 'blocked' });
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'completed');
+    assert.deepEqual(result.filed, []);
+    assert.deepEqual(result.retried, []);
+    assert.deepEqual(taskPipeline.ran, []);
+    assert.equal(postTexts(fx).length, 1);
+    assert.equal((await fx.tasks.list()).length, 1);
+  });
+
+  it('a factory-debug abort posts its reason', async () => {
+    const { fx, taskPipeline, pipeline } = await debugRig('thread-debug-abort', { kind: 'abort', reason: 'package empty' });
+    const result = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(result.ending.kind, 'aborted');
+    assert.deepEqual(taskPipeline.ran, []);
+    assert.match(at(postTexts(fx), 0), /^Could not process this thread: factory-debug — /);
   });
 });
 

@@ -1,8 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { FACTORY_ONLY_FLOWS, factoryOnly, flowRefusal, flowsFor, isFactoryProject } from '../src/factory-project.js';
-import { FLOW_NAMES } from '../src/types.js';
+import { FACTORY_ONLY_REQUEST_TYPES, factoryOnly, isFactoryProject, requestTypesFor } from '../src/factory-project.js';
+import { REQUEST_TYPES } from '../src/types.js';
 import { fakeProject } from './fixture.js';
 
 describe('factory-only features (isFactory)', () => {
@@ -18,17 +18,9 @@ describe('factory-only features (isFactory)', () => {
     assert.deepEqual(factoryOnly(false, ['a', 'b', 'c'], ['b']), ['a', 'c']);
   });
 
-  it('flowsFor lists factory-debug only for the factory', () => {
-    assert.deepEqual(FACTORY_ONLY_FLOWS, ['factory-debug']);
-    assert.deepEqual(flowsFor(true), [...FLOW_NAMES]);
-    assert.deepEqual(flowsFor(false), ['one-shot', 'solution', 'investigate', 'revision']);
-  });
-
-  it('flowRefusal refuses a factory-only flow elsewhere, without naming the factory', () => {
-    assert.equal(flowRefusal('factory-debug', true), undefined);
-    assert.equal(flowRefusal('solution', false), undefined);
-    const refusal = flowRefusal('factory-debug', false);
-    assert.equal(refusal, 'flow factory-debug does not exist in this project');
-    assert.doesNotMatch(refusal ?? '', /anthill/);
+  it('requestTypesFor lists debug only for the factory', () => {
+    assert.deepEqual(FACTORY_ONLY_REQUEST_TYPES, ['debug']);
+    assert.deepEqual(requestTypesFor(true), [...REQUEST_TYPES]);
+    assert.deepEqual(requestTypesFor(false), ['change', 'question', 'controller']);
   });
 });

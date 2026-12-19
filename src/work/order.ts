@@ -26,7 +26,7 @@ export interface RunOrder {
 }
 
 /** The agent steps whose model an order may change, and the models it may name. */
-export const OVERRIDABLE_MODEL_STEPS = ['judge', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate', 'factory-debug'] as const;
+export const OVERRIDABLE_MODEL_STEPS = ['judge', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'] as const;
 export const OVERRIDE_MODELS = ['haiku', 'sonnet', 'opus'] as const;
 
 const model = z.enum(OVERRIDE_MODELS).optional();

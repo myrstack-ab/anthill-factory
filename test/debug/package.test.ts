@@ -26,8 +26,14 @@ const SOURCES: Record<string, string> = {
   'work/FAC-1/brief.md': 'BRIEF',
   'runs/FAC-2/1/judge.json': '{"j":2}',
   'runs/threads/1700000000.000100/thread.json': '{}',
+  'runs/threads/1700000001.000100/router.json': 'LATER-MENTION',
   'runs/FAC-3/1/judge.json': 'OTHER-THREAD',
+  'runs/threads/1800000000.000100/router.json': 'OTHER-THREAD-RUN',
+  'runs/threads/1700000002.000100/factory.json': '{"commit":"self"}',
 };
+/** The debugging run's own directory: never in the package. */
+const SELF = 'runs/threads/1700000002.000100';
+const OUTSIDE = (path: string) => path.includes('FAC-3') || path.includes('1800000000') || path.startsWith(SELF);
 
 before(async () => {
   fx = await makeFixture('debug-package');
@@ -58,32 +64,31 @@ describe('threadFromLink', () => {
   });
 });
 
-describe('buildDebugPackage (FAC-23)', () => {
-  it('holds the request, every message, every data file of the thread and the commits', async () => {
+describe('buildDebugPackage (FACTORY_DEBUG_SPEC.md §4.3)', () => {
+  it('holds the request, every message, every data file of the thread and its thread runs, and the commits; never its own run', async () => {
     const out = join(fx.root, 'pkg');
     const pkg = await buildDebugPackage({
       home: fx.home,
       tasks: fx.tasks,
       channel,
       target: THREAD,
-      request: { title: 'Debug it', description: 'REQUEST-TEXT what went wrong' },
-      exclude: 'FAC-4',
+      request: { text: 'REQUEST-TEXT what went wrong' },
+      skipRun: SELF,
       out,
       current: 'cur456',
     });
     for (const [path, content] of Object.entries(SOURCES)) {
-      if (path.includes('FAC-3')) {
+      if (OUTSIDE(path)) {
         assert.equal(pkg.files.includes(`data/${path}`), false, path);
         continue;
       }
       assert.ok(pkg.files.includes(`data/${path}`), path);
       assert.equal(await readFile(join(out, 'data', path), 'utf8'), content);
     }
-    for (const id of ['FAC-1', 'FAC-2']) assert.ok(pkg.files.includes(`data/tasks/${id}.md`), id);
-    assert.equal(pkg.files.includes('data/tasks/FAC-4.md'), false);
+    for (const id of ['FAC-1', 'FAC-2', 'FAC-4']) assert.ok(pkg.files.includes(`data/tasks/${id}.md`), id);
     assert.equal(pkg.files.includes('data/tasks/FAC-3.md'), false);
 
-    assert.match(await readFile(join(out, 'request.md'), 'utf8'), /REQUEST-TEXT/);
+    assert.equal(await readFile(join(out, 'request.md'), 'utf8'), 'REQUEST-TEXT what went wrong\n');
     const thread = JSON.parse(await readFile(join(out, 'thread.json'), 'utf8')) as { messages: ThreadMessage[] };
     assert.deepEqual(thread.messages, MESSAGES);
     const md = await readFile(join(out, 'thread.md'), 'utf8');
@@ -99,12 +104,14 @@ describe('buildDebugPackage (FAC-23)', () => {
     assert.deepEqual(commits.runs.find((r) => r.run === 'FAC-1/1'), { run: 'FAC-1/1', commit: 'abc123' });
     assert.deepEqual(commits.runs.find((r) => r.run === 'FAC-1/2'), { run: 'FAC-1/2', commit: null });
     assert.ok(commits.runs.some((r) => r.run === 'threads/1700000000.000100'));
+    assert.ok(commits.runs.some((r) => r.run === 'threads/1700000001.000100'));
+    assert.equal(commits.runs.some((r) => r.run === 'threads/1700000002.000100' || r.run === 'threads/1800000000.000100'), false);
   });
 
   it('says the factory commit is unknown when there is none', async () => {
     const pkg = await buildDebugPackage({
       home: fx.home, tasks: fx.tasks, channel, target: THREAD,
-      request: { title: 't', description: 'd' }, exclude: 'FAC-4', out: join(fx.root, 'pkg2'), current: null,
+      request: { text: 'd' }, out: join(fx.root, 'pkg2'), current: null,
     });
     assert.equal(pkg.current, null);
     assert.match(await readFile(join(fx.root, 'pkg2', 'README.md'), 'utf8'), /current commit: unknown/);

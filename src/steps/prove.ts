@@ -2,7 +2,6 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { exec } from '../exec.js';
 import { changedFiles, createDetachedWorktree, removeWorktree, repoPath } from '../git/workspace.js';
-import { fixStep } from '../types.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { matchesAny, requireTaskAndWorkspace, stepTimeoutMs, tailLines } from './gates.js';
 
@@ -108,7 +107,7 @@ export const proveStep: Step = {
     }
 
     await ctx.run.write('prove', artifact);
-    if (artifact.redExitCode === 0) return { kind: 'rewind', to: fixStep(ctx.task?.flow), findings: PROVE_FINDINGS };
+    if (artifact.redExitCode === 0) return { kind: 'rewind', to: 'implement', findings: PROVE_FINDINGS };
     return { kind: 'continue' };
   },
 };
