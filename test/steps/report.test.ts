@@ -66,9 +66,9 @@ describe('report step — posts to the thread (spec §4.2, §4.3)', () => {
   it('acknowledges nothing and reads no thread', async () => {
     const ctx = await newRun(fx);
     await ctx.run.write('pr', { url: PR_URL });
-    const acksBefore = fx.channel.acks.length;
+    const statusesBefore = fx.channel.statuses.length;
     await reportStep.run(ctx);
-    assert.equal(fx.channel.acks.length, acksBefore);
+    assert.equal(fx.channel.statuses.length, statusesBefore);
   });
 
   it('leaves the task status to the exit routine', async () => {

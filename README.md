@@ -142,8 +142,10 @@ Run from this directory, where `factory.yml` and `.env` are.
 npm run factory -- slack [--config <factory.yml>]
 ```
 
-Listens for mentions and handles them one at a time; a mention that arrives during a run gets its
-reaction at once and waits its turn. A mention runs only the short thread pipeline (read the thread,
+Listens for mentions and handles them one at a time; a mention that arrives during a run gets `:ant:` and
+`:mailbox:` at once and waits its turn. The top-level thread message then shows the task's state: `:ant:`
+always, plus `:mailbox:` reported, `:wrench:` working, `:question:` waiting for input, `:mag:` pull request
+in verification, `:bug:` failed, `:x:` rejected or concluded without action, `:white_check_mark:` completed. A mention runs only the short thread pipeline (read the thread,
 route, extract, file): the task exists as soon as it is filed. The task run is started later by a
 FIFO dispatcher, which runs at most `dispatch.concurrency-limit` task runs at once (default 2) and
 holds at most `dispatch.pending-limit` more (default 5) queued or waiting for input, so at most

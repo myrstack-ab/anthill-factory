@@ -32,7 +32,8 @@ src/
   pipeline/runner.ts    runPipeline(steps, ctx, { startAt? }) → RunEnding
   pipeline/thread.ts    thread pipeline + per-task loop
   pipeline/task.ts      task pipeline + exit routine
-  channel/channel.ts    Channel interface: ack, readThread, post, postFiles
+  channel/channel.ts    Channel interface: setStatus, readThread, post, postFiles
+  channel/status.ts     status reaction names and the status → reaction mapping
   channel/console.ts    Channel over a JSON thread file and stdout
   channel/slack.ts      Channel over Bolt, app_mention listener, queue
   git/workspace.ts      clone/fetch, worktree add/remove, commit, merge, diff, changed files
@@ -93,10 +94,10 @@ interface RunContext {
 
 ```ts
 interface Channel {
-  ack(thread: ThreadRef, messageTs: string): Promise<void>;
   readThread(thread: ThreadRef): Promise<{ ts: string; user: string; text: string }[]>;
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   postFiles(thread: ThreadRef, text: string, files: { path: string; title: string }[], options?: PostOptions): Promise<{ ts: string }>;
+  setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;   // :ant: + one status reaction on the top-level message
 }
 interface PostOptions { mentions?: readonly string[] }   // user ids pinged by `<@id>` in the text
 ```

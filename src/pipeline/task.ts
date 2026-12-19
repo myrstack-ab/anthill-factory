@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { runEndingReaction } from '../channel/status.js';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import { commitAll, removeWorktree, repoPath, worktreePath } from '../git/workspace.js';
@@ -303,6 +304,9 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
 
   if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
   await attempt('set status', () => tasks.update(taskId, { status }));
+  await attempt('set status reaction', async () => {
+    await deps.channel.setStatus?.(thread, runEndingReaction(ending, status));
+  });
   await attempt('append log', async () => {
     // Each fact is logged once: the reason is left out when a step of this run already logged it.
     const reason = flat(ending.reason);
@@ -379,11 +383,17 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       let ctx: RunContext | undefined;
       let ending: RunEnding;
       let logStart: number | undefined;
+      const startErrors: string[] = [];
       activeTasks.add(taskId);
       const signal = openRunSignal(taskId);
       try {
         let task = await tasks.read(taskId);
         logStart = task.log.length;
+        try {
+          await deps.channel.setStatus?.(thread, 'working');
+        } catch (err) {
+          startErrors.push(`set status reaction: ${err instanceof Error ? err.message : String(err)}`);
+        }
         if (options.unsupervised === true && task.unsupervised !== true) {
           await tasks.update(taskId, { unsupervised: true });
           await tasks.appendLog(taskId, 'run: unsupervised mode set by the caller');
@@ -450,8 +460,8 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         ending,
         runDir: run?.path,
         status: exit.status,
-        harnessError: isHarnessError(ending) || exit.errors.length > 0,
-        exitErrors: exit.errors,
+        harnessError: isHarnessError(ending) || exit.errors.length > 0 || startErrors.length > 0,
+        exitErrors: [...startErrors, ...exit.errors],
       };
     },
   };

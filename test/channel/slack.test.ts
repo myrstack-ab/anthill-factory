@@ -43,6 +43,8 @@ interface FakeSlack {
   posted: PostCall[];
   /** Every `chat.update` call, in order. */
   updated: Record<string, unknown>[];
+  /** Every `reactions.add` and `reactions.remove` call, in order. */
+  reactionCalls: { op: 'add' | 'remove'; name: string; timestamp: string }[];
   /** How many times `auth.test` was called. */
   authCalls(): number;
 }
@@ -54,6 +56,13 @@ interface FakeSlackOptions {
   identity?: { user_id?: string; bot_id?: string };
   /** `auth.test` rejects this many times before it answers. Default 0. */
   authFailures?: number;
+  /** Platform error codes a reaction call throws, by emoji name. */
+  reactionErrors?: { add?: Record<string, string>; remove?: Record<string, string> };
+}
+
+interface ReactionCall {
+  name: string;
+  timestamp: string;
 }
 
 /** The cursor the fake hands out for page `index`. */
@@ -74,6 +83,7 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
   const replies: RepliesCall[] = [];
   const posted: PostCall[] = [];
   const updated: Record<string, unknown>[] = [];
+  const reactionCalls: { op: 'add' | 'remove'; name: string; timestamp: string }[] = [];
 
   const client = {
     auth: {
@@ -105,13 +115,22 @@ function fakeSlack(options: FakeSlackOptions = {}): FakeSlack {
       },
     },
     reactions: {
-      async add() {
+      async add(args: ReactionCall) {
+        reactionCalls.push({ op: 'add', name: args.name, timestamp: args.timestamp });
+        const code = options.reactionErrors?.add?.[args.name];
+        if (code !== undefined) throw Object.assign(new Error(code), { data: { error: code } });
+        return { ok: true };
+      },
+      async remove(args: ReactionCall) {
+        reactionCalls.push({ op: 'remove', name: args.name, timestamp: args.timestamp });
+        const code = options.reactionErrors?.remove?.[args.name];
+        if (code !== undefined) throw Object.assign(new Error(code), { data: { error: code } });
         return { ok: true };
       },
     },
   };
 
-  return { client: client as unknown as SlackWebApi, replies, posted, updated, authCalls: () => authCalls };
+  return { client: client as unknown as SlackWebApi, replies, posted, updated, reactionCalls, authCalls: () => authCalls };
 }
 
 const HUMAN_1: FakeMessage = { ts: '1734251000.001200', user: 'U1', text: 'The greeting should address the whole world.' };
@@ -491,5 +510,50 @@ describe('Slack channel — buttons (FAC-33)', () => {
     await intake.click(body(THREAD.channel, 'factory.plan.go'));
     await queue.idle();
     assert.deepEqual(seen, ['factory.plan.go']);
+  });
+});
+
+describe('Slack channel — status reactions (FAC-36)', () => {
+  const OTHERS = ['wrench', 'question', 'mag', 'bug', 'x', 'white_check_mark'];
+
+  it('first sight adds ant and the status on the top-level message, and removes the other six', async () => {
+    const fake = fakeSlack();
+    await createSlackChannel(fake.client).setStatus?.(THREAD, 'reported');
+    assert.deepEqual(fake.reactionCalls, [
+      { op: 'add', name: 'ant', timestamp: THREAD.threadTs },
+      { op: 'add', name: 'mailbox', timestamp: THREAD.threadTs },
+      ...OTHERS.map((name) => ({ op: 'remove', name, timestamp: THREAD.threadTs })),
+    ]);
+  });
+
+  it('a change adds the new status and removes only the previous one; a repeat does nothing', async () => {
+    const fake = fakeSlack();
+    const channel = createSlackChannel(fake.client);
+    await channel.setStatus?.(THREAD, 'reported');
+    fake.reactionCalls.length = 0;
+    await channel.setStatus?.(THREAD, 'working');
+    assert.deepEqual(fake.reactionCalls.map((c) => `${c.op} ${c.name}`), ['add wrench', 'remove mailbox']);
+    fake.reactionCalls.length = 0;
+    await channel.setStatus?.(THREAD, 'working');
+    assert.deepEqual(fake.reactionCalls, []);
+  });
+
+  it('already_reacted and no_reaction are not errors; another error rejects', async () => {
+    const quiet = fakeSlack({ reactionErrors: { add: { ant: 'already_reacted', mailbox: 'already_reacted' }, remove: { wrench: 'no_reaction' } } });
+    await createSlackChannel(quiet.client).setStatus?.(THREAD, 'reported');
+    const broken = fakeSlack({ reactionErrors: { add: { mailbox: 'ratelimited' } } });
+    await assert.rejects(createSlackChannel(broken.client).setStatus!(THREAD, 'reported'));
+  });
+
+  it('two concurrent calls on one thread end with one status emoji', async () => {
+    const fake = fakeSlack();
+    const channel = createSlackChannel(fake.client);
+    await Promise.all([channel.setStatus!(THREAD, 'reported'), channel.setStatus!(THREAD, 'working')]);
+    const shown = new Set<string>();
+    for (const call of fake.reactionCalls) {
+      if (call.op === 'add') shown.add(call.name);
+      else shown.delete(call.name);
+    }
+    assert.deepEqual([...shown].sort(), ['ant', 'wrench']);
   });
 });

@@ -1,3 +1,5 @@
+import type { StatusReaction } from './status.js';
+
 /** The Slack thread (or its console stand-in) a run belongs to. */
 export interface ThreadRef {
   channel: string;
@@ -36,8 +38,6 @@ export interface PostOptions {
 }
 
 export interface Channel {
-  /** Acknowledges the mentioning message (a reaction in Slack). */
-  ack(thread: ThreadRef, messageTs: string): Promise<void>;
   readThread(thread: ThreadRef): Promise<ThreadMessage[]>;
   /** Posts the text as a reply in the thread; resolves with the ts of the posted message. */
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
@@ -47,4 +47,9 @@ export interface Channel {
   open?(channel: string, text: string, options?: PostOptions): Promise<ThreadRef>;
   /** Replaces the text of a message the bot posted and drops its buttons. Optional: callers skip it when absent. */
   update?(thread: ThreadRef, ts: string, text: string, options?: PostOptions): Promise<void>;
+  /**
+   * Shows the status on the thread's top-level message (`thread.threadTs`), beside the presence
+   * reaction. Optional: callers skip it when absent.
+   */
+  setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;
 }

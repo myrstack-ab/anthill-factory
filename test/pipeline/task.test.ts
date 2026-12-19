@@ -543,6 +543,7 @@ describe('ending: pull request opened (spec §4.3)', () => {
     assert.equal(result.ending.kind, 'completed');
     assert.equal(result.ending.step, 'report');
     assert.equal(result.status, 'validation');
+    assert.equal(fx.channel.statuses.at(-1)?.status, 'verifying');
     const stored = await fx.tasks.read(task.id);
     assert.equal(stored.status, 'validation');
     assert.equal(fx.channel.posts.length, 1);
@@ -1128,7 +1129,6 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
     const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
     await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
     const deaf: Channel = {
-      ack: (thread, messageTs) => fx.channel.ack(thread, messageTs),
       readThread: (thread) => fx.channel.readThread(thread),
       async post() {
         throw new Error('slack is down');
@@ -1166,6 +1166,50 @@ describe('the exit routine runs when a step throws (spec §4.1, §4.3)', () => {
 });
 
 describe('ending: suspended (spec §4.1, §10; ROUTE_SPEC §7)', () => {
+  it('shows :wrench: at the start and :question: at the exit, and :wrench: again on resume (FAC-36)', async () => {
+    const fx = await fixture('task-suspend-reactions');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const signOff: Step = {
+      name: 'sign-off',
+      async run() {
+        return { kind: 'suspend', waitingFor: 'approval' };
+      },
+    };
+    const pipeline = createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [signOff, createPrepareStep({ remote: fx.origin })]);
+    await pipeline.run(task.id, THREAD);
+    assert.deepEqual(fx.channel.statuses.map((s) => s.status), ['working', 'waiting']);
+    await pipeline.run(task.id, THREAD);
+    assert.deepEqual(fx.channel.statuses.map((s) => s.status), ['working', 'waiting', 'working', 'waiting']);
+  });
+
+  it('a step that throws leaves :bug:; a failing reaction call lands in exitErrors and changes no status (FAC-36)', async () => {
+    const fx = await fixture('task-failed-reactions');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const boom: Step = {
+      name: 'boom',
+      async run() {
+        throw new Error('kaboom');
+      },
+    };
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [boom]).run(task.id, THREAD);
+    assert.equal(fx.channel.statuses.at(-1)?.status, 'failed');
+    assert.equal(result.status, 'blocked');
+
+    const second = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(second.id, DEFAULT_CRITERIA);
+    const deaf: Channel = {
+      ...fx.channel,
+      async setStatus() {
+        throw new Error('reactions are down');
+      },
+    };
+    const again = await createTaskPipeline({ ...pipelineDeps(fx, scriptedAgents()), channel: deaf }, [boom]).run(second.id, THREAD);
+    assert.ok(again.exitErrors.some((line) => line.includes('reactions are down')));
+    assert.equal(again.status, 'blocked');
+  });
+
   it('sets the task waiting and posts nothing: the step already posted what the run waits for', async () => {
     const fx = await fixture('task-suspend');
     const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });

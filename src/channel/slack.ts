@@ -4,9 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { App, webApi as slackWebApi } from '@slack/bolt';
 import type { webApi } from '@slack/bolt';
 import type { Channel, ChannelFile, PostOptions, ThreadMessage, ThreadRef } from './channel.js';
-
-/** The reaction `ack` adds to the mentioning message. */
-export const ACK_REACTION = 'eyes';
+import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 /** The environment variables holding the Slack secrets. */
 export const SLACK_BOT_TOKEN = 'SLACK_BOT_TOKEN';
@@ -106,7 +104,7 @@ export function restoreMentions(neutralised: string, mentions: readonly string[]
 
 /** The part of the Slack Web API client the channel uses. A Bolt `app.client` satisfies it. */
 export interface SlackWebApi {
-  reactions: Pick<webApi.WebClient['reactions'], 'add'>;
+  reactions: Pick<webApi.WebClient['reactions'], 'add' | 'remove'>;
   conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
   chat: Pick<webApi.WebClient['chat'], 'postMessage' | 'update'>;
   auth: Pick<webApi.WebClient['auth'], 'test'>;
@@ -166,7 +164,8 @@ function platformError(err: unknown): string | undefined {
 
 /**
  * The `Channel` over the Slack Web API.
- * - `ack` adds the `eyes` reaction to the message (a reaction that is already there is not an error).
+ * - `setStatus` shows the status on the thread's top-level message: `:ant:` always, plus exactly one status
+ *   reaction (the new one is added before the previous is removed; already present or absent is not an error).
  * - `readThread` returns the messages of the thread, oldest first, as `{ ts, user, text }`;
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
  *   the client is authenticated as are never among them: its identity is resolved with
@@ -271,14 +270,44 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
     return { channel, threadTs: result.ts ?? before };
   }
 
+  const shown = new Map<string, StatusReaction>();
+  const chains = new Map<string, Promise<void>>();
+
+  const addReaction = async (thread: ThreadRef, name: string): Promise<void> => {
+    try {
+      await client.reactions.add({ channel: thread.channel, timestamp: thread.threadTs, name });
+    } catch (err) {
+      if (platformError(err) !== 'already_reacted') throw err;
+    }
+  };
+  const removeReaction = async (thread: ThreadRef, name: string): Promise<void> => {
+    try {
+      await client.reactions.remove({ channel: thread.channel, timestamp: thread.threadTs, name });
+    } catch (err) {
+      if (platformError(err) !== 'no_reaction') throw err;
+    }
+  };
+  const applyStatus = async (thread: ThreadRef, key: string, status: StatusReaction): Promise<void> => {
+    const before = shown.get(key);
+    if (before === status) return;
+    if (before === undefined) await addReaction(thread, PRESENCE_REACTION);
+    await addReaction(thread, STATUS_REACTIONS[status]);
+    shown.set(key, status);
+    const stale =
+      before === undefined
+        ? (Object.keys(STATUS_REACTIONS) as StatusReaction[]).filter((name) => name !== status)
+        : [before];
+    for (const name of stale) await removeReaction(thread, STATUS_REACTIONS[name]);
+  };
+
   return {
     open,
-    async ack(thread: ThreadRef, messageTs: string): Promise<void> {
-      try {
-        await client.reactions.add({ channel: thread.channel, timestamp: messageTs, name: ACK_REACTION });
-      } catch (err) {
-        if (platformError(err) !== 'already_reacted') throw err;
-      }
+    setStatus(thread: ThreadRef, status: StatusReaction): Promise<void> {
+      const key = `${thread.channel}/${thread.threadTs}`;
+      const previous = chains.get(key) ?? Promise.resolve();
+      const run = previous.then(() => applyStatus(thread, key, status));
+      chains.set(key, run.catch(() => undefined));
+      return run;
     },
 
     async readThread(thread: ThreadRef): Promise<ThreadMessage[]> {

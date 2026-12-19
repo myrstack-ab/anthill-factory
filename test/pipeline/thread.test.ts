@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import type { ThreadMessage } from '../../src/channel/channel.js';
 import type { TaskPipeline } from '../../src/pipeline/task.js';
-import { createThreadPipeline, filedMessage, fullMessage, retryMessage, threadEndingMessage, threadSteps } from '../../src/pipeline/thread.js';
+import { createThreadPipeline, filedMessage, fullMessage, retryMessage, threadEndingMessage, threadReaction, threadSteps } from '../../src/pipeline/thread.js';
 import type { ThreadPipeline } from '../../src/pipeline/thread.js';
 import type { RequestsArtifact } from '../../src/steps/extract.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
@@ -1822,5 +1822,17 @@ describe('several tasks in one thread (FAC-30)', () => {
       assert.deepEqual(second.retried, ['FAC-2']);
       assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
     });
+  });
+});
+
+describe('threadReaction (FAC-36)', () => {
+  const ending = (kind: RunEnding['kind']): RunEnding => ({ kind, step: 's', reason: 'r' });
+  it('follows the first matching rule', () => {
+    assert.equal(threadReaction(ending('aborted'), { startsHere: true }), 'failed');
+    assert.equal(threadReaction(ending('suspended'), { startsHere: false }), 'waiting');
+    assert.equal(threadReaction(ending('completed'), { startsHere: true, ownStatus: 'done' }), 'reported');
+    assert.equal(threadReaction(ending('completed'), { startsHere: false, ownStatus: 'discarded' }), 'rejected');
+    assert.equal(threadReaction(ending('completed'), { startsHere: false }), 'done');
+    assert.equal(threadReaction(ending('stopped'), { startsHere: false }), 'rejected');
   });
 });
