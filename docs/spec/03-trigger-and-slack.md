@@ -24,7 +24,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   | `:mag:` | pull request submitted, task in verification |
   | `:bug:` | failed or crashed (an abort) |
   | `:x:` | rejected, closed, stopped on request, or concluded without carrying out the request |
-  | `:white_check_mark:` | completed (an investigation concluded, a retry submitted) |
+  | `:white_check_mark:` | completed (an investigation concluded, a retry submitted, an interactive session ended) |
+  | `:speech_balloon:` | an interactive session is open on the thread; the checkmark replaces it when the session ends |
 
   A failing reaction call never fails a run: it is logged or reported in the run's errors.
 

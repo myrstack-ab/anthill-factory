@@ -298,7 +298,9 @@ something non-standard. It has shell and file tools in the factory checkout and 
 From then on every message in the thread, mention or not, from anyone, goes to the agent with the sender's
 name, and its replies are posted in the thread. While a message waits for its reply, the harness shows :brain: on that message and removes it when the reply arrives (the agent never sets reactions). The session ends when someone asks to shut it down, after
 30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
-first message of the session says so. After that the thread works as usual again.
+first message of the session says so. While the session is open the top-level message shows
+:speech_balloon: as its status reaction; when the session ends it becomes :white_check_mark:. Only the
+harness sets it, the agent has no tool for reactions. After that the thread works as usual again.
 
 An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a

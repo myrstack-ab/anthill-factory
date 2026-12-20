@@ -535,7 +535,7 @@ describe('Slack channel — buttons (FAC-33)', () => {
 });
 
 describe('Slack channel — status reactions (FAC-36)', () => {
-  const OTHERS = ['wrench', 'question', 'mag', 'bug', 'x', 'white_check_mark'];
+  const OTHERS = ['wrench', 'question', 'mag', 'bug', 'x', 'white_check_mark', 'speech_balloon'];
 
   it('first sight adds ant and the status on the top-level message, and removes the other six', async () => {
     const fake = fakeSlack();

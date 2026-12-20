@@ -8,6 +8,7 @@ import type { SessionManager } from '../../src/session/manager.js';
 import { readSessionRecords, writeSessionRecord } from '../../src/session/store.js';
 import { clearShutdown, readShutdown, writeShutdown } from '../../src/work/order.js';
 import { SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../../src/pipeline/shutdown.js';
+import { STATUS_REACTIONS } from '../../src/channel/status.js';
 import type { Channel } from '../../src/channel/channel.js';
 import { dataBlocks, factoryConfig, fakeProject, makeFixture, okResult, postTexts, scriptedAgents, THREAD, TS2, TS3 } from '../fixture.js';
 import type { AnyAgentRequest, Fixture, ScriptedAgents } from '../fixture.js';
@@ -26,6 +27,7 @@ interface Rig {
   shutdowns: number;
   reactions: { op: 'add' | 'remove'; ts: string; name: string }[];
   failReactions: { on: boolean };
+  statuses: string[];
 }
 
 async function rig(label: string, logs: string[] = []): Promise<Rig> {
@@ -35,6 +37,7 @@ async function rig(label: string, logs: string[] = []): Promise<Rig> {
   const timers = new FakeTimers();
   const reactions: Rig['reactions'] = [];
   const failReactions = { on: false };
+  const statuses: string[] = [];
   const channel: Channel = {
     addReaction: async (_t, ts, name) => {
       if (failReactions.on) throw new Error('boom add');
@@ -47,6 +50,9 @@ async function rig(label: string, logs: string[] = []): Promise<Rig> {
     readThread: (t) => fx.channel.readThread(t),
     post: (t, text, o) => fx.channel.post(t, text, o),
     postFiles: (t, text, files, o) => fx.channel.postFiles(t, text, files, o),
+    setStatus: async (t, s) => {
+      statuses.push(s);
+    },
     userName: async (id) => ({ U1: 'Ann', U2: 'Bob' })[id] ?? id,
   };
   const state = { shutdowns: 0 };
@@ -68,6 +74,7 @@ async function rig(label: string, logs: string[] = []): Promise<Rig> {
     agents,
     timers,
     manager,
+    statuses,
     get shutdowns() {
       return state.shutdowns;
     },
@@ -241,6 +248,19 @@ describe('interactive sessions — closing (FAC-3)', () => {
     r.manager.reaction({ channel: THREAD.channel, itemTs: THREAD.threadTs, user: 'U2', reaction: 'octagonal_sign' });
     await until(() => postTexts(r.fx).includes(closedMessage('stop-sign', 'Bob')));
     await assertClosed(r, closedMessage('stop-sign', 'Bob'));
+    assert.deepEqual(r.statuses, ['conversing', 'done']);
+  });
+
+  it('shows the speech bubble while open and the checkmark once closed (FAC-6)', async () => {
+    const r = await rig('session-status');
+    r.agents.queue('session', answer('a'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.deepEqual(r.statuses, ['conversing']);
+    await r.manager.close(THREAD, 'idle');
+    assert.deepEqual(r.statuses, ['conversing', 'done']);
+    assert.equal(STATUS_REACTIONS.conversing, 'speech_balloon');
+    assert.equal(STATUS_REACTIONS.done, 'white_check_mark');
   });
 });
 

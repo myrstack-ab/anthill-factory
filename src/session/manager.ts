@@ -187,9 +187,19 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     }
   };
 
+  /** The harness alone sets the status reaction; a failure is logged, never thrown. */
+  const showStatus = async (thread: ThreadRef, status: 'conversing' | 'done'): Promise<void> => {
+    try {
+      await deps.channel.setStatus?.(thread, status);
+    } catch (err) {
+      log(`session ${keyOf(thread)}: status reaction failed — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const finalize = async (live: Live, reason: CloseReason, by?: string): Promise<void> => {
     await unthink(live, [...live.thinking.keys()]);
     await removeSessionRecord(home, live.record.thread).catch(() => undefined);
+    await showStatus(live.record.thread, 'done');
     await post(live.record.thread, closedMessage(reason, by));
   };
 
@@ -333,6 +343,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       });
       await save(live);
       armTimer(live, SESSION_IDLE_MS);
+      await showStatus(input.thread, 'conversing');
       await post(input.thread, launchMessage(input.model));
       manager.relay({ thread: input.thread, ...input.firstMessage });
       return true;
@@ -381,6 +392,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           continue;
         }
         armTimer(live, SESSION_IDLE_MS - Math.max(0, quiet));
+        await showStatus(record.thread, 'conversing');
         await post(record.thread, RESUMED_MESSAGE);
         for (const m of record.pending) think(live, m.ts);
         kick(live);
