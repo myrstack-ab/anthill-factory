@@ -19,7 +19,7 @@ import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createInteractiveStep } from '../steps/interactive.js';
-import type { SessionLauncher } from '../session/manager.js';
+import type { SessionControl, SessionLauncher } from '../session/manager.js';
 import { routerStep } from '../steps/router.js';
 import { existingTasksOf, extractStep } from '../steps/extract.js';
 import { triggerMessage } from '../steps/router.js';
@@ -39,11 +39,12 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
  * investigate, factory-debug, product-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; sessions?: SessionLauncher } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; sessions?: SessionLauncher; sessionControl?: SessionControl } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
+    ...(options.sessionControl !== undefined ? { sessions: options.sessionControl } : {}),
   }), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
 

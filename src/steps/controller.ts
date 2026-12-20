@@ -7,6 +7,7 @@ import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js'
 import type { AgentCall } from '../agents/prompt.js';
 import { createPullRequestStatusReader } from '../git/github.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import type { SessionControl } from '../session/manager.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
@@ -195,7 +196,12 @@ export interface ControllerOptions {
   pullRequestStatus?: PullRequestStatusReader;
   /** Stops the factory watch process; absent outside the watch listener, where `shutdown_factory` refuses. */
   shutdown?: () => Promise<void>;
+  /** Lists and ends interactive sessions; absent outside the Slack listener, where the session tools refuse. */
+  sessions?: SessionControl;
 }
+
+/** Why the session tools and the `session` step refuse outside the Slack listener. */
+export const NO_SESSIONS = 'interactive sessions need the Slack listener';
 
 export const SHUTDOWN_QUESTION =
   'Are you sure you want to shut down the factory watch process completely? Click Confirm, or reply "yes" and mention me in this thread. Any other reply cancels.';
@@ -216,7 +222,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The eight tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `shutdown_factory`. */
+/** The ten tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -535,7 +541,57 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, shutdownFactory] as unknown as SdkTool[];
+  const sameThread = (a: { channel: string; threadTs: string }, b: { channel: string; threadTs: string }): boolean =>
+    a.channel === b.channel && a.threadTs === b.threadTs;
+
+  const listSessions = tool(
+    'list_sessions',
+    'Lists the interactive sessions open in the Slack listener for this project: thread (channel and threadTs), model, who started it, last activity, turns, pending messages, whether a turn is running, and which one is your own. It only reads.',
+    {},
+    async () => {
+      if (options.sessions === undefined) return fail(NO_SESSIONS);
+      const open = options.sessions.list().filter((s) => s.project === ctx.project.name);
+      if (open.length === 0) return ok('No interactive sessions are open.');
+      const rows = open.map((s) => ({
+        channel: s.thread.channel,
+        threadTs: s.thread.threadTs,
+        model: s.model,
+        startedBy: s.startedBy,
+        startedAt: s.startedAt,
+        lastActivityAt: s.lastActivityAt,
+        turns: s.turns,
+        pending: s.pending,
+        busy: s.busy,
+        current: sameThread(s.thread, ctx.thread),
+      }));
+      return ok(JSON.stringify(rows, null, 2));
+    },
+  );
+
+  const terminateSession = tool(
+    'terminate_session',
+    'Ends one open interactive session at once: its thread is told and its messages no longer go to the agent. Take channel and threadTs from list_sessions. Not for shutting down the factory or stopping a task run.',
+    { channel: z.string().describe('The session thread channel, from list_sessions.'), threadTs: z.string().describe('The session thread ts, from list_sessions.') },
+    async (args) => {
+      if (options.sessions === undefined) return fail(NO_SESSIONS);
+      const thread = { channel: args.channel.trim(), threadTs: args.threadTs.trim() };
+      if (sameThread(thread, ctx.thread)) return fail('this is the session you are in; set close to true in your answer to end it');
+      const notOpen = `no interactive session is open in ${thread.channel}/${thread.threadTs}; nothing changed`;
+      const found = options.sessions.list().find((s) => s.project === ctx.project.name && sameThread(s.thread, thread));
+      if (found === undefined) return fail(notOpen);
+      let by = session.requestedBy;
+      try {
+        by = (await ctx.channel.userName?.(session.requestedBy)) ?? by;
+      } catch {
+        by = session.requestedBy;
+      }
+      const ended = await options.sessions.terminate(thread, by);
+      if (!ended) return fail(notOpen);
+      return ok(`Interactive session in ${thread.channel}/${thread.threadTs} ended; its thread is told.`);
+    },
+  );
+
+  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */

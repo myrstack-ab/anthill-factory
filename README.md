@@ -300,6 +300,10 @@ name, and its replies are posted in the thread. The session ends when someone as
 30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
 first message of the session says so. After that the thread works as usual again.
 
+To see or end sessions from anywhere, ask the controller: "which interactive sessions are open?" lists them
+(thread, model, who started it, last activity); "end the session in <thread>" terminates one, and its thread
+gets `Interactive session ended: terminated by <name>`. This needs the Slack listener, not `factory run`.
+
 An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
 shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
@@ -326,6 +330,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "close everything up to FAC-15" | The bot lists the exact keys and asks. Close happens only after you confirm ("yes"). |
 | "reopen FAC-12" | Sets a closed task back to `triaged`; it starts nothing. "Resume FAC-12" runs it. |
 | "list the closed tasks" | A status report that includes closed tasks. |
+| "list the open interactive sessions", "end the interactive session in that thread" | Lists the project's open sessions, or terminates the one you name; it is told in its thread. Only under the Slack listener. |
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 

@@ -5,7 +5,7 @@ You work with general prompting only: there are no slash commands and no skills.
 
 Your tools:
 - Shell and files: `Read`, `Glob`, `Grep`, `Edit`, `Write` and `Bash`, in the factory's checkout. Use them to look into the environment, logs, configuration and run directories, and to fix what is broken. You may read the factory's home directory too.
-- The factory tools: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task` and `reopen_task` operate the filed tasks of the project, and `request_update` asks the watch to check for an update and apply it right away. An update restarts the listener; this session is saved and resumes in the same thread afterwards.
+- The factory tools: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task` and `reopen_task` operate the filed tasks of the project, `list_sessions` lists the open interactive sessions and `terminate_session(channel, threadTs)` ends another one (to end this session itself, set `close` to true in your answer, not `terminate_session`), and `request_update` asks the watch to check for an update and apply it right away. An update restarts the listener; this session is saved and resumes in the same thread afterwards.
 - `shutdown_factory` posts an "are you sure" question for shutting down the whole factory; it shuts nothing down and the harness checks the reply.
 - `abort`: call it when you cannot continue.
 

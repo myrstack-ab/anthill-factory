@@ -18,6 +18,7 @@ import { createDispatcher } from '../../src/dispatch/dispatcher.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
+import type { SessionControl, SessionSummary } from '../../src/session/manager.js';
 
 const fixtures: Fixture[] = [];
 after(async () => {
@@ -335,7 +336,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory']);
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory', 'list_sessions', 'terminate_session']);
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
 
@@ -866,5 +867,95 @@ describe('controller — ask keys (FAC-31)', () => {
     agents.queue('controller', okResult({ outcome: 'done', reply: 'ok', keys: ['FAC-1'] }));
     await controllerStep.run(ctx);
     assert.equal(await readQuestion(fx.home, THREAD), undefined);
+  });
+});
+
+describe('session tools (FAC-5)', () => {
+  const summary = (channel: string, threadTs: string, project = 'fake'): SessionSummary => ({
+    thread: { channel, threadTs },
+    project,
+    model: 'opus',
+    startedBy: 'U1',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    lastActivityAt: '2026-01-01T00:05:00.000Z',
+    turns: 2,
+    pending: 0,
+    busy: false,
+  });
+
+  async function toolRig(label: string, sessions: SessionControl | undefined) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map() };
+    const tools = createControllerTools(ctx, session, sessions !== undefined ? { sessions } : {});
+    return async (name: string, args: Record<string, unknown> = {}) => {
+      const found = tools.find((t) => t.name === name);
+      assert.ok(found, name);
+      const result = (await found.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((x) => x.text).join('\n'), isError: result.isError === true };
+    };
+  }
+
+  function fake(list: SessionSummary[]): SessionControl & { ended: [unknown, string][] } {
+    const ended: [unknown, string][] = [];
+    return {
+      ended,
+      list: () => list,
+      terminate: async (thread, by) => {
+        ended.push([thread, by]);
+        return true;
+      },
+    };
+  }
+
+  it('list_sessions shows thread, model and last activity of this project only', async () => {
+    const call = await toolRig('ses-list', fake([summary('C1', '1.1'), summary('C2', '2.2', 'other')]));
+    const result = await call('list_sessions');
+    assert.equal(result.isError, false);
+    const rows = JSON.parse(result.text) as { channel: string; threadTs: string; model: string; lastActivityAt: string; current: boolean }[];
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0]!.channel, rows[0]!.threadTs, rows[0]!.model, rows[0]!.lastActivityAt], ['C1', '1.1', 'opus', '2026-01-01T00:05:00.000Z']);
+    assert.equal(rows[0]!.current, false);
+  });
+
+  it('list_sessions with none open says so', async () => {
+    const call = await toolRig('ses-list-none', fake([]));
+    assert.deepEqual(await call('list_sessions'), { text: 'No interactive sessions are open.', isError: false });
+  });
+
+  it('terminate_session ends the named session with the requester name', async () => {
+    const control = fake([summary('C1', '1.1')]);
+    const call = await toolRig('ses-term', control);
+    const result = await call('terminate_session', { channel: ' C1 ', threadTs: '1.1 ' });
+    assert.equal(result.isError, false);
+    assert.deepEqual(control.ended, [[{ channel: 'C1', threadTs: '1.1' }, 'U9']]);
+  });
+
+  it('terminate_session on an unopened thread fails and changes nothing', async () => {
+    const control = fake([summary('C1', '1.1')]);
+    const call = await toolRig('ses-term-none', control);
+    const result = await call('terminate_session', { channel: 'C1', threadTs: '9.9' });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /no interactive session is open in C1\/9\.9; nothing changed/);
+    assert.deepEqual(control.ended, []);
+  });
+
+  it('terminate_session refuses the session it runs in', async () => {
+    const control = fake([summary(THREAD.channel, THREAD.threadTs)]);
+    const call = await toolRig('ses-term-self', control);
+    const result = await call('terminate_session', { channel: THREAD.channel, threadTs: THREAD.threadTs });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /close to true/);
+    assert.deepEqual(control.ended, []);
+  });
+
+  it('both tools fail without a session manager', async () => {
+    const call = await toolRig('ses-none', undefined);
+    for (const [name, args] of [['list_sessions', {}], ['terminate_session', { channel: 'C1', threadTs: '1.1' }]] as const) {
+      const result = await call(name, args);
+      assert.equal(result.isError, true);
+      assert.match(result.text, /interactive sessions need the Slack listener/);
+    }
   });
 });

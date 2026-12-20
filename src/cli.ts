@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createSessionManager } from './session/manager.js';
-import type { SessionLauncher } from './session/manager.js';
+import type { SessionControl, SessionLauncher } from './session/manager.js';
 import type { AgentRunner } from './types.js';
 import { createConsoleChannel } from './channel/console.js';
 import {
@@ -304,6 +304,7 @@ async function slackCommand(args: string[]): Promise<number> {
 
   // Interactive sessions (FACTORY_SPEC §4.7): the manager is built after the dispatcher, the pipelines launch through it.
   const sessionLauncher: SessionLauncher = { launch: (input) => sessions.launch(input) };
+  const sessionControl: SessionControl = { list: () => sessions.list(), terminate: (thread, by) => sessions.terminate(thread, by) };
   const pipelines = new Map<string, ThreadPipeline>();
   const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
   for (const [name, project] of projects) {
@@ -313,7 +314,7 @@ async function slackCommand(args: string[]): Promise<number> {
       mcp: remoteMcpOf(factory),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, sessions: sessionLauncher }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, sessions: sessionLauncher, sessionControl }));
   }
 
   const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);

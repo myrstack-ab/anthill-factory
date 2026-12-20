@@ -4,6 +4,7 @@ import { OVERRIDE_MODELS } from '../work/order.js';
 import type { SessionLauncher } from '../session/manager.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import type { ThreadArtifact } from './read-thread.js';
+import { NO_SESSIONS } from './controller.js';
 import { triggerMessage } from './router.js';
 
 /** The model named in the launch message (whole word, any case), else the `session` default (sonnet). */
@@ -30,7 +31,7 @@ export function createInteractiveStep(options: { sessions?: SessionLauncher }): 
   return {
     name: 'session',
     async run(ctx: RunContext): Promise<StepResult> {
-      if (options.sessions === undefined) return { kind: 'stop', reason: 'interactive sessions need the Slack listener' };
+      if (options.sessions === undefined) return { kind: 'stop', reason: NO_SESSIONS };
       const thread = await ctx.run.read<ThreadArtifact>('thread');
       const message = triggerMessage(thread.messages, ctx.mentionTs);
       if (message === undefined) return { kind: 'stop', reason: 'nothing to act on' };

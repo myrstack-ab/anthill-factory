@@ -36,7 +36,7 @@ import type { SlotName, WorkDir } from '../work/workdir.js';
 import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
 import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
 import { clearStopMarker, closeRunSignal, openRunSignal, readStopMarker } from '../runs/stop.js';
-import type { SessionLauncher } from '../session/manager.js';
+import type { SessionControl, SessionLauncher } from '../session/manager.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -59,6 +59,8 @@ export interface PipelineDeps {
   shutdown?: () => Promise<void>;
   /** Launches interactive sessions (the Slack listener's session manager). Absent: a `session` request stops. */
   sessions?: SessionLauncher;
+  /** Lists and ends interactive sessions for the controller; absent outside the Slack listener. */
+  sessionControl?: SessionControl;
 }
 
 /** The task store of a set of dependencies. */
