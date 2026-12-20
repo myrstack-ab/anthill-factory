@@ -256,3 +256,35 @@ export function createPullRequestStatusReader(
     return summarizePullRequestStatus(JSON.parse(view.output));
   };
 }
+
+export const PULL_REQUEST_WATCH_FIELDS = `${PULL_REQUEST_STATUS_FIELDS},isCrossRepository,headRefName,headRefOid`;
+
+/** An open pull request as the PR watcher sees it (FAC-8). */
+export interface WatchedPullRequest extends PullRequestStatus {
+  branch: string;
+  headSha: string;
+  crossRepository: boolean;
+}
+
+const watchItemSchema = z.object({
+  headRefName: z.string(),
+  headRefOid: z.string(),
+  isCrossRepository: z.boolean().nullish(),
+});
+
+/** Lists the open pull requests of `repo` with one read-only call of the GitHub CLI. Throws on failure. */
+export async function listOpenPullRequests(
+  repo: string,
+  run: (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult> = (c, o) => execAsApp(c, o, repoOwner(repo)),
+): Promise<WatchedPullRequest[]> {
+  const list = await run(`gh pr list --repo ${quoteArg(repo)} --state open --limit 100 --json ${PULL_REQUEST_WATCH_FIELDS}`, {
+    cwd: process.cwd(),
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+  if (list.exitCode !== 0) throw new Error(`gh pr list failed (exit ${list.exitCode}): ${list.output.trim().slice(-500)}`);
+  const items = JSON.parse(list.output) as unknown[];
+  return items.map((raw) => {
+    const extra = watchItemSchema.parse(raw);
+    return { ...summarizePullRequestStatus(raw), branch: extra.headRefName, headSha: extra.headRefOid, crossRepository: extra.isCrossRepository ?? false };
+  });
+}

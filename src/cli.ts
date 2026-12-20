@@ -34,6 +34,8 @@ import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 import { createTaskStore } from './tasks/store.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { IssuePoller } from './intake/github-issues.js';
+import { listOpenPullRequests } from './git/github.js';
+import { createPrWatcher, startPrWatching } from './pr-watch/watcher.js';
 import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues } from './git/issues.js';
 import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
 import { stopListener } from './listener-stop.js';
@@ -430,6 +432,25 @@ async function slackCommand(args: string[]): Promise<number> {
     });
     out(`polling GitHub issues of ${project.repo} (label ${settings.label}, every ${settings.intervalMinutes} min)`);
     pollers.push(startIssuePolling(importer, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
+  }
+
+  // PR watching (FAC-8): one watcher per project that has a `pr-watch` block.
+  for (const [, project] of projects) {
+    const settings = project.prWatch;
+    if (settings === undefined) continue;
+    const watcher = createPrWatcher({
+      project,
+      home: factory.home,
+      taskPrefix: factory.taskPrefix,
+      tasks: createTaskStore(factory.home, factory.taskPrefix),
+      channel: listener.channel,
+      listPullRequests: (repo) => listOpenPullRequests(repo),
+      dispatch: submit,
+      dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+      log: logErr,
+    });
+    out(`watching pull requests of ${project.repo} (${Object.keys(settings.triggers).join(', ') || 'no triggers'}, every ${settings.intervalMinutes} min)`);
+    pollers.push(startPrWatching(watcher, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
   }
 
   const identity = processIdentity();

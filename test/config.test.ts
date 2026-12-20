@@ -455,6 +455,47 @@ describe('agents.cache-ttl — the prompt cache lifetime (EVAL_SPEC.md A1b)', ()
   });
 });
 
+describe('pr-watch (FAC-8)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+
+  it('is off when the block is absent', async () => {
+    assert.equal((await load('')).prWatch, undefined);
+  });
+
+  it('lists only the enabled triggers, with default workflows, interval and cap', async () => {
+    const config = await load('pr-watch:\n  conflict:\n    enabled: true\n  checks-failed:\n    enabled: false\n  green:\n    enabled: true\n');
+    assert.deepEqual(config.prWatch, {
+      intervalMinutes: 5,
+      triggers: {
+        conflict: { workflow: 'revision', maxInvocations: 3 },
+        green: { workflow: 'notify', maxInvocations: 3 },
+      },
+    });
+  });
+
+  it('honours overrides: block cap, trigger cap, workflow, instructions, interval', async () => {
+    const config = await load(
+      'pr-watch:\n  interval-minutes: 1\n  max-invocations: 2\n  checks-failed:\n    enabled: true\n    max-invocations: 1\n    instructions: Run npm test first.\n  green:\n    enabled: true\n    workflow: revision\n',
+    );
+    assert.deepEqual(config.prWatch, {
+      intervalMinutes: 1,
+      triggers: {
+        'checks-failed': { workflow: 'revision', maxInvocations: 1, instructions: 'Run npm test first.' },
+        green: { workflow: 'revision', maxInvocations: 2 },
+      },
+    });
+  });
+
+  it('rejects an unknown key, a zero cap, a bad workflow and a missing enabled', async () => {
+    await assertInvalid(load('pr-watch:\n  merge:\n    enabled: true\n'), 'pr-watch');
+    await assertInvalid(load('pr-watch:\n  max-invocations: 0\n'), 'pr-watch.max-invocations');
+    await assertInvalid(load('pr-watch:\n  green:\n    enabled: true\n    workflow: merge\n'), 'pr-watch.green.workflow');
+    await assertInvalid(load('pr-watch:\n  conflict:\n    instructions: x\n'), 'pr-watch.conflict.enabled');
+  });
+});
+
 describe('github-issues (FAC-35)', () => {
   const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
   const base = 'name: spark\nrepo: o/r\nbase: main\n';

@@ -158,7 +158,7 @@ export interface IssuePoller {
 
 /** Polls now and then `intervalMs` after each poll ends; polls never overlap. */
 export function startIssuePolling(
-  importer: IssueImporter,
+  importer: { poll(): Promise<unknown> },
   intervalMs: number,
   timers: Timers,
   log: (text: string) => void,
