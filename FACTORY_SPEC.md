@@ -24,7 +24,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.3 | Red/green proof (harness) | [07-verification.md](docs/spec/07-verification.md) | Proving tests fail without the change and pass with it |
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
-| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits, `slack.triggers` and remote `mcp` servers) and `projects/<name>.yml`: keys, defaults, validation |
+| 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits, `slack.triggers` and remote `mcp` servers) and `projects/<name>.yml` (incl. `pr-watch`): keys, defaults, validation |
 | 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |
 | 9.1 | Claude Agent SDK binding | [09.1-claude-agent-sdk-binding.md](docs/spec/09.1-claude-agent-sdk-binding.md) | `AgentRunner` on the SDK `query()`: tools, permissions, remote MCP servers, sessions, abort |
 | 10 | Planned steps | [10-planned-steps.md](docs/spec/10-planned-steps.md) | Steps the contract is sized for but not built yet |
@@ -32,3 +32,4 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 12 | Testing | [12-testing.md](docs/spec/12-testing.md) | Test suite scope, `npm test`, `npm run typecheck`, fakes |
 | 13 | Known limits | [13-known-limits.md](docs/spec/13-known-limits.md) | Accepted gaps: no sandbox, flaky tests, re-runs, queue persistence, dispatcher deadlock, PR follow-up |
 | 14 | Watch | [14-watch.md](docs/spec/14-watch.md) | `npm run watch`: keep the listener on the newest verified upstream commit; its web server serves the dashboard, `GET /api/v1/overview` and the task detail endpoint `GET /api/v1/tasks/:id` with a detail page |
+| 15 | PR watching | [15-pr-watch.md](docs/spec/15-pr-watch.md) | `pr-watch` project block: the factory's own open pull requests are classified (conflict, failed checks, green) and start a workflow (`revision` or `notify`), at most `max-invocations` times per pull request and trigger; per-trigger instructions |

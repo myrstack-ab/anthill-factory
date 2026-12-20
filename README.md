@@ -156,6 +156,26 @@ comments with what happens next. From then on the factory's task is the master: 
 honored**. To import an issue again, remove `SUBMITTED_TO_FACTORY`. The GitHub CLI login of the host needs rights
 to create labels and to edit and comment on issues. At most 100 issues are read per poll.
 
+## PR watching
+
+Add a `pr-watch` block to a project to have the factory follow up on its own open pull requests (only those it
+opened for its own tasks; other pull requests are ignored):
+
+```yaml
+pr-watch:
+  interval-minutes: 5      # default 5
+  max-invocations: 3       # default 3: runs per pull request and trigger
+  conflict:      { enabled: true }
+  checks-failed: { enabled: true, instructions: "Run npm test locally first." }
+  green:         { enabled: true }
+```
+
+Every `interval-minutes` `factory slack` lists the open pull requests. A conflicting one or one with failing
+checks starts a revision from `pr-checkout` (workflow `revision`); a green one (checks pass, no conflicts) posts
+in the task's thread (workflow `notify`). `workflow` can be set per trigger. A trigger starts at most
+`max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
+same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
+
 ## Adding a project
 
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
@@ -174,6 +194,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
 | `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
+| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision` or `notify`), `instructions`, `max-invocations`. Absent means off. |
 | `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 

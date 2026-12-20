@@ -39,7 +39,7 @@ Beside the slots it holds `spec/<ID>-spec-round-<k>.md` (the spec as posted
 for each plan round), `sketches/round-<k>/` (one directory per sketch round:
 the option files and their pictures), `plan-draft/spec.md` (the file the
 `plan` agent writes the design into, §4.5), `suspended.json` while a run of the
-task waits (§4.1), `order.json` while a run order stands (§4.2) and
+task waits (§4.1), `order.json` while a run order stands (§4.2), `pr-watch.json` (the PR watcher's counters, §15) and
 `sessions.json`, the last agent call of `judge`, `plan` and `implement`:
 
 ```ts
