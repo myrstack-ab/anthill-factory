@@ -96,7 +96,7 @@ interface RunContext {
 
 ```ts
 interface Channel {
-  readThread(thread: ThreadRef): Promise<{ ts: string; user: string; text: string }[]>;
+  readThread(thread: ThreadRef, options?: { includeOwn?: boolean }): Promise<{ ts: string; user: string; text: string; factory?: boolean }[]>;
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   postFiles(thread: ThreadRef, text: string, files: { path: string; title: string }[], options?: PostOptions): Promise<{ ts: string }>;
   setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;   // :ant: + one status reaction on the top-level message

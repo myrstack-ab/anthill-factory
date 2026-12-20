@@ -50,7 +50,7 @@ export function createConsoleChannel(
       channel.statuses.push({ thread, status });
       out(`[status ${thread.channel}/${thread.threadTs} :${PRESENCE_REACTION}: :${STATUS_REACTIONS[status]}:]`);
     },
-    async readThread(): Promise<ThreadMessage[]> {
+    async readThread(_thread, _options): Promise<ThreadMessage[]> {
       const parsed = threadFileSchema.safeParse(JSON.parse(await readFile(threadFile, 'utf8')));
       if (!parsed.success) {
         throw new Error(`${threadFile}: expected a JSON array of { ts, user, text } messages`);

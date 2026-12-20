@@ -209,6 +209,27 @@ describe('Slack channel — readThread leaves out the bot\'s own messages (spec 
   });
 });
 
+describe('Slack channel — readThread with includeOwn keeps the bot\'s own messages as factory posts', () => {
+  it('returns them in thread order, marked factory, beside the others', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT, OTHER_BOT, HUMAN_2]] });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD, { includeOwn: true });
+    assert.deepEqual(
+      messages.map((m) => [m.ts, m.factory]),
+      [
+        ['1734251000.001200', undefined],
+        [OWN_AS_USER.ts, true],
+        [OWN_AS_BOT.ts, true],
+        ['1734251070.006900', undefined],
+        ['1734251090.007700', undefined],
+      ],
+    );
+  });
+  it('without the option the bot\'s messages stay out', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT]] });
+    assert.equal((await createSlackChannel(slack.client).readThread(THREAD, {})).length, 1);
+  });
+});
+
 describe('Slack channel — readThread reads the whole thread, page by page (spec §3)', () => {
   const PAGES: FakeMessage[][] = [
     [HUMAN_1, OWN_AS_USER],

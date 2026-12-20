@@ -7,7 +7,7 @@ import { REQUEST_TYPES } from '../types.js';
 import type { RequestType } from '../types.js';
 import type { TriggerRule } from '../config.js';
 import type { SessionManager } from '../session/manager.js';
-import type { Channel, ChannelFile, PostOptions, ThreadMessage, ThreadRef } from './channel.js';
+import type { Channel, ChannelFile, PostOptions, ReadThreadOptions, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 /** The environment variables holding the Slack secrets. */
@@ -173,7 +173,8 @@ function platformError(err: unknown): string | undefined {
  *   reaction (the new one is added before the previous is removed; already present or absent is not an error).
  * - `readThread` returns the messages of the thread, oldest first, as `{ ts, user, text }`;
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
- *   the client is authenticated as are never among them: its identity is resolved with
+ *   the client is authenticated as are never among them, unless `options.includeOwn` is set: then they are kept, in
+ *   thread order, marked `factory: true`: its identity is resolved with
  *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
  * - `post` sends the text, neutralised (the `<@id>` of `options.mentions` stay live mentions), as a reply in the thread, and resolves with the ts
  *   `chat.postMessage` returns (the local clock before the call, as a ts, if Slack returns none).
@@ -325,7 +326,7 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
       return run;
     },
 
-    async readThread(thread: ThreadRef): Promise<ThreadMessage[]> {
+    async readThread(thread: ThreadRef, readOptions: ReadThreadOptions = {}): Promise<ThreadMessage[]> {
       const own = await resolveSelf();
       const seen = new Set<string>();
       const messages: ThreadMessage[] = [];
@@ -340,12 +341,15 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
         for (const message of page.messages ?? []) {
           if (message.ts === undefined || seen.has(message.ts)) continue;
           seen.add(message.ts);
-          if (own.userId !== undefined && message.user === own.userId) continue;
-          if (own.botId !== undefined && message.bot_id === own.botId) continue;
+          const isOwn =
+            (own.userId !== undefined && message.user === own.userId) ||
+            (own.botId !== undefined && message.bot_id === own.botId);
+          if (isOwn && readOptions.includeOwn !== true) continue;
           messages.push({
             ts: message.ts,
             user: message.user ?? message.bot_id ?? 'unknown',
             text: message.text ?? '',
+            ...(isOwn ? { factory: true } : {}),
           });
         }
         const next = page.response_metadata?.next_cursor;
