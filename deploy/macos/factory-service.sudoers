@@ -1,0 +1,7 @@
+# /etc/sudoers.d/factory-service (root:wheel, mode 440)
+# The factory account may control its own launchd service, without a password, and nothing else.
+factory ALL=(root) NOPASSWD: /bin/launchctl kickstart -k system/tech.myrstack.factory, \
+  /bin/launchctl kill SIGTERM system/tech.myrstack.factory, \
+  /bin/launchctl bootout system/tech.myrstack.factory, \
+  /bin/launchctl bootstrap system /Library/LaunchDaemons/tech.myrstack.factory.plist, \
+  /bin/launchctl print system/tech.myrstack.factory

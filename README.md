@@ -31,6 +31,9 @@ fail before any change. For `spark`, whose suite passes on Linux only, that is W
 
 Run one factory process per factory home.
 
+The production factory runs as a launchd service on a Mac mini: how to restart, update and change
+it is in [docs/macos-server.md](docs/macos-server.md).
+
 ## Slack setup
 
 1. Open <https://api.slack.com/apps>, choose **Create New App → From a manifest**, pick the
