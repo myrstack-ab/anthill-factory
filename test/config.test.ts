@@ -342,13 +342,14 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
     assert.equal(stepModel(base, 'sketch'), 'sonnet');
     assert.equal(stepModel(base, 'sign-off'), 'haiku');
     assert.equal(stepModel(base, 'revise'), 'sonnet');
+    assert.equal(stepModel(base, 'session'), 'sonnet');
   });
 });
 

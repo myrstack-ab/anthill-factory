@@ -6,7 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 /** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug', 'product-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /**

@@ -16,12 +16,15 @@ oauth_config:
       - chat:write           # reply in the thread
       - reactions:write      # acknowledge the mention with a reaction
       - files:write          # post pictures (rendered sketches) in the thread
+      - reactions:read       # the stop-sign reaction that closes an interactive session
+      - users:read           # sender names relayed to an interactive session
 settings:
   event_subscriptions:
     bot_events:
       - app_mention
       - message.channels    # top-level messages in public channels, for trigger rules (slack.triggers)
       - message.groups      # the same in private channels
+      - reaction_added      # a stop sign on the top-level message closes an interactive session
   interactivity:
     is_enabled: true    # buttons on the plan sign-off and shutdown messages; Socket Mode needs no request URL
   org_deploy_enabled: false

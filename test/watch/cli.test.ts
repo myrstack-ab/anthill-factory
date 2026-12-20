@@ -155,6 +155,29 @@ describe('check schedule (WATCH_SPEC §4)', () => {
     return { loop, timers, logs };
   }
 
+  it('runNow starts a check at once, but not while one is in flight (FAC-3)', async () => {
+    const runs: Deferred<void>[] = [];
+    const { loop, timers } = makeLoop(() => {
+      const run = deferred();
+      runs.push(run);
+      return run.promise;
+    });
+    loop.start();
+    loop.runNow();
+    assert.equal(runs.length, 1);
+    runs[0]!.resolve();
+    await loop.idle();
+    assert.equal(timers.pending, 1);
+    loop.runNow();
+    assert.equal(runs.length, 2);
+    assert.equal(timers.pending, 0);
+    loop.stop();
+    runs[1]!.resolve();
+    await loop.idle();
+    loop.runNow();
+    assert.equal(runs.length, 2);
+  });
+
   it('checks once at start, then the interval after each check ends; checks never overlap', async () => {
     const runs: Deferred<void>[] = [];
     const { loop, timers } = makeLoop(() => {
@@ -248,6 +271,7 @@ describe('stopping the watch (WATCH_SPEC §5)', () => {
         loop.stopped += 1;
       },
       idle: () => inFlight.promise,
+      runNow() {},
     };
     return loop;
   }

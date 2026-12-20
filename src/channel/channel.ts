@@ -52,4 +52,6 @@ export interface Channel {
    * reaction. Optional: callers skip it when absent.
    */
   setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;
+  /** The display name of a user id (Slack); optional, callers fall back to the id. */
+  userName?(id: string): Promise<string>;
 }

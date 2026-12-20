@@ -61,6 +61,8 @@ Token Scopes** (or paste the current manifest under **App Manifest**), then **In
 Reinstall to Workspace**. If the **Bot User OAuth Token** shown afterwards differs, update
 `SLACK_BOT_TOKEN` in `.env`.
 
+**Reactions and names (interactive sessions).** A stop-sign reaction closes an interactive session and the sender names relayed to it come from Slack, so the app needs the scopes `reactions:read` and `users:read` and the event `reaction_added` (all in `slack-app-manifest.yml`). An existing install: paste the current manifest under **App Manifest** and reinstall. Without them the stop sign does nothing and names fall back to user ids.
+
 **Buttons (interactivity).** The plan sign-off and the shutdown question carry buttons (**Go** /
 **Abandon**, **Confirm shutdown** / **Cancel**). Clicks reach the bot over the same Socket Mode
 connection, so no request URL is needed, and no scope is added. An app created from an older
@@ -122,6 +124,7 @@ repositories of other owners use the machine's authentication. Details:
 | `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
 | `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
 | `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
+| `models.session` | The model of an interactive session (below) when the launch message names none of `haiku`, `sonnet`, `opus`; optional, default `sonnet`. |
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
@@ -283,6 +286,23 @@ problem in the product (a bug, an error, unexpected behaviour). The `product-deb
 as instructions, working on the project's code at `base`. The bot posts the diagnosis, evidence and next steps in
 the thread and files no task. Set `debug.context` in `projects/<name>.yml` to inject project-specific instructions
 (files to read, techniques to use), and `debug.model` to change the model.
+
+## Interactive sessions
+
+Mention the bot and ask for an interactive session ("start an interactive session", "open an interactive
+session with opus") to get an agent that talks in the thread, for debugging the environment or handling
+something non-standard. It has shell and file tools in the factory checkout and the factory's task tools
+(list, resume, stop, close tasks, ask for an update). The model is the one you name (`haiku`, `sonnet`,
+`opus`), else `sonnet` (`models.session`).
+
+From then on every message in the thread, mention or not, from anyone, goes to the agent with the sender's
+name, and its replies are posted in the thread. The session ends when someone asks to shut it down, after
+30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
+first message of the session says so. After that the thread works as usual again.
+
+An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
+session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
+shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
 
 ## Controlling a filed task
 
