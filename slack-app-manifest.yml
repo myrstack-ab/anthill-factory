@@ -1,32 +1,37 @@
 # Slack app manifest for the Anthill Factory bot.
 # api.slack.com/apps → Create New App → From a manifest → pick the workspace → paste this file (YAML).
 display_information:
-  name: Anthill Factory
+  name: Anthill
   description: Turns feedback in a thread into pull requests. Mention it in the thread.
+  background_color: "#2C2D30"
 features:
   bot_user:
-    display_name: factory
+    display_name: anthill
     always_online: true
 oauth_config:
   scopes:
     bot:
-      - app_mentions:read    # receive the app_mention event
-      - channels:history     # read the mentioned thread in a public channel
-      - groups:history       # read the mentioned thread in a private channel
-      - chat:write           # reply in the thread
-      - reactions:write      # acknowledge the mention with a reaction
-      - files:write          # post pictures (rendered sketches) in the thread
-      - reactions:read       # the stop-sign reaction that closes an interactive session
-      - users:read           # sender names relayed to an interactive session
+      - app_mentions:read
+      - channels:history
+      - groups:history
+      - chat:write
+      - reactions:write
+      - files:write
+      - reactions:read
+      - users:read
+  pkce_enabled: false
 settings:
   event_subscriptions:
     bot_events:
       - app_mention
-      - message.channels    # top-level messages in public channels, for trigger rules (slack.triggers)
-      - message.groups      # the same in private channels
-      - reaction_added      # a stop sign on the top-level message closes an interactive session
+      - message.channels
+      - message.groups
+      - reaction_added
   interactivity:
-    is_enabled: true    # buttons on the plan sign-off and shutdown messages; Socket Mode needs no request URL
+    is_enabled: true
   org_deploy_enabled: false
   socket_mode_enabled: true
+  is_mcp_enabled: false
   token_rotation_enabled: false
+  app_level_token_rotation_enabled: false
+
