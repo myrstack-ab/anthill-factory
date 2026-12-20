@@ -64,6 +64,8 @@ Token Scopes** (or paste the current manifest under **App Manifest**), then **In
 Reinstall to Workspace**. If the **Bot User OAuth Token** shown afterwards differs, update
 `SLACK_BOT_TOKEN` in `.env`.
 
+**Feedback attachments.** Downloading the files of a `/feedback` message needs the scope `files:read` (in `slack-app-manifest.yml`). An existing install: add it under **OAuth & Permissions → Bot Token Scopes** (or paste the manifest) and reinstall. Without it a report is still stored, with an error in place of each attachment.
+
 **Reactions and names (interactive sessions).** A stop-sign reaction closes an interactive session and the sender names relayed to it come from Slack, so the app needs the scopes `reactions:read` and `users:read` and the event `reaction_added` (all in `slack-app-manifest.yml`). An existing install: paste the current manifest under **App Manifest** and reinstall. Without them the stop sign does nothing and names fall back to user ids.
 
 **Buttons (interactivity).** The plan sign-off and the shutdown question carry buttons (**Go** /
@@ -338,6 +340,16 @@ An automatic update restarts the bot: open sessions are saved and resume in the 
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
 shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
 
+## Giving feedback
+
+Tag the bot with `/feedback` first in the message: `@factory /feedback the plan ignored my screenshot`.
+Attach screenshots to the same message. The factory stores one report folder,
+`<home>/feedback/<channel>-<messageTs>/`, and reacts to your message with :memo:. It starts no task, run
+or pull request, and posts no reply. The folder holds `report.json` (index), `feedback.md`, the whole
+Slack thread (`thread.json`, `thread.md`), your attachments in `attachments/`, and copies of the
+tasks, runs, work directories, sessions and controller files of the thread under `data/`. A failed
+download is recorded in `report.json` and does not lose the rest. Nothing reads the reports yet.
+
 ## Controlling a filed task
 
 To have the factory work on a task it already filed, mention the bot and say so in your own words. Name
@@ -514,6 +526,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   repos/<project>/       the factory's own clone of each project
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
   work/<ID>/             brief, plan, mock-ups, sign-offs and the standing order of a task, kept across runs
+  feedback/<channel>-<ts>/  one report per `/feedback` message (see "Giving feedback")
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   watch/                 the watch's lock, verify worktrees and refused-sha logs

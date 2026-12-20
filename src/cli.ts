@@ -32,6 +32,7 @@ import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 import { createTaskStore } from './tasks/store.js';
+import { storeFeedbackReport } from './feedback/report.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { ImportOneResult, IssueImporter, IssuePoller } from './intake/github-issues.js';
 import { listOpenPullRequests } from './git/github.js';
@@ -381,6 +382,10 @@ async function slackCommand(args: string[]): Promise<number> {
     async onReceived(mention) {
       const project = factory.slack.channels[mention.thread.channel];
       const waiting = listener.queue.pending;
+      if (mention.feedback !== undefined) {
+        out(`feedback ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user}`);
+        return;
+      }
       out(
         `${mention.workflow === undefined ? 'mention' : 'trigger'} ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}${mention.workflow === undefined ? '' : ` (${mention.workflow})`}` +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
@@ -390,6 +395,25 @@ async function slackCommand(args: string[]): Promise<number> {
     async onMention(mention) {
       const name = factory.slack.channels[mention.thread.channel];
       const pipeline = name === undefined ? undefined : pipelines.get(name);
+      if (mention.feedback !== undefined) {
+        const report = await storeFeedbackReport({
+          home: factory.home,
+          tasks: createTaskStore(factory.home, factory.taskPrefix),
+          channel: listener.channel,
+          project: name,
+          thread: mention.thread,
+          messageTs: mention.messageTs,
+          user: mention.user,
+          message: mention.feedback,
+        });
+        try {
+          await listener.channel.addReaction?.(mention.thread, mention.messageTs, 'memo');
+        } catch (err) {
+          out(`feedback: could not react to ${mention.messageTs} — ${err instanceof Error ? err.message : String(err)}`);
+        }
+        out(`feedback stored ${report.dir} (${report.errors.length} error(s))`);
+        return;
+      }
       if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
       const result = await pipeline.run(mention.thread, {
         runTs: mention.messageTs,

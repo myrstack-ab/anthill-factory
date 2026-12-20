@@ -131,6 +131,20 @@ listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither mes
 A failed post is logged (`presence: could not post in <channel> — <reason>`), each post is capped at
 10 s, and start and stop go on normally. A crash or kill posts nothing.
 
+### Feedback reports (`/feedback`)
+
+An `app_mention` whose text, after the leading `<@…>` mentions, starts with `/feedback` (any case,
+followed by whitespace or the end) is a feedback request; the rest of the text is the message (may be
+empty). It goes through the same dedupe and queue as a mention but never to the thread pipeline and never
+to an interactive session (`message` events skip the relay for it too). Handling it calls
+`storeFeedbackReport`: one folder `<home>/feedback/<channel>-<messageTs>/` with the message, the whole
+thread, copies of the linked tasks, runs, work directories, sessions and controller files, and the
+files attached to the message, downloaded with the bot token (scope `files:read`; files over 50 MB
+and HTML login pages are refused). A failed download or thread read is recorded in `report.json` and
+the rest is kept. Layout: §6. The bot then reacts to the message with `:memo:`; it posts no reply,
+sets no status reaction and starts no task, run or pull request. A deferred feedback mention keeps
+its `feedback` text in `deferred-mentions.jsonl`.
+
 ## Trigger rules (`slack.triggers`)
 
 Besides `app_mention`, the listener subscribes to `message` events (bot events `message.channels` and

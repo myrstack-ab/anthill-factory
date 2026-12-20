@@ -15,6 +15,26 @@ default `./data`, ignored by the code repo's git):
   worktrees/<ID>-<n>/      one git worktree per task run, removed at exit
   work/<ID>/               the task's work directory, kept across runs
   controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
+  feedback/<channel>-<messageTs>/  one feedback report per `/feedback` message (below)
+```
+
+### Feedback reports
+
+`feedback/<channel>-<messageTs>/` (unsafe characters become `_`; a name clash gets `-2`, `-3`, …). The
+report is built in `feedback/.partial-…` and renamed, so a folder is always complete. Nothing prunes
+or reads it yet.
+
+```
+report.json     index: version, createdAt, project, thread, messageTs, user, message,
+                attachments [{ id, name, mimetype?, path? | error? }],
+                linked { tasks, paths }, errors
+feedback.md     the feedback message
+thread.json     { channel, threadTs, messages: [{ ts, user, name?, text, factory?, files? }] }
+thread.md       the thread, one line per message
+attachments/    NN-<safe name>: files of the /feedback message
+data/           copies mirroring the home layout: tasks/<ID>.md, runs/<ID>/, work/<ID>/ of the thread's
+                tasks; runs/threads/<ts>/; sessions/<channel>-<threadTs>.json;
+                runs/sessions/<channel>-<threadTs>/; controller/<key>.json, controller/shutdown-<key>.json
 ```
 
 The work directory holds the task's **slots** — named results one run leaves
