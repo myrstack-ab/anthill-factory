@@ -592,14 +592,15 @@ interface CliResult {
 }
 
 /**
- * Runs `factory <args>` in `cwd`, without Slack tokens or a model key in its
- * environment and with ssh disabled for git: should a case here ever get past
+ * Runs `factory <args>` in `cwd`, without Slack tokens, a model key or GitHub App
+ * credentials in its environment and with ssh disabled for git: should a case here ever get past
  * its check, the run that follows fails at its first step instead of reaching
  * Slack, GitHub or a model.
  */
 function factory(cwd: string, args: string[]): CliResult {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_SSH_COMMAND: 'false', GIT_TERMINAL_PROMPT: '0' };
-  for (const name of ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) delete env[name];
+  const secrets = ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY_PATH'];
+  for (const name of secrets) delete env[name];
   const result = spawnSync(process.execPath, ['--import', TSX_LOADER, CLI, ...args], {
     cwd,
     env,
