@@ -4,6 +4,29 @@ How the factory runs on its always-on Mac mini, and how to restart, update and c
 The factory itself is described in the [README](../README.md) and the [spec](../FACTORY_SPEC.md);
 this page is only about the server.
 
+## Try it out (as `factory`)
+
+A first session for a developer with Tailscale access. Every step is harmless to the running
+factory except 5, which restarts it after the run in flight.
+
+1. Log in: `ssh factory@<mini's Tailscale name>` (no password; from Windows, PowerShell's `ssh`
+   works). You land in `/Users/factory`.
+2. Status: `sudo launchctl print system/tech.myrstack.factory | grep -E 'state|pid|last exit'`.
+   It must not ask for a password; expect `state = running`. If it asks, see *Troubleshooting*.
+3. Logs: `tail -n 30 /Library/Logs/factory/anthill.log` — the last lines end with
+   `watch: listener ready` after a (re)start.
+4. Dashboard: `curl -s http://127.0.0.1:4280/api/v1/overview | head -c 400` (or open
+   `http://127.0.0.1:4280/` through an SSH tunnel: `ssh -L 4280:127.0.0.1:4280 factory@…`).
+5. Graceful restart: `sudo launchctl kill SIGTERM system/tech.myrstack.factory`, then watch
+   `tail -f /Library/Logs/factory/anthill.log` until `listener ready` (Ctrl+C ends `tail`).
+6. Remote MCP servers: `cd ~/code/anthill-factory && node deploy/macos/check-mcp.mjs` prints
+   each server of `factory.yml` `mcp` as the agent calls see it, e.g.
+   `paper: connected, 49 tools`; it calls no model.
+7. In Slack, mention the factory in a project channel with a small design request; the `sketch`
+   step has Paper's tools.
+8. Deploy: merge a pull request to `main` and watch the log show `verifying`, `verified` and
+   `updated <old> → <new>` within a minute or two.
+
 ## Accounts and access
 
 | Account | Kind | Used for |
@@ -140,3 +163,50 @@ unlock screen). Install macOS updates by hand when someone can unlock the Mac af
 | sudo asks `factory` for a password | the command differs from the five above, or the rule is missing: `sudo -n launchctl print system/tech.myrstack.factory` |
 | A remote MCP server's tools are missing | sign in again as `factory` (above); a call without a login runs without the server's tools |
 | Nothing runs after a power cut | the Mac waits at the FileVault unlock screen |
+
+## Setting up a Mac from scratch (admin)
+
+What was done on the current mini, in order. The scripts are in
+[`deploy/macos/setup/`](../deploy/macos/setup/); read each before running it.
+
+1. **Toolchain** (as the admin, no sudo): native Homebrew in `/opt/homebrew`, then
+   `brew install node gh tailscale jq git tmux python uv colima docker docker-compose docker-buildx`
+   and `brew install --cask paper-design`. Put `eval "$(/opt/homebrew/bin/brew shellenv)"` in
+   `~/.zprofile`.
+2. **Server settings**: `sudo bash deploy/macos/setup/server-setup.sh` — never sleep, restart after
+   power loss, wake on network, SSH on, application firewall with stealth mode, `tailscaled` as a
+   boot service. Then `tailscale up` and sign in; `tailscale set --ssh` turns on Tailscale SSH.
+3. **No surprise restarts or logouts**: `sudo bash deploy/macos/setup/stay-awake.sh` — no
+   inactivity logout, no automatic macOS update installs, restart after a freeze.
+4. **The `factory` account**: `sudo bash deploy/macos/setup/factory-user.sh` — standard account,
+   Homebrew on its `PATH`, Claude Code installed for it.
+5. **Tailscale access policy** (admin console → Access controls, or the API): tag the mini
+   `tag:factory`, disable its key expiry, and add SSH rules, e.g.
+
+   ```json
+   "tagOwners": { "tag:factory": ["<admin's login>"] },
+   "ssh": [
+     { "action": "check",  "src": ["<admin's login>"], "dst": ["tag:factory"], "users": ["<admin account>", "factory"] },
+     { "action": "accept", "src": ["<developer's login>"], "dst": ["tag:factory"], "users": ["factory"] }
+   ],
+   "sshTests": [
+     { "src": "<developer's login>", "dst": ["tag:factory"], "accept": ["factory"], "deny": ["<admin account>", "root"] }
+   ]
+   ```
+
+   The tests run on every save, so a later edit cannot quietly open the admin account.
+6. **SSH lock-down**, once Tailscale SSH works from another device:
+   `sudo bash deploy/macos/setup/ssh-harden.sh` — the macOS SSH server accepts keys only and no
+   root login.
+7. **The factory checkout and logins**, as `factory`: clone this repository to
+   `~/code/anthill-factory`, `npm ci`, write `.env` and `keys/` (README, *Slack setup* and
+   *GitHub App*), `claude` login, and the remote MCP sign-ins (above).
+8. **The service**: `sudo install -o root -g wheel -m 440 deploy/macos/factory-service.sudoers /etc/sudoers.d/factory-service`,
+   then `sudo bash deploy/macos/install.sh`.
+9. **Check**: the *Try it out* list above, and once a reboot: unlock the Mac and confirm the log
+   shows a fresh start without anyone logged in.
+
+Left as is on purpose: FileVault stays on (after a power cut someone must unlock the Mac), and the
+tailnet's default grant still lets every device reach every port of the mini — fine while the
+only listening service is SSH and the dashboard is bound to `127.0.0.1`.
+
