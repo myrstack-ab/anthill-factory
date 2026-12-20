@@ -1,20 +1,22 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { createControllerTools } from '../steps/controller.js';
-import type { ControllerSession } from '../steps/controller.js';
+import type { ControllerOptions, ControllerSession } from '../steps/controller.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { RunContext, SdkTool } from '../types.js';
 
 export interface SessionToolOptions {
   shutdown?: () => Promise<void>;
+  importIssue?: ControllerOptions['importIssue'];
   pullRequestStatus?: PullRequestStatusReader;
   /** Asks the watch for an update check now; resolves false when there is no watch. */
   requestUpdate?: () => Promise<boolean>;
 }
 
-/** The session agent's factory tools: the controller's eight task and shutdown tools, plus `request_update`. */
+/** The session agent's factory tools: the controller's nine task, import and shutdown tools, plus `request_update`. */
 export function createSessionTools(ctx: RunContext, session: ControllerSession, options: SessionToolOptions = {}): SdkTool[] {
   const controller = createControllerTools(ctx, session, {
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
+    ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
   });
   const requestUpdate = tool(

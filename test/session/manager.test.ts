@@ -119,7 +119,7 @@ describe('interactive sessions — launch (FAC-3)', () => {
     assert.equal(second.session?.resume, true);
     assert.equal(second.session?.id, first.session?.id);
     const names = (first.tools ?? []).map((t) => t.name);
-    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory', 'request_update']) {
+    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'request_update']) {
       assert.ok(names.includes(n), n);
     }
     assert.doesNotMatch(first.system, /slash command(?!s)/i.source === '' ? /x^/ : /\/[a-z]+ command/);

@@ -6,6 +6,7 @@ import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import type { ImportOneResult } from '../intake/github-issues.js';
 import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../pipeline/shutdown.js';
 import { startTask } from '../pipeline/thread.js';
 import { createSessionRunDir } from '../runs/rundir.js';
@@ -72,6 +73,7 @@ export interface SessionManagerDeps {
   dispatch?: (job: TaskJob) => SubmitOutcome;
   dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
   shutdown?: () => Promise<void>;
+  importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   requestUpdate?: () => Promise<boolean>;
   pullRequestStatus?: PullRequestStatusReader;
   log: (line: string) => void;
@@ -237,6 +239,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       tools: createSessionTools(ctx, session, {
         ...(deps.shutdown !== undefined ? { shutdown: deps.shutdown } : {}),
         ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}),
+        ...(deps.importIssue !== undefined ? { importIssue: deps.importIssue } : {}),
         ...(deps.requestUpdate !== undefined ? { requestUpdate: deps.requestUpdate } : {}),
       }),
       schema: sessionSchema,

@@ -97,6 +97,13 @@ A project can also take its tasks from GitHub issues. The optional `github-issue
   with `github-issues.enabled`. Polls never overlap; a failed poll is logged and tried again at the next one.
 - **Label.** Only open issues with the configured `label` (default `READY`) are imported. An issue that already
   carries `SUBMITTED_TO_FACTORY` is skipped; to submit it again, remove that label.
+- **Import on request.** The controller's `import_github_issue(issue)` tool (§4.2) imports one named issue of the
+  project's repository by number (`7`, `#7`, `owner/repo#7` or the issue URL), for example "import issue #12".
+  It runs the same steps as the poll (own thread, task, dispatch, label and comment) but **bypasses the label
+  check**: the issue need not carry `label`. It still skips a closed issue and one that already carries
+  `SUBMITTED_TO_FACTORY`, and an issue that is already a task is reported, not imported twice. The tool returns
+  the new task id, or an error when the issue cannot be fetched or the project has no enabled `github-issues`
+  block. It works only under `factory slack`, and shares one queue with the poll so they cannot file an issue twice.
 - **Own thread.** For each new issue the factory posts a top-level message in the project's Slack channel. That
   message is the task's thread, so updates, go/no-go requests, buttons and controller commands work as for any
   task. The task is filed with that thread as `source` and `issue: <owner>/<repo>#<number>` (§5), then dispatched

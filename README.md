@@ -159,6 +159,8 @@ comments with what happens next. From then on the factory's task is the master: 
 honored**. To import an issue again, remove `SUBMITTED_TO_FACTORY`. The GitHub CLI login of the host needs rights
 to create labels and to edit and comment on issues. At most 100 issues are read per poll.
 
+You can also ask the controller to import one issue now, for example "import issue #12" (its `import_github_issue` tool). It does the same as the poll but **bypasses the label check**: the issue is imported whether or not it carries the label. An issue that is already a task, carries `SUBMITTED_TO_FACTORY` or is closed is not imported again.
+
 ## PR watching
 
 Add a `pr-watch` block to a project to have the factory follow up on its own open pull requests (only those it
@@ -342,6 +344,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
 | "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
 | "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| "import issue #12" | Imports that GitHub issue of the project as a task (own thread, dispatched, labelled and commented) even without the auto-import label. Needs `github-issues` enabled. |
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |

@@ -134,7 +134,7 @@ in projects other than `anthill-factory`). `context` holds project-specific inst
 (files to read, techniques to use); `model` overrides the debugger's model. Unknown keys in the block are rejected.
 
 `github-issues` turns on the GitHub issues intake of §3: `factory slack` polls the project's repository
-(`repo`) every `interval-minutes` and imports each open issue that has `label`. Unknown keys in the block are
+(`repo`) every `interval-minutes` and imports each open issue that has `label`. It also enables the controller's on-request import (`import_github_issue`, §3), which imports a named issue without checking `label`. Unknown keys in the block are
 rejected.
 
 `pr-watch` turns on PR watching (§15); absent means off:

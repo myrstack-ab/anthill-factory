@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { controllerMessage, controllerStep, createControllerTools, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
-import type { ControllerSession } from '../../src/steps/controller.js';
+import type { ControllerOptions, ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { FLOWS } from '../../src/types.js';
@@ -328,14 +328,14 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task, close_task, reopen_task and shutdown_factory', async () => {
+  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task, close_task, reopen_task, import_github_issue and shutdown_factory', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
     assert.equal(request.access, 'none');
     assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory']);
+    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory']);
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
 
@@ -589,6 +589,68 @@ describe('controller — shutdown_factory (FAC-29)', () => {
     assert.equal(r.result.isError, true);
     assert.deepEqual(postTexts(r.fx), []);
     assert.equal(await readShutdown(r.fx.home, THREAD), undefined);
+  });
+});
+
+describe('controller — import_github_issue (FAC-11)', () => {
+  async function importRig(label: string, importIssue: ControllerOptions['importIssue']) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'import', updates: [], resumes: new Map(), stops: new Map() };
+    const tools = createControllerTools(ctx, session, importIssue === undefined ? {} : { importIssue });
+    const tool = tools.find((t) => t.name === 'import_github_issue')!;
+    const call = async (issue: string) => {
+      const r = (await tool.handler({ issue }, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: r.content[0]!.text, isError: r.isError };
+    };
+    return { ctx, call };
+  }
+
+  it('returns the new task id for #7, 7 and the URL form', async () => {
+    const seen: [string, number][] = [];
+    const r = await importRig('ctl-import-ok', async (p, n) => {
+      seen.push([p, n]);
+      return { kind: 'imported', taskId: 'FAC-9', outcome: 'queued', errors: [] };
+    });
+    const repo = r.ctx.project.repo;
+    for (const input of ['#7', '7', `https://github.com/${repo}/issues/7`, `${repo.toUpperCase()}#7`]) {
+      const res = await r.call(input);
+      assert.equal(res.isError, undefined, input);
+      assert.match(res.text, /FAC-9/);
+    }
+    assert.deepEqual(seen, [0, 1, 2, 3].map(() => [r.ctx.project.name, 7]));
+  });
+
+  it('is an error when the issue cannot be fetched or import is not configured', async () => {
+    const failing = await importRig('ctl-import-fail', async () => ({ kind: 'failed', error: 'could not fetch o/r#7: boom' }));
+    const res = await failing.call('7');
+    assert.equal(res.isError, true);
+    assert.match(res.text, /could not fetch/);
+    const none = await importRig('ctl-import-none', undefined);
+    const res2 = await none.call('7');
+    assert.equal(res2.isError, true);
+    assert.match(res2.text, /not configured/);
+  });
+
+  it("rejects another repository's issue without calling the importer", async () => {
+    let called = 0;
+    const r = await importRig('ctl-import-other', async () => (called++, { kind: 'failed', error: 'x' }));
+    const res = await r.call('other/place#7');
+    assert.equal(res.isError, true);
+    assert.match(res.text, /not this project's repository/);
+    assert.equal(called, 0);
+  });
+
+  it('reports an existing task and a skip without an error', async () => {
+    const existing = await importRig('ctl-import-existing', async () => ({ kind: 'existing', taskId: 'FAC-3' }));
+    const a = await existing.call('7');
+    assert.equal(a.isError, undefined);
+    assert.match(a.text, /already task FAC-3/);
+    const skipped = await importRig('ctl-import-skip', async () => ({ kind: 'skipped', reason: 'issue is closed' }));
+    const b = await skipped.call('7');
+    assert.equal(b.isError, undefined);
+    assert.match(b.text, /issue is closed/);
   });
 });
 
