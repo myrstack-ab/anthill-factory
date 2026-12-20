@@ -1,3 +1,4 @@
+import type { ImportOneResult } from '../intake/github-issues.js';
 import { existsSync } from 'node:fs';
 import { runEndingReaction } from '../channel/status.js';
 import type { Channel, ThreadRef } from '../channel/channel.js';
@@ -57,6 +58,8 @@ export interface PipelineDeps {
   factoryCommit?: () => Promise<string | null>;
   /** Stops the factory watch process (FAC-29). It must only hand the request over, never wait for the drain. */
   shutdown?: () => Promise<void>;
+  /** Imports one GitHub issue of a project on request (FAC-11), bypassing the label check. */
+  importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   /** Launches interactive sessions (the Slack listener's session manager). Absent: a `session` request stops. */
   sessions?: SessionLauncher;
 }

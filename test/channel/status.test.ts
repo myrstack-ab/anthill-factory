@@ -16,6 +16,7 @@ describe('status reactions (FAC-36)', () => {
       failed: 'bug',
       rejected: 'x',
       done: 'white_check_mark',
+      conversing: 'speech_balloon',
     });
   });
 

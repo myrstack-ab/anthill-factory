@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- anthill-factory: `npm run watch` (Slack listener + web server, self-updating), run at boot as factory. -->
+  <key>Label</key><string>tech.myrstack.factory</string>
+  <key>UserName</key><string>factory</string>
+  <key>GroupName</key><string>staff</string>
+
+  <!-- Login shell so ~/.zprofile puts node, npm, claude, gh on PATH. The app loads .env itself. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string><string>-lc</string><string>exec npm run watch</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/factory/code/anthill-factory</string>
+
+  <!-- Start at boot; restart whenever it stops, at most every 10 s. -->
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+
+  <!-- On stop, SIGTERM makes the watch drain the listener; give it up to 5 min before SIGKILL. -->
+  <key>ExitTimeOut</key><integer>300</integer>
+
+  <key>StandardOutPath</key><string>/Library/Logs/factory/anthill.log</string>
+  <key>StandardErrorPath</key><string>/Library/Logs/factory/anthill.err.log</string>
+</dict>
+</plist>

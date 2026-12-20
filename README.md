@@ -31,6 +31,9 @@ fail before any change. For `spark`, whose suite passes on Linux only, that is W
 
 Run one factory process per factory home.
 
+The production factory runs as a launchd service on a Mac mini: how to restart, update and change
+it is in [docs/macos-server.md](docs/macos-server.md).
+
 ## Slack setup
 
 1. Open <https://api.slack.com/apps>, choose **Create New App → From a manifest**, pick the
@@ -156,6 +159,28 @@ comments with what happens next. From then on the factory's task is the master: 
 honored**. To import an issue again, remove `SUBMITTED_TO_FACTORY`. The GitHub CLI login of the host needs rights
 to create labels and to edit and comment on issues. At most 100 issues are read per poll.
 
+You can also ask the controller to import one issue now, for example "import issue #12" (its `import_github_issue` tool). It does the same as the poll but **bypasses the label check**: the issue is imported whether or not it carries the label. An issue that is already a task, carries `SUBMITTED_TO_FACTORY` or is closed is not imported again.
+
+## PR watching
+
+Add a `pr-watch` block to a project to have the factory follow up on its own open pull requests (only those it
+opened for its own tasks; other pull requests are ignored):
+
+```yaml
+pr-watch:
+  interval-minutes: 5      # default 5
+  max-invocations: 3       # default 3: runs per pull request and trigger
+  conflict:      { enabled: true }
+  checks-failed: { enabled: true, instructions: "Run npm test locally first." }
+  green:         { enabled: true }
+```
+
+Every `interval-minutes` `factory slack` lists the open pull requests. A conflicting one or one with failing
+checks starts a revision from `pr-checkout` (workflow `revision`); a green one (checks pass, no conflicts) posts
+in the task's thread (workflow `notify`). `workflow` can be set per trigger. A trigger starts at most
+`max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
+same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
+
 ## Adding a project
 
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
@@ -174,6 +199,7 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
 | `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
+| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision` or `notify`), `instructions`, `max-invocations`. Absent means off. |
 | `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 
@@ -296,9 +322,11 @@ something non-standard. It has shell and file tools in the factory checkout and 
 `opus`), else `sonnet` (`models.session`).
 
 From then on every message in the thread, mention or not, from anyone, goes to the agent with the sender's
-name, and its replies are posted in the thread. The session ends when someone asks to shut it down, after
+name, and its replies are posted in the thread. While a message waits for its reply, the harness shows :brain: on that message and removes it when the reply arrives (the agent never sets reactions). The session ends when someone asks to shut it down, after
 30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
-first message of the session says so. After that the thread works as usual again.
+first message of the session says so. While the session is open the top-level message shows
+:speech_balloon: as its status reaction; when the session ends it becomes :white_check_mark:. Only the
+harness sets it, the agent has no tool for reactions. After that the thread works as usual again.
 
 An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
@@ -316,6 +344,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
 | "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
 | "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| "import issue #12" | Imports that GitHub issue of the project as a task (own thread, dispatched, labelled and commented) even without the auto-import label. Needs `github-issues` enabled. |
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |

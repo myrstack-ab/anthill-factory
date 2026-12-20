@@ -350,8 +350,68 @@ export const DEFAULT_ISSUE_LABEL = 'READY';
 /** The default minutes between two polls of the GitHub issues sync (FAC-35). */
 export const DEFAULT_ISSUE_INTERVAL_MINUTES = 5;
 
+/** PR watching (FAC-8): the states that start a workflow, the workflows, and the defaults. */
+export const PR_WATCH_TRIGGERS = ['conflict', 'checks-failed', 'green'] as const;
+export type PrWatchTrigger = (typeof PR_WATCH_TRIGGERS)[number];
+export const PR_WATCH_WORKFLOWS = ['revision', 'notify'] as const;
+export type PrWatchWorkflow = (typeof PR_WATCH_WORKFLOWS)[number];
+export const DEFAULT_PR_WATCH_INTERVAL_MINUTES = 5;
+export const DEFAULT_PR_WATCH_MAX_INVOCATIONS = 3;
+export const DEFAULT_PR_WATCH_WORKFLOWS: Record<PrWatchTrigger, PrWatchWorkflow> = {
+  conflict: 'revision',
+  'checks-failed': 'revision',
+  green: 'notify',
+};
+
+export interface PrWatchTriggerSettings {
+  workflow: PrWatchWorkflow;
+  maxInvocations: number;
+  instructions?: string;
+}
+export interface PrWatchSettings {
+  intervalMinutes: number;
+  /** Only the enabled triggers. */
+  triggers: Partial<Record<PrWatchTrigger, PrWatchTriggerSettings>>;
+}
+
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
+
+const prWatchTrigger = z
+  .strictObject({
+    enabled: z.boolean(),
+    workflow: z.enum(PR_WATCH_WORKFLOWS).optional(),
+    instructions: z.string().min(1).optional(),
+    'max-invocations': positiveInt.optional(),
+  })
+  .optional();
+
+interface PrWatchTriggerBlock {
+  enabled: boolean;
+  workflow?: PrWatchWorkflow | undefined;
+  instructions?: string | undefined;
+  'max-invocations'?: number | undefined;
+}
+
+function prWatchSettings(block: {
+  'interval-minutes': number;
+  'max-invocations': number;
+  conflict?: PrWatchTriggerBlock | undefined;
+  'checks-failed'?: PrWatchTriggerBlock | undefined;
+  green?: PrWatchTriggerBlock | undefined;
+}): PrWatchSettings {
+  const triggers: PrWatchSettings['triggers'] = {};
+  for (const name of PR_WATCH_TRIGGERS) {
+    const t = block[name];
+    if (t === undefined || !t.enabled) continue;
+    triggers[name] = {
+      workflow: t.workflow ?? DEFAULT_PR_WATCH_WORKFLOWS[name],
+      maxInvocations: t['max-invocations'] ?? block['max-invocations'],
+      ...(t.instructions !== undefined ? { instructions: t.instructions } : {}),
+    };
+  }
+  return { intervalMinutes: block['interval-minutes'], triggers };
+}
 
 export const projectConfigSchema = z
   .strictObject({
@@ -378,6 +438,16 @@ export const projectConfigSchema = z
         enabled: z.boolean(),
         label: z.string().min(1).default(DEFAULT_ISSUE_LABEL),
         'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES),
+      })
+      .optional(),
+    /** PR watching (FAC-8): off when the block is absent. */
+    'pr-watch': z
+      .strictObject({
+        'interval-minutes': z.number().positive().default(DEFAULT_PR_WATCH_INTERVAL_MINUTES),
+        'max-invocations': positiveInt.default(DEFAULT_PR_WATCH_MAX_INVOCATIONS),
+        conflict: prWatchTrigger,
+        'checks-failed': prWatchTrigger,
+        green: prWatchTrigger,
       })
       .optional(),
     /** The `product-debug` workflow's settings (non-factory projects). */
@@ -421,6 +491,7 @@ export const projectConfigSchema = z
             intervalMinutes: c['github-issues']['interval-minutes'],
           },
         }),
+    ...(c['pr-watch'] === undefined ? {} : { prWatch: prWatchSettings(c['pr-watch']) }),
   }));
 
 export type ProjectConfig = z.output<typeof projectConfigSchema>;

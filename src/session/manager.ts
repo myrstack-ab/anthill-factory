@@ -1,3 +1,4 @@
+import { THINKING_REACTION } from '../channel/status.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
@@ -5,6 +6,7 @@ import type { Channel, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import type { ImportOneResult } from '../intake/github-issues.js';
 import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../pipeline/shutdown.js';
 import { startTask } from '../pipeline/thread.js';
 import { createSessionRunDir } from '../runs/rundir.js';
@@ -71,6 +73,7 @@ export interface SessionManagerDeps {
   dispatch?: (job: TaskJob) => SubmitOutcome;
   dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
   shutdown?: () => Promise<void>;
+  importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   requestUpdate?: () => Promise<boolean>;
   pullRequestStatus?: PullRequestStatusReader;
   log: (line: string) => void;
@@ -105,6 +108,8 @@ interface Live {
   running: Promise<void> | undefined;
   closed: boolean;
   suspending: boolean;
+  /** In-flight :brain: add per message ts: messages whose reply is pending. */
+  thinking: Map<string, Promise<void>>;
 }
 
 const keyOf = (thread: ThreadRef): string => `${thread.channel}/${thread.threadTs}`;
@@ -152,8 +157,51 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     }, ms);
   };
 
+  const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+  const think = (live: Live, ts: string): void => {
+    const thread = live.record.thread;
+    if (deps.channel.addReaction === undefined || live.thinking.has(ts)) return;
+    let added: Promise<void>;
+    try {
+      added = deps.channel.addReaction(thread, ts, THINKING_REACTION);
+    } catch (err) {
+      added = Promise.reject(err);
+    }
+    live.thinking.set(
+      ts,
+      added.catch((err) => log(`session ${keyOf(thread)}: could not add :brain: to ${ts} — ${errText(err)}`)),
+    );
+  };
+
+  const unthink = async (live: Live, timestamps: string[]): Promise<void> => {
+    const thread = live.record.thread;
+    for (const ts of timestamps) {
+      const added = live.thinking.get(ts);
+      if (added === undefined) continue;
+      live.thinking.delete(ts);
+      await added;
+      try {
+        await deps.channel.removeReaction?.(thread, ts, THINKING_REACTION);
+      } catch (err) {
+        log(`session ${keyOf(thread)}: could not remove :brain: from ${ts} — ${errText(err)}`);
+      }
+    }
+  };
+
+  /** The harness alone sets the status reaction; a failure is logged, never thrown. */
+  const showStatus = async (thread: ThreadRef, status: 'conversing' | 'done'): Promise<void> => {
+    try {
+      await deps.channel.setStatus?.(thread, status);
+    } catch (err) {
+      log(`session ${keyOf(thread)}: status reaction failed — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const finalize = async (live: Live, reason: CloseReason, by?: string): Promise<void> => {
+    await unthink(live, [...live.thinking.keys()]);
     await removeSessionRecord(home, live.record.thread).catch(() => undefined);
+    await showStatus(live.record.thread, 'done');
     await post(live.record.thread, closedMessage(reason, by));
   };
 
@@ -191,6 +239,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       tools: createSessionTools(ctx, session, {
         ...(deps.shutdown !== undefined ? { shutdown: deps.shutdown } : {}),
         ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}),
+        ...(deps.importIssue !== undefined ? { importIssue: deps.importIssue } : {}),
         ...(deps.requestUpdate !== undefined ? { requestUpdate: deps.requestUpdate } : {}),
       }),
       schema: sessionSchema,
@@ -209,6 +258,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     for (const stop of session.stops.values()) lines.push(`- Stopping ${stop.taskId}`);
     for (const resume of session.resumes.values()) lines.push(`- Resuming ${resume.taskId} from ${resume.requested}`);
     await post(thread, lines.join('\n'));
+    await unthink(live, batch.map((m) => m.ts));
     for (const stop of session.stops.values()) await applyStop(ctx, stop);
     for (const resume of session.resumes.values()) {
       await applyResume(ctx, resume);
@@ -238,6 +288,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           if (confirmsShutdown(pending, first, deps.shutdown !== undefined)) {
             live.record.pending = live.record.pending.slice(1);
             await post(thread, SHUTDOWN_MESSAGE);
+            await unthink(live, [first.ts]);
             await deps.shutdown?.();
             continue;
           }
@@ -246,7 +297,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
         batch = live.record.pending.splice(0);
         live.record.lastActivityAt = stamp();
         await save(live);
-        await turn(live, batch);
+        try {
+          await turn(live, batch);
+        } finally {
+          await unthink(live, batch.map((m) => m.ts));
+        }
       } catch (err) {
         log(`session ${keyOf(thread)}: turn failed — ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
         await post(thread, `Session turn failed: ${oneLine(err instanceof Error ? err.message : String(err), 300)}`);
@@ -266,7 +321,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
   };
 
   const open = (record: SessionRecord): Live => {
-    const live: Live = { record, seen: new Set(), timer: undefined, running: undefined, closed: false, suspending: false };
+    const live: Live = { record, seen: new Set(), timer: undefined, running: undefined, closed: false, suspending: false, thinking: new Map() };
     for (const m of record.pending) live.seen.add(m.ts);
     lives.set(keyOf(record.thread), live);
     return live;
@@ -291,6 +346,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       });
       await save(live);
       armTimer(live, SESSION_IDLE_MS);
+      await showStatus(input.thread, 'conversing');
       await post(input.thread, launchMessage(input.model));
       manager.relay({ thread: input.thread, ...input.firstMessage });
       return true;
@@ -303,6 +359,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
         if (live.seen.has(message.ts)) return;
         live.seen.add(message.ts);
         live.record.pending.push({ ts: message.ts, user: message.user, name: names.get(message.user) ?? message.user, text: message.text });
+        think(live, message.ts);
         armTimer(live, SESSION_IDLE_MS);
         kick(live);
       } catch (err) {
@@ -338,7 +395,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           continue;
         }
         armTimer(live, SESSION_IDLE_MS - Math.max(0, quiet));
+        await showStatus(record.thread, 'conversing');
         await post(record.thread, RESUMED_MESSAGE);
+        for (const m of record.pending) think(live, m.ts);
         kick(live);
       }
     },
@@ -351,6 +410,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       }
       for (const live of [...lives.values()]) {
         await live.running;
+        await unthink(live, [...live.thinking.keys()]);
         await save(live);
       }
       lives.clear();

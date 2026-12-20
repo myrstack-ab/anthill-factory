@@ -134,8 +134,23 @@ in projects other than `anthill-factory`). `context` holds project-specific inst
 (files to read, techniques to use); `model` overrides the debugger's model. Unknown keys in the block are rejected.
 
 `github-issues` turns on the GitHub issues intake of §3: `factory slack` polls the project's repository
-(`repo`) every `interval-minutes` and imports each open issue that has `label`. Unknown keys in the block are
+(`repo`) every `interval-minutes` and imports each open issue that has `label`. It also enables the controller's on-request import (`import_github_issue`, §3), which imports a named issue without checking `label`. Unknown keys in the block are
 rejected.
+
+`pr-watch` turns on PR watching (§15); absent means off:
+
+```yaml
+pr-watch:
+  interval-minutes: 5        # positive, default 5
+  max-invocations: 3         # positive integer, default 3: runs per pull request and trigger
+  conflict:      { enabled: true }                       # workflow default: revision
+  checks-failed: { enabled: true, instructions: "Run npm test locally first." }   # default: revision
+  green:         { enabled: true, workflow: notify }     # default: notify
+```
+
+Each trigger block needs `enabled`; `workflow` is `revision` or `notify`; `instructions` (non-empty) is
+handed to the workflow; `max-invocations` overrides the block's cap for that trigger. A trigger without a block
+is off. Unknown keys are rejected.
 
 A run order can change the limits and the models for one task (§4.2).
 

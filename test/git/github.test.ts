@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createPullRequestStatusReader, summarizePullRequestStatus } from '../../src/git/github.js';
+import { createPullRequestStatusReader, listOpenPullRequests,summarizePullRequestStatus } from '../../src/git/github.js';
 
 const base = { number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN', isDraft: false, mergeStateStatus: 'DIRTY', reviewDecision: '' };
 
@@ -42,6 +42,21 @@ describe('createPullRequestStatusReader (FAC-25)', () => {
     assert.equal(status.number, 7);
     assert.ok(commands.length > 0);
     for (const command of commands) assert.match(command, /^gh pr view \S+ --repo \S+ --json [\w,]+$/);
+  });
+
+  it('listOpenPullRequests runs one read-only list and maps the fields (FAC-8)', async () => {
+    const commands: string[] = [];
+    const prs = await listOpenPullRequests('o/r', async (command) => {
+      commands.push(command);
+      return { exitCode: 0, output: JSON.stringify([{ ...base, mergeable: 'CONFLICTING', statusCheckRollup: [], headRefName: 'factory/FAC-1-x', headRefOid: 'abc', isCrossRepository: false }]), timedOut: false };
+    });
+    assert.equal(commands.length, 1);
+    assert.match(commands[0]!, /^gh pr list --repo \S+ --state open --limit 100 --json [\w,]+$/);
+    assert.equal(prs[0]!.branch, 'factory/FAC-1-x');
+    assert.equal(prs[0]!.headSha, 'abc');
+    assert.equal(prs[0]!.crossRepository, false);
+    assert.equal(prs[0]!.conflicts, true);
+    await assert.rejects(() => listOpenPullRequests('o/r', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /pr list failed/);
   });
 
   it('throws when the command fails', async () => {

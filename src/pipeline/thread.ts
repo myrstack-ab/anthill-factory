@@ -1,3 +1,4 @@
+import type { ImportOneResult } from '../intake/github-issues.js';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import { taskStatusReaction, type StatusReaction } from '../channel/status.js';
 import type { TaskStore } from '../tasks/store.js';
@@ -39,11 +40,12 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
  * investigate, factory-debug, product-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; sessions?: SessionLauncher } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
+    ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
   }), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
 

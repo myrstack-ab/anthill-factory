@@ -7,6 +7,7 @@ import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js'
 import type { AgentCall } from '../agents/prompt.js';
 import { createPullRequestStatusReader } from '../git/github.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import type { ImportOneResult } from '../intake/github-issues.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
@@ -195,6 +196,19 @@ export interface ControllerOptions {
   pullRequestStatus?: PullRequestStatusReader;
   /** Stops the factory watch process; absent outside the watch listener, where `shutdown_factory` refuses. */
   shutdown?: () => Promise<void>;
+  /** Imports one GitHub issue of the project by number, bypassing the label check (FAC-11); absent outside the Slack listener. */
+  importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
+}
+
+/** The issue number `raw` names in `repo` (`7`, `#7`, `owner/repo#7` or an issue URL), or the error text. Pure. */
+export function parseIssueRef(raw: string, repo: string): number | { error: string } {
+  const text = raw.trim();
+  const m = /^(?:https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/|([^/\s#]+\/[^/\s#]+)#|#?)(\d+)\/?$/i.exec(text);
+  if (m === null) return { error: `not a GitHub issue: ${raw} (expected 7, #7, owner/repo#7 or an issue URL)` };
+  const named = m[1] ?? m[2];
+  if (named !== undefined && named.toLowerCase() !== repo.toLowerCase()) return { error: `${named} is not this project's repository (${repo})` };
+  const n = Number(m[3]);
+  return n >= 1 ? n : { error: `not a GitHub issue: ${raw}` };
 }
 
 export const SHUTDOWN_QUESTION =
@@ -216,7 +230,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The eight tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `shutdown_factory`. */
+/** The nine tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -523,6 +537,31 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const importGithubIssue = tool(
+    'import_github_issue',
+    "Imports one GitHub issue of this project's repository into the factory, the same way the scheduled importer does, but without checking the auto-import label. Opens a thread for it, files and dispatches the task, then labels and comments on the issue. Input: the issue number, #number, owner/repo#number or the issue URL.",
+    { issue: z.string() },
+    async (args: { issue: string }) => {
+      if (options.importIssue === undefined) return fail('GitHub issue import is not configured for this factory');
+      const number = parseIssueRef(args.issue, ctx.project.repo);
+      if (typeof number !== 'number') return fail(number.error);
+      const ref = `${ctx.project.repo}#${number}`;
+      const result = await options.importIssue(ctx.project.name, number);
+      switch (result.kind) {
+        case 'imported':
+          return ok(
+            `Imported ${ref} as task ${result.taskId} (${result.outcome}); its thread is open in the project channel.${result.errors.length > 0 ? ` Problems: ${result.errors.join('; ')}` : ''}`,
+          );
+        case 'existing':
+          return ok(`${ref} is already task ${result.taskId}; nothing imported.`);
+        case 'skipped':
+          return ok(`${ref} was not imported: ${result.reason}.`);
+        case 'failed':
+          return fail(result.error);
+      }
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -535,7 +574,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, shutdownFactory] as unknown as SdkTool[];
+  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, shutdownFactory] as unknown as SdkTool[];
 }
 
 /** The controller's agent call: its tools, its output schema and the prompt vars. */

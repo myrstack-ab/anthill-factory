@@ -20,7 +20,7 @@ after(async () => {
 const ISSUE: GithubIssue = { number: 7, title: 'Greet the world', body: 'Say hello to everyone.', url: 'https://github.com/owner/fake/issues/7', labels: ['READY'] };
 const PROJECT = fakeProject({ githubIssues: { enabled: true, label: 'READY', intervalMinutes: 5 } });
 
-async function rig(label: string, options: { outcome?: SubmitOutcome; failSide?: boolean } = {}) {
+async function rig(label: string, options: { outcome?: SubmitOutcome; failSide?: boolean; project?: typeof PROJECT } = {}) {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   let current: GithubIssue[] = [ISSUE];
@@ -32,6 +32,11 @@ async function rig(label: string, options: { outcome?: SubmitOutcome; failSide?:
     if (options.failSide) throw new Error('offline');
   };
   const issues: IssueClient = {
+    async get(_repo, n) {
+      const found = current.find((i) => i.number === n);
+      if (found === undefined) throw new Error('not found');
+      return found;
+    },
     async list(repo, lbl) {
       listArgs.push([repo, lbl]);
       return current;
@@ -55,7 +60,7 @@ async function rig(label: string, options: { outcome?: SubmitOutcome; failSide?:
     },
   };
   const importer = createIssueImporter({
-    project: PROJECT,
+    project: options.project ?? PROJECT,
     channel,
     tasks: fx.tasks,
     slackChannel: 'C0PROJECT',
@@ -181,5 +186,57 @@ describe('issue polling loop (FAC-35)', () => {
     await flush();
     await poller.stop();
     assert.equal(timers.pending, 0);
+  });
+});
+
+describe('GitHub issue import on request (FAC-11)', () => {
+  const PLAIN: GithubIssue = { ...ISSUE, labels: ['docs'] };
+
+  it('imports an issue without the auto-import label', async () => {
+    const r = await rig('issues-one');
+    r.set([PLAIN]);
+    const result = await r.importer.importOne(7);
+    assert.equal(result.kind, 'imported');
+    assert.equal((result as { taskId: string }).taskId, 'FAC-1');
+    assert.equal((await r.fx.tasks.read('FAC-1')).issue, 'owner/fake#7');
+    assert.equal(r.opened.length, 1);
+    assert.deepEqual(r.jobs, [{ taskId: 'FAC-1', thread: r.opened[0] }]);
+    assert.ok(r.calls.includes(`label 7 ${SUBMITTED_LABEL}`));
+    assert.ok(r.calls.some((c) => c.startsWith('comment 7')));
+    assert.deepEqual(r.listArgs, []);
+  });
+
+  it('an issue that is already a task returns existing, without a duplicate', async () => {
+    const r = await rig('issues-one-existing');
+    await r.importer.poll();
+    assert.deepEqual(await r.importer.importOne(7), { kind: 'existing', taskId: 'FAC-1' });
+    assert.equal((await r.fx.tasks.list()).length, 1);
+    assert.equal(r.opened.length, 1);
+  });
+
+  it('skips an issue with the submitted label or a closed issue', async () => {
+    const r = await rig('issues-one-skip');
+    r.set([{ ...PLAIN, labels: [SUBMITTED_LABEL] }]);
+    assert.equal((await r.importer.importOne(7)).kind, 'skipped');
+    r.set([{ ...PLAIN, state: 'closed' }]);
+    assert.equal((await r.importer.importOne(7)).kind, 'skipped');
+    assert.equal((await r.fx.tasks.list()).length, 0);
+  });
+
+  it('returns failed when not configured or the fetch fails', async () => {
+    const off = await rig('issues-one-off', { project: fakeProject({ githubIssues: { enabled: false, label: 'READY', intervalMinutes: 5 } }) });
+    const a = await off.importer.importOne(7);
+    assert.equal(a.kind, 'failed');
+    assert.match((a as { error: string }).error, /not configured/);
+    const r = await rig('issues-one-missing');
+    const b = await r.importer.importOne(99);
+    assert.equal(b.kind, 'failed');
+    assert.match((b as { error: string }).error, /could not fetch/);
+  });
+
+  it('the poll still lists with the configured label', async () => {
+    const r = await rig('issues-one-poll');
+    await r.importer.poll();
+    assert.deepEqual(r.listArgs, [['owner/fake', 'READY']]);
   });
 });
