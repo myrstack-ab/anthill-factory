@@ -7,7 +7,7 @@ import { REQUEST_TYPES } from '../types.js';
 import type { RequestType } from '../types.js';
 import type { TriggerRule } from '../config.js';
 import type { SessionManager } from '../session/manager.js';
-import type { Channel, ChannelFile, PostOptions, ReadThreadOptions, ThreadMessage, ThreadRef } from './channel.js';
+import type { Channel, ChannelFile, PostOptions, ReadThreadOptions, ThreadFile, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 /** The environment variables holding the Slack secrets. */
@@ -132,6 +132,31 @@ export interface SlackChannelOptions {
   linkPrefixes?: readonly string[];
   /** How `postFiles` finds the ts of its message. Default `DEFAULT_SHARE_LOOKUP`. */
   shareLookup?: ShareLookup;
+  /** Fetches a private file URL (tests replace it). Default: `fetch` with the bot token. */
+  download?: (url: string) => Promise<Uint8Array>;
+}
+
+/** The largest file a feedback report downloads. */
+export const MAX_FEEDBACK_FILE_BYTES = 50 * 1024 * 1024;
+
+/** The files of a Slack message, mapped to `ThreadFile`s. */
+function filesOf(message: unknown): ThreadFile[] {
+  const raw = (message as { files?: unknown }).files;
+  if (!Array.isArray(raw)) return [];
+  const out: ThreadFile[] = [];
+  for (const f of raw as Record<string, unknown>[]) {
+    if (typeof f !== 'object' || f === null || typeof f.id !== 'string') continue;
+    const url = typeof f.url_private_download === 'string' ? f.url_private_download : typeof f.url_private === 'string' ? f.url_private : undefined;
+    out.push({
+      id: f.id,
+      name: typeof f.name === 'string' ? f.name : typeof f.title === 'string' ? f.title : f.id,
+      ...(typeof f.title === 'string' ? { title: f.title } : {}),
+      ...(typeof f.mimetype === 'string' ? { mimetype: f.mimetype } : {}),
+      ...(typeof f.size === 'number' ? { size: f.size } : {}),
+      ...(url === undefined ? {} : { url }),
+    });
+  }
+  return out;
 }
 
 /** The local clock as a Slack ts (`<seconds>.<microseconds>`). */
@@ -188,6 +213,17 @@ function platformError(err: unknown): string | undefined {
 export function createSlackChannel(client: SlackWebApi, options: SlackChannelOptions = {}): Channel {
   const linkPrefixes = options.linkPrefixes ?? [];
   const shareLookup = options.shareLookup ?? DEFAULT_SHARE_LOOKUP;
+  const download =
+    options.download ??
+    (async (url: string): Promise<Uint8Array> => {
+      const token = (client as unknown as { token?: string }).token;
+      const response = await fetch(url, token === undefined ? {} : { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error(`download failed: ${response.status}`);
+      if ((response.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
+        throw new Error('download returned an HTML page: the Slack app probably lacks the files:read scope');
+      }
+      return new Uint8Array(await response.arrayBuffer());
+    });
 
   /** The ts of the newest thread message carrying one of `ids`, or undefined. */
   const findShare = async (thread: ThreadRef, ids: ReadonlySet<string>): Promise<string | undefined> => {
@@ -328,6 +364,14 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
       return run;
     },
 
+    async downloadFile(file: ThreadFile): Promise<Uint8Array> {
+      if (file.url === undefined || file.url === '') throw new Error(`file ${file.id} has no download url`);
+      if (file.size !== undefined && file.size > MAX_FEEDBACK_FILE_BYTES) throw new Error(`file ${file.id} is too large (${file.size} bytes)`);
+      const bytes = await download(file.url);
+      if (bytes.byteLength > MAX_FEEDBACK_FILE_BYTES) throw new Error(`file ${file.id} is too large (${bytes.byteLength} bytes)`);
+      return bytes;
+    },
+
     async readThread(thread: ThreadRef, readOptions: ReadThreadOptions = {}): Promise<ThreadMessage[]> {
       const own = await resolveSelf();
       const seen = new Set<string>();
@@ -352,6 +396,7 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
             user: message.user ?? message.bot_id ?? 'unknown',
             text: message.text ?? '',
             ...(isOwn ? { factory: true } : {}),
+            ...(readOptions.includeFiles === true ? { files: filesOf(message) } : {}),
           });
         }
         const next = page.response_metadata?.next_cursor;
@@ -413,6 +458,17 @@ export interface Mention {
   user: string;
   /** Set only when a trigger rule matched: the workflow to run instead of routing. */
   workflow?: RequestType | undefined;
+  /** Set only for a `/feedback` request: the message after the flag (may be empty). */
+  feedback?: string | undefined;
+}
+
+const FEEDBACK_FLAG = /^\s*(?:<@[A-Z0-9]+(?:\|[^>]*)?>\s*)+\/feedback(?=\s|$)\s*([\s\S]*)$/i;
+
+/** The message after a leading `@mention /feedback`, trimmed, or `undefined` when the text is not a feedback request. */
+export function feedbackFrom(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  const match = FEEDBACK_FLAG.exec(text);
+  return match === null ? undefined : (match[1] ?? '').trim();
 }
 
 /** The fields of an `app_mention` event the listener reads. */
@@ -699,6 +755,11 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
     async receive(event) {
       const mention = mentionFrom(event, channels);
       if (mention === undefined) return;
+      const feedback = feedbackFrom(event.text);
+      if (feedback !== undefined) {
+        await accept({ ...mention, feedback });
+        return;
+      }
       if (options.sessions?.owns(mention.thread) === true) {
         options.sessions.relay({ thread: mention.thread, ts: mention.messageTs, user: mention.user, text: event.text ?? '' });
         return;
@@ -711,7 +772,7 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
       const sessions = options.sessions;
       if (sessions !== undefined && event.thread_ts !== undefined && event.subtype === undefined && event.bot_id === undefined && event.user !== undefined) {
         const thread = { channel: event.channel, threadTs: event.thread_ts };
-        if (sessions.owns(thread)) {
+        if (sessions.owns(thread) && feedbackFrom(event.text) === undefined) {
           sessions.relay({ thread, ts: event.ts, user: event.user, text: event.text ?? '' });
           return;
         }
@@ -764,6 +825,7 @@ export async function appendDeferredMention(file: string, mention: Mention): Pro
   const line = JSON.stringify({
     thread: mention.thread, messageTs: mention.messageTs, user: mention.user,
     ...(mention.workflow !== undefined ? { workflow: mention.workflow } : {}),
+    ...(mention.feedback !== undefined ? { feedback: mention.feedback } : {}),
   });
   await appendFile(file, `${line}\n`, 'utf8');
 }
@@ -801,6 +863,7 @@ export function parseDeferredMentions(text: string, log: (line: string) => void)
       messageTs: value.messageTs,
       user: value.user,
       ...(isRequestType((value as { workflow?: unknown }).workflow) ? { workflow: (value as { workflow: RequestType }).workflow } : {}),
+      ...(typeof (value as { feedback?: unknown }).feedback === 'string' ? { feedback: (value as { feedback: string }).feedback } : {}),
     });
   });
   return mentions;

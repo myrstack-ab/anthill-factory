@@ -17,6 +17,7 @@ oauth_config:
       - chat:write
       - reactions:write
       - files:write
+      - files:read
       - reactions:read
       - users:read
   pkce_enabled: false
