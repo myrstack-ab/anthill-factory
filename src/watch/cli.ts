@@ -12,6 +12,7 @@ import { ConfigError, loadFactoryConfig, watchSettings } from '../config.js';
 import { exec } from '../exec.js';
 import type { ExecOptions, ExecResult } from '../exec.js';
 import { GitHubAppConfigError, githubEnv, registerGitHubAppFromEnv } from '../git/github-app.js';
+import { createUpdateHealth } from './health.js';
 import { createNotifier } from './notify.js';
 import { createListenerSupervisor, realTimers, spawnListenerProcess, spawnWebProcess } from './supervisor.js';
 import type { ListenerSupervisor, SpawnListener, Timers } from './supervisor.js';
@@ -259,12 +260,18 @@ export const WEB_DRAIN_TIMEOUT_MS = 10_000;
 /** Builds both supervisors and the loop, starts the listener, the web server and the loop. */
 export function startWatch(deps: WatchDeps): StopHandlers {
   const { log } = deps;
+  const crashAlerts = (name: string) => ({
+    onCrashLoop: (crashes: number, lastExit: string) =>
+      void deps.notify(`factory watch: the ${name} crashed ${crashes} times in a row (last: ${lastExit}); still restarting it with backoff — see the error log`),
+    onRecovered: () => void deps.notify(`factory watch: the ${name} is running again`),
+  });
   const web = createListenerSupervisor({
     spawn: deps.spawnWeb,
     timers: deps.timers,
     log: (text) => log(text),
     name: 'web server',
     drainTimeoutMs: WEB_DRAIN_TIMEOUT_MS,
+    ...crashAlerts('web server'),
   });
   const supervisor = createListenerSupervisor({
     spawn: deps.spawnListener,
@@ -275,11 +282,18 @@ export function startWatch(deps: WatchDeps): StopHandlers {
     onFatal: (code) => {
       loop.stop();
       web.kill();
-      deps.finish(code);
+      void deps
+        .notify(`factory watch: the listener keeps exiting with a configuration error (code ${code}); the watch has stopped — see the error log`)
+        .finally(() => deps.finish(code));
     },
+    ...crashAlerts('listener'),
   });
+  const health = createUpdateHealth({ notify: deps.notify, now: () => deps.timers.now() });
   const loop = createWatchLoop({
-    cycle: () => runUpdateCycle({ updater: deps.updater, listener: supervisor, web, log, notify: deps.notify }),
+    cycle: async () => {
+      const result = await runUpdateCycle({ updater: deps.updater, listener: supervisor, web, log, notify: deps.notify });
+      await health.observe(result);
+    },
     timers: deps.timers,
     intervalMs: deps.intervalMs,
     log,

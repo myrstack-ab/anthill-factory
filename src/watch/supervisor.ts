@@ -42,6 +42,9 @@ export const CONFIG_ERROR_EXIT = 2;
 /** Consecutive configuration-error exits after which the watch gives up. */
 export const CONFIG_ERROR_LIMIT = 5;
 
+/** This many consecutive crashes call `onCrashLoop` (once per streak). */
+export const CRASH_LOOP_ALERT = 3;
+
 /** The restart delay after the `n`th consecutive crash (n ≥ 1): 5 s doubling, at most 5 min. Pure. */
 export function backoffMs(consecutiveCrashes: number): number {
   const n = Math.max(1, consecutiveCrashes);
@@ -150,6 +153,10 @@ export interface SupervisorOptions {
   onShutdown?: () => void;
   /** The child asked for an update check right away (an interactive session's `request_update`). */
   onUpdate?: () => void;
+  /** The child crashed `CRASH_LOOP_ALERT` times in a row; called once per streak. */
+  onCrashLoop?: (crashes: number, lastExit: string) => void;
+  /** After `onCrashLoop`, a child has stayed up `STABLE_UPTIME_MS` since it became ready. */
+  onRecovered?: () => void;
 }
 
 /** Builds the supervisor. Effects: `spawn`, `timers`, `log`, `onFatal`. */
@@ -168,6 +175,8 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
   let restartTimer: unknown;
   let drainTimer: unknown;
   let consecutiveCrashes = 0;
+  let crashLoopAlerted = false;
+  let recoveryTimer: unknown;
   let configErrors = 0;
   let waiters: (() => void)[] = [];
 
@@ -217,6 +226,10 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
   };
 
   const onExit = (code: number | null, signal: string | null): void => {
+    if (recoveryTimer !== undefined) {
+      timers.clearTimeout(recoveryTimer);
+      recoveryTimer = undefined;
+    }
     child = undefined;
     ready = false;
     drainPending = false;
@@ -241,6 +254,10 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
     }
     const delay = backoffMs(consecutiveCrashes);
     log(`listener exited unexpectedly (${what}); restarting in ${Math.round(delay / 1000)} s`);
+    if (consecutiveCrashes >= CRASH_LOOP_ALERT && !crashLoopAlerted) {
+      crashLoopAlerted = true;
+      options.onCrashLoop?.(consecutiveCrashes, what);
+    }
     restartTimer = timers.setTimeout(() => {
       restartTimer = undefined;
       spawnChild();
@@ -262,6 +279,14 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
       if (type === 'ready') {
         ready = true;
         log('listener ready');
+        if (crashLoopAlerted && recoveryTimer === undefined) {
+          recoveryTimer = timers.setTimeout(() => {
+            recoveryTimer = undefined;
+            if (child !== started) return;
+            crashLoopAlerted = false;
+            options.onRecovered?.();
+          }, STABLE_UPTIME_MS);
+        }
         if (drainPending) sendDrain(started);
       } else if (type === 'drained') {
         log('listener drained');
