@@ -167,6 +167,8 @@ export interface AgentCall<T> {
   readers?: { model: string };
   /** Refuse git writes in the agent's shell (`AgentRequest.gitReadOnly`). */
   gitReadOnly?: boolean;
+  /** Most model turns (`AgentRequest.maxTurns`). */
+  maxTurns?: number;
   schema: z.ZodType<T>;
   /** Values for the `{{name}}` placeholders of the step's prompt file (and of `followup`'s prompt). */
   vars: Readonly<Record<string, string>>;
@@ -207,6 +209,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     ...(call.readers !== undefined ? { readers: call.readers } : {}),
     ...(call.gitReadOnly === true ? { gitReadOnly: true } : {}),
+    ...(call.maxTurns !== undefined ? { maxTurns: call.maxTurns } : {}),
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     schema: call.schema,
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? call.model ?? stepModel(ctx.factory, call.step),

@@ -21,7 +21,7 @@ export const FACTORY_ONLY_REQUEST_TYPES: readonly RequestType[] = ['debug'];
 /** The request types that exist only in projects other than the factory's own (the counterpart of `debug`). */
 export const NON_FACTORY_REQUEST_TYPES: readonly RequestType[] = ['product-debug'];
 
-/** The request types the router may answer in a project. */
+/** The request types a controller follow-on may name in a project. */
 export function requestTypesFor(isFactory: boolean): RequestType[] {
   return isFactory ? REQUEST_TYPES.filter((t) => !NON_FACTORY_REQUEST_TYPES.includes(t)) : factoryOnly(isFactory, REQUEST_TYPES, FACTORY_ONLY_REQUEST_TYPES);
 }

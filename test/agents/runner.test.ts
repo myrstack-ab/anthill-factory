@@ -401,6 +401,21 @@ describe('SDK runner — prompt cache lifetime (EVAL_SPEC.md A1b)', () => {
   });
 });
 
+describe('SDK runner — maxTurns (FAC-14)', () => {
+  it('passes maxTurns to the SDK options only when set', async () => {
+    assert.equal((await runWith({ maxTurns: 30 })).options?.maxTurns, 30);
+    assert.equal((await runWith({})).options?.maxTurns, undefined);
+  });
+
+  it('maps an error_max_turns result to an error', async () => {
+    const query = (async function* () {
+      yield { type: 'result', subtype: 'error_max_turns', total_cost_usd: 0, modelUsage: {} };
+    }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+    const result = await createSdkAgentRunner({ stepTimeoutMs: 60_000, query, env: {} }).run(request({ maxTurns: 1 }));
+    assert.deepEqual(result, { kind: 'error', message: 'agent run ended with error_max_turns' });
+  });
+});
+
 describe('SDK runner — remote MCP servers (spec §9.1)', () => {
   const paper = { name: 'paper', url: 'https://mcp.paper.design', steps: ['sketch' as const] };
 

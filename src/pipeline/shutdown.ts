@@ -1,4 +1,4 @@
-// The deterministic confirmation of a factory shutdown (FAC-29): plain string comparison, no model, no router.
+// The deterministic confirmation of a factory shutdown (FAC-29): plain string comparison, no model, no controller.
 
 const MENTION = /<@[A-Z0-9]+(?:\|[^>]*)?>/gi;
 

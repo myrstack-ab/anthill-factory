@@ -228,7 +228,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     for (const m of batch) if (m.name === m.user) m.name = await nameOf(m.user);
     const last = batch[batch.length - 1]!;
     const keys = (await context.tasks.list()).filter((t) => t.project === context.project.name).map((t) => t.id);
-    const session: ControllerSession = { keys, requestedBy: last.user, request: last.text, updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys, requestedBy: last.user, request: last.text, updates: [], resumes: new Map(), stops: new Map(), files: [] };
     const called = await callAgent(ctx, {
       step: 'session',
       access: 'write',

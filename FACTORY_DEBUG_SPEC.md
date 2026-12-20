@@ -5,13 +5,13 @@ project, `anthill-factory`.
 
 ## 1. What it is
 
-`debug` is a request type of the router (FACTORY_SPEC §4.2), next to `change`, `question` and
+`debug` is a request type the controller can hand a mention on to (`then: debug`, FACTORY_SPEC §4.2), next to `change`, `question` and
 `controller`. A person mentions the bot in the `anthill-factory` channel and asks it to debug or
 diagnose what went wrong in an interaction with the factory in a Slack thread: a failed run, a wrong
 answer, a stuck task. They point at the thread with a Slack link, or mean the thread they write in
 ("this thread").
 
-The router decides the outcome the person wants (a diagnosis); the `factory-debug` thread step
+The controller decides the outcome the person wants (a diagnosis); the `factory-debug` thread step
 produces it. When the diagnosis calls for a change to the factory, the step files an ordinary change
 task carrying the diagnosis, and that task runs like any other: `judge` decides its criteria, `auto`,
 flow and route.
@@ -20,36 +20,35 @@ Division of labour:
 
 | Step | Decides |
 |---|---|
-| `router` | The kind of outcome: a change, an answer, operating a filed task, or (factory only) a diagnosis. |
+| `controller` | The kind of outcome: a change, an answer, operating a filed task, or (factory only) a diagnosis. |
 | `factory-debug` | What went wrong, the evidence, and whether a change to the factory is warranted. |
 | `judge` (of a filed fix task) | How to bring the change about: criteria, `auto`, `one-shot`/`solution`, sketches. |
 
 ## 2. Factory-only gating
 
 `isFactoryProject(project)` (`src/factory-project.ts`) is true only for the project named
-`anthill-factory`. `requestTypesFor(isFactory)` lists the request types the router may answer:
+`anthill-factory`. `requestTypesFor(isFactory)` lists the request types the controller may name as its follow-on:
 every type in `REQUEST_TYPES` for the factory, all but `FACTORY_ONLY_REQUEST_TYPES` (`debug`)
 elsewhere. This is the only gate:
 
-- The router's prompt describes `debug` only in the factory project (prompt variable
-  `{{factoryTypes}}`, empty elsewhere), and its output schema (`routerSchemaFor(isFactory)`) accepts
-  `debug` only there. An answer outside `requestTypesFor` is treated like an invalid answer (the
-  router's fallback type).
+- The controller's prompt describes `debug` only in the factory project (prompt variable
+  `{{projectTypes}}`), and its output schema (`controllerSchemaFor(isFactory)`) accepts
+  `then: debug` only there. An answer outside `requestTypesFor` is an unusable output and aborts the run.
 - The `factory-debug` step aborts with `request type debug does not exist in this project` when it
   runs in another project.
 
 No flow, task field, controller tool or run order knows about debugging.
 
-The non-factory counterpart is `product-debug` (`SEQUENCES['product-debug'] = ['read-thread', 'router', 'product-debug']`, docs/spec/04.2-pipelines.md): a read-only debugger for any other project, with a per-project `debug.context` and `debug.model`. The two are mutually exclusive: `debug` exists only in `anthill-factory`, `product-debug` only elsewhere.
+The non-factory counterpart is `product-debug` (`SEQUENCES['product-debug'] = ['read-thread', 'controller', 'product-debug']`, docs/spec/04.2-pipelines.md): a read-only debugger for any other project, with a per-project `debug.context` and `debug.model`. The two are mutually exclusive: `debug` exists only in `anthill-factory`, `product-debug` only elsewhere.
 
-## 3. Router
+## 3. Controller follow-on
 
-`SEQUENCES.debug = ['read-thread', 'router', 'factory-debug']`.
+`SEQUENCES.debug = ['read-thread', 'controller', 'factory-debug']`.
 
-Router rule (factory only): `debug` — the request asks to debug or diagnose what went wrong in an
+Controller rule (factory only, `then: debug`): `debug` — the request asks to debug or diagnose what went wrong in an
 interaction with the factory in a Slack thread (a link to a thread, or "this thread"): a failed run, a
 wrong answer, a stuck task, unexpected behaviour. A question about the factory's code that does not
-concern a specific interaction is `question`; a request to change how the factory behaves is `change`;
+concern a specific interaction is `question`; a request to change how the factory behaves is new work the controller files;
 a request to re-run or operate a filed task is `controller`.
 
 ## 4. The `factory-debug` thread step
@@ -59,7 +58,7 @@ Source: `src/steps/factory-debug.ts`, created by `createFactoryDebugStep({ remot
 
 1. **Gate.** Not the factory project → `abort` (§2).
 2. **Target thread.** The first Slack thread link (`threadFromLink`, `src/debug/package.ts`) in the
-   mentioning message (`triggerMessage(thread, ctx.mentionTs)` from `src/steps/router.ts`), else the
+   mentioning message (`triggerMessage(thread, ctx.mentionTs)` from `src/steps/mention.ts`), else the
    first link in any message of the current thread, else the current thread itself.
 3. **Work package.** `buildDebugPackage` writes `<thread run dir>/debug-package/`:
    `request.md` (the mentioning message verbatim), `thread.json` and `thread.md` (the target thread,
@@ -164,8 +163,8 @@ overridable model step of a run order, because it never runs inside a task.
 
 ## 7. Tests
 
-- Router: in a project named `anthill-factory` the schema accepts `debug` and the prompt contains the
-  `debug` rule; elsewhere neither, and a `debug` answer from a fake agent falls back.
+- Controller: in a project named `anthill-factory` the schema accepts `then: debug` and the prompt contains the
+  `debug` rule; elsewhere neither.
 - `requestTypesFor(true)` is `REQUEST_TYPES`; `requestTypesFor(false)` lacks `debug`.
 - Step: aborts outside the factory; target resolution (link in mention, link in thread, current
   thread); package excludes the current run directory and includes earlier thread runs of the target;

@@ -17,7 +17,7 @@ slack:
     - project: spark          # required: a project named in slack.channels
       channel: C0123ABCD      # optional: one of that project's channels (default: all)
       match: '\[Error report' # required: JavaScript regex source, no flags; `[Error report` alone is invalid
-      workflow: product-debug # required: a request type (change, question, controller, debug, product-debug, session)
+      workflow: product-debug # required: a request type (change, question, controller, debug, product-debug, session); the controller makes no agent call and continues with it
 models:                # model per agent step
   extract: haiku
   judge: sonnet
@@ -28,8 +28,7 @@ models:                # model per agent step
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
   sign-off: haiku      # optional, default haiku (both sign-off gates)
-  router: haiku        # optional, default haiku (the request router, §4.2)
-  controller: sonnet   # optional, default sonnet (the Controller agent, §4.2)
+  controller: sonnet   # optional, default sonnet (the Controller agent, the entry point of every mention, §4.2)
   session: sonnet      # optional, default sonnet (the interactive session agent when the launch message names no model, §4.7)
   revise: sonnet       # optional, default sonnet (the revision flow's agent, §4.2)
   product-debug: sonnet # optional, default sonnet (the product-debug thread step and its readers; a project's debug.model wins)

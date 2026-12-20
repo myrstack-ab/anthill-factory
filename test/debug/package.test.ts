@@ -32,9 +32,9 @@ const SOURCES: Record<string, string> = {
   'work/FAC-1/brief.md': 'BRIEF',
   'runs/FAC-2/1/judge.json': '{"j":2}',
   'runs/threads/1700000000.000100/thread.json': '{}',
-  'runs/threads/1700000001.000100/router.json': 'LATER-MENTION',
+  'runs/threads/1700000001.000100/controller.json': 'LATER-MENTION',
   'runs/FAC-3/1/judge.json': 'OTHER-THREAD',
-  'runs/threads/1800000000.000100/router.json': 'OTHER-THREAD-RUN',
+  'runs/threads/1800000000.000100/controller.json': 'OTHER-THREAD-RUN',
   'runs/threads/1700000002.000100/factory.json': '{"commit":"self"}',
 };
 /** The debugging run's own directory: never in the package. */
@@ -102,7 +102,7 @@ describe('buildDebugPackage (FACTORY_DEBUG_SPEC.md §4.3)', () => {
     assert.deepEqual(readOptions, [{ includeOwn: true }]);
     assert.match(md, /1700000001\.000100 BOT \[factory post\]: MSG-TWO/);
     assert.equal(md.split('[factory post]').length, 2, 'only the factory message is marked');
-    assert.ok(pkg.files.includes('data/runs/threads/1700000001.000100/router.json'), 'thread run found by a factory post ts');
+    assert.ok(pkg.files.includes('data/runs/threads/1700000001.000100/controller.json'), 'thread run found by a factory post ts');
 
     const readme = await readFile(join(out, 'README.md'), 'utf8');
     assert.match(readme, /FAC-1\/1: factory commit abc123/);

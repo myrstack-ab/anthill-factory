@@ -12,6 +12,7 @@ import type { ThreadRunResult } from '../../src/pipeline/thread.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { SdkTool, Step } from '../../src/types.js';
 import { readOrder, readQuestion } from '../../src/work/order.js';
+import { activeTasks } from '../../src/runs/diagnosis.js';
 import { createWorkDir, writeSuspended } from '../../src/work/workdir.js';
 import {
   appendThread,
@@ -21,6 +22,7 @@ import {
   DEFAULT_CRITERIA,
   extracted,
   fakePullRequest,
+  followOn,
   fakeProject,
   gitOut,
   GOOD_CHANGE,
@@ -97,30 +99,134 @@ async function afterDeclined(label: string, secondText: string): Promise<Rig> {
   return { fx, agents, pipeline, first };
 }
 
-describe('controller request — routing (FAC-14)', () => {
-  it('a request classified as controller runs read-thread, router, controller; extract and judge are not called, nothing is filed', async () => {
+describe('controller — single entry point (FAC-14)', () => {
+  it('a request for the controller runs read-thread, controller; no router, extract or judge call, nothing is filed', async () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-route', 'force FAC-1');
     const before = agents.calls.length;
-    agents.queue('router', okResult({ type: 'controller', reason: 'force' })).queue('controller', okResult({ outcome: 'done', reply: 'Nothing to change.' }));
+    agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to change.' }));
     const result = await pipeline.run(THREAD, { runTs: TS2 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
-    assert.deepEqual(agents.order().slice(before), ['router', 'controller']);
+    assert.deepEqual(agents.order().slice(before), ['controller']);
     assert.deepEqual(result.filed, []);
     assert.deepEqual(result.retried, []);
     assert.deepEqual(result.tasks, []);
     assert.equal((await fx.tasks.list()).length, 1);
-    const timeline = await (await openRunDir(result.runDir ?? '')).timeline();
-    assert.deepEqual(timeline.map((e) => e.step), ['read-thread', 'router', 'controller']);
+    const run = await openRunDir(result.runDir ?? '');
+    assert.deepEqual((await run.timeline()).map((e) => e.step), ['read-thread', 'controller']);
+    assert.equal(await run.has('router'), false);
     assert.equal(postTexts(fx).at(-1), 'Nothing to change.');
   });
 
-  it('the same mention classified as change goes through extract', async () => {
+  it('"implement FAC-n" and "look at FAC-n" for a task of another thread reach the controller, not extract, and file nothing', async () => {
+    for (const text of ['implement FAC-1', 'look at FAC-1']) {
+      const rig = await afterDeclined(`ctl-entry-${text.split(' ')[0]}`, 'x');
+      const before = rig.agents.calls.length;
+      rig.agents.queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge' }]], 'Judging it again.')).queue('judge', okResult({ auto: false, reason: 'no' }));
+      await writeThread(rig.fx, [{ ts: OTHER.threadTs, user: 'U2', text }]);
+      const result = await rig.pipeline.run(OTHER, { runTs: OTHER.threadTs, dispatch: () => 'queued' });
+      assert.deepEqual(rig.agents.order().slice(before), ['controller']);
+      assert.equal((await rig.fx.tasks.list()).length, 1, 'no second task');
+      assert.deepEqual(result.dispatched, [{ taskId: 'FAC-1', outcome: 'queued' }]);
+      assert.equal(await (await openRunDir(result.runDir ?? '')).has('router'), false);
+    }
+  });
+
+  it('a trigger-rule workflow makes no controller agent call and continues with that workflow', async () => {
+    const fx = await makeFixture('ctl-trigger-rule');
+    fixtures.push(fx);
+    await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' }]);
+    const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
+    const pipeline = createThreadPipeline(pipelineDeps(fx, agents));
+    const result = await pipeline.run(THREAD, { workflow: 'change' });
+    assert.equal(agents.callsTo('controller').length, 0);
+    assert.equal(agents.callsTo('extract').length, 1);
+    const artifact = await (await openRunDir(result.runDir ?? '')).read<{ then: string; reply: string; costUsd: number }>('controller');
+    assert.deepEqual({ then: artifact.then, reply: artifact.reply, costUsd: artifact.costUsd }, { then: 'change', reply: 'trigger rule', costUsd: 0 });
+  });
+
+  it('the same mention with the follow-on change goes through extract', async () => {
     const { agents, pipeline } = await afterDeclined('ctl-route-change', 'FAC-1 go');
-    agents.queue('router', okResult({ type: 'change', reason: 'answer' })).queue('extract', extracted());
+    agents.queue('controller', followOn('change', 'answer')).queue('extract', extracted());
     const result = await pipeline.run(THREAD, { runTs: TS2 });
-    assert.equal(agents.callsTo('router').length, 1);
+    assert.equal(agents.callsTo('controller').length, 1);
     assert.equal(agents.callsTo('extract').length, 2);
     assert.equal(result.ending.step === 'extract' || result.ending.kind === 'completed', true);
+  });
+});
+
+describe('controller — composite request (FAC-14)', () => {
+  it('one mention files two tasks (the second after the first), stops one, resumes one and answers once', async () => {
+    const rig = await afterDeclined('ctl-composite', 'x');
+    const { fx, agents, pipeline } = rig;
+    // FAC-1 (declined, triaged) is the task to resume; a second task has a run in flight.
+    const busy = await fx.tasks.create({ title: 'Busy', type: 'bug', project: 'fake', source: 'slack:C1/9.9/9.9', description: 'd' });
+    activeTasks.add(busy.id);
+    try {
+      const before = agents.calls.length;
+      await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' }, { ts: TS2, user: 'U2', text: `file two, stop ${busy.id}, rerun FAC-1, what is running?` }]);
+      agents.queue(
+        'controller',
+        controlling(
+          [
+            ['list_runs', {}],
+            ['file_task', { title: 'First', type: 'feature', description: 'one' }],
+            ['file_task', { title: 'Second', type: 'tweak', description: 'two', after: [0] }],
+            ['stop_task', { key: busy.id }],
+            ['resume_task', { key: 'FAC-1', step: 'judge' }],
+          ],
+          'Filed two, stopped one, resumed one.',
+        ),
+      );
+      const dispatchedJobs: string[] = [];
+      const result = await pipeline.run(THREAD, { runTs: TS2, dispatch: (job) => (dispatchedJobs.push(job.taskId), 'queued') });
+      assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+      assert.deepEqual(agents.order().slice(before), ['controller'], 'only the controller is called');
+      const artifact = await (await openRunDir(result.runDir ?? '')).read<{ filed: { taskId: string; after?: string[] }[]; stops: unknown[]; resumes: unknown[] }>('controller');
+      assert.equal(artifact.filed.length, 2);
+      assert.equal(artifact.stops.length, 1);
+      assert.equal(artifact.resumes.length, 1);
+      const [first, second] = artifact.filed;
+      assert.deepEqual(second!.after, [first!.taskId]);
+      assert.ok(existsSync(join(createWorkDir(fx.home, busy.id).path, 'stopped.json')));
+      assert.deepEqual(dispatchedJobs, [first!.taskId, 'FAC-1']);
+      assert.equal((await fx.tasks.read(second!.taskId)).status, 'blocked');
+      assert.equal((await fx.tasks.read(first!.taskId)).source, `slack:${THREAD.channel}/${THREAD.threadTs}/${TS2}`);
+      const posts = postTexts(fx).filter((t) => t.includes('Filed two, stopped one'));
+      assert.equal(posts.length, 1);
+      assert.ok(posts[0]!.includes(first!.taskId) && posts[0]!.includes('Second'));
+    } finally {
+      activeTasks.delete(busy.id);
+    }
+  });
+
+  it('the same script ending in ask files, stops and dispatches nothing', async () => {
+    const { fx, agents, pipeline } = await afterDeclined('ctl-composite-ask', 'x');
+    agents.queue('controller', async (req) => {
+      const tools = req.tools as SdkTool[];
+      await tools.find((t) => t.name === 'file_task')!.handler({ title: 'First', type: 'feature', description: 'one' }, {});
+      return okResult({ outcome: 'ask', reply: 'Which one?' });
+    });
+    const dispatched: string[] = [];
+    const result = await pipeline.run(THREAD, { runTs: TS2, dispatch: (job) => (dispatched.push(job.taskId), 'queued') });
+    assert.deepEqual(dispatched, []);
+    assert.equal((await fx.tasks.list()).length, 1);
+    assert.deepEqual(result.filed, []);
+  });
+
+  it('a follow-on change after a file_task of the same message files no duplicate and still dispatches the controller task', async () => {
+    const { fx, agents, pipeline } = await afterDeclined('ctl-composite-then', 'x');
+    agents
+      .queue('controller', async (req) => {
+        const tools = req.tools as SdkTool[];
+        await tools.find((t) => t.name === 'file_task')!.handler({ title: 'First', type: 'feature', description: 'one' }, {});
+        return okResult({ outcome: 'done', reply: 'Filed it.', then: 'change' });
+      })
+      .queue('extract', extracted(request(TS2, { title: 'First', type: 'feature', description: 'one' })));
+    const dispatched: string[] = [];
+    const result = await pipeline.run(THREAD, { runTs: TS2, dispatch: (job) => (dispatched.push(job.taskId), 'queued') });
+    assert.equal((await fx.tasks.list()).length, 2, 'exactly one new task');
+    assert.equal(dispatched[0], 'FAC-2', 'the controller task starts first');
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
   });
 });
 
@@ -129,7 +235,6 @@ describe('controller request — resuming (FAC-14)', () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-force', 'force FAC-1 from the plan step');
     const judgeCalls = agents.callsTo('judge').length;
     agents
-      .queue('router', okResult({ type: 'controller', reason: 'force' }))
       .queue(
         'controller',
         controlling(
@@ -166,7 +271,6 @@ describe('controller request — resuming (FAC-14)', () => {
     const work = createWorkDir(fx.home, 'FAC-1');
     await work.write('spec', '# Old spec');
     agents
-      .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
       .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'asked', sketch: 'none' } }]]))
       .queue('plan', planned({ needed: false }))
       .queue('implement', implementing(GOOD_CHANGE))
@@ -185,7 +289,6 @@ describe('controller request — resuming (FAC-14)', () => {
     await work.write('spec', '# Old spec');
     await writeSuspended(work, { step: 'plan-sign-off', waitingFor: 'plan sign-off', postedAt: TS2 });
     agents
-      .queue('router', okResult({ type: 'controller', reason: 'rerun' }))
       .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision: { reason: 'asked', sketch: 'none' } }]]))
       .queue('plan', planned({ needed: true }));
     const result = await pipeline.run(THREAD, { runTs: TS3 });
@@ -197,7 +300,6 @@ describe('controller request — resuming (FAC-14)', () => {
   it('an agent abort starts no run', async () => {
     const { agents, pipeline, fx } = await afterDeclined('ctl-abort', 'force FAC-1');
     agents
-      .queue('router', okResult({ type: 'controller', reason: 'force' }))
       .queue('controller', async (req) => {
         const tools = req.tools as SdkTool[];
         await tools.find((t) => t.name === 'update_task')!.handler({ key: 'FAC-1', field: 'auto', value: 'yes' }, {});
@@ -220,14 +322,11 @@ async function mention(rig: Rig, text: string, ts = OTHER.threadTs): Promise<Thr
   return rig.pipeline.run(OTHER, { runTs: ts });
 }
 
-const toController = okResult({ type: 'controller', reason: 'operate a filed task' });
-
 describe('controller — operating a task from another thread', () => {
   it('"implement FAC-1": judged again with the guidance and the earlier refusal, built in its own thread, nothing filed twice', async () => {
     const rig = await afterDeclined('op-implement', 'unused');
     const { fx, agents } = rig;
     agents
-      .queue('router', toController)
       .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge', guidance: 'The size limits are higher now.' }]], 'Judging it again.'))
       .queue('judge', okResult({ auto: true, reason: 'Fits now.', criteria: DEFAULT_CRITERIA, plan: { sketch: 'none', reason: 'r' }, flow: { name: 'solution', reason: 'r' } }))
       .queue('plan', planned({ needed: false }))
@@ -252,7 +351,6 @@ describe('controller — operating a task from another thread', () => {
     const { fx, agents } = rig;
     const judgeCalls = agents.callsTo('judge').length;
     agents
-      .queue('router', toController)
       .queue(
         'controller',
         controlling([['resume_task', { key: 'FAC-1', step: 'prepare', decision: { reason: 'The person asked for one-shot.', flow: 'one-shot', sketch: 'none', signoff: 'no', criteria: DEFAULT_CRITERIA } }]]),
@@ -272,7 +370,7 @@ describe('controller — operating a task from another thread', () => {
     const rig = await afterDeclined('op-ask', 'unused');
     const { fx, agents } = rig;
     const before = await fx.tasks.read('FAC-1');
-    agents.queue('router', toController).queue('controller', async (req) => {
+    agents.queue('controller', async (req) => {
       const resume = (req.tools as SdkTool[]).find((t) => t.name === 'resume_task')!;
       const recorded = (await resume.handler({ key: 'FAC-1', step: 'plan', decision: { reason: 'maybe' } }, {})) as { isError?: boolean };
       assert.equal(recorded.isError, undefined);
@@ -283,7 +381,7 @@ describe('controller — operating a task from another thread', () => {
     assert.deepEqual(await fx.tasks.read('FAC-1'), before);
     assert.match(postTexts(fx).at(-1) ?? '', /Judge it again or force it\?\nNothing was started/);
 
-    agents.queue('router', toController).queue('controller', okResult({ outcome: 'done', reply: 'Fine.' }));
+    agents.queue('controller', okResult({ outcome: 'done', reply: 'Fine.' }));
     await writeThread(fx, [{ ts: OTHER.threadTs, user: 'U2', text: 'the second one' }]);
     await rig.pipeline.run(OTHER, { runTs: OTHER.threadTs });
     const call = agents.callsTo('controller').at(-1)!;
@@ -301,7 +399,6 @@ describe('controller — operating a task from another thread', () => {
     ] as const) {
       const rig = await afterDeclined(label, 'unused');
       rig.agents
-        .queue('router', toController)
         .queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'plan', decision, ...(overrides !== undefined ? { overrides } : {}) }]]))
         .queue('plan', planned({ needed: false }))
         .queue('implement', implementing(big), implementing(big), implementing(big))
@@ -323,7 +420,7 @@ describe('controller — continuing from earlier code', () => {
   /** FAC-1 blocked by an agent error, with the change of run 2 on its branch. */
   async function afterFailure(label: string, step: 'implement' | 'review'): Promise<Rig> {
     const rig = await afterDeclined(label, 'unused');
-    rig.agents.queue('router', toController).queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'prepare', decision: oneShot }]]));
+    rig.agents.queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'prepare', decision: oneShot }]]));
     if (step === 'review') rig.agents.queue('implement', implementing(GOOD_CHANGE)).queue('review', { kind: 'error', message: 'overloaded' });
     else {
       rig.agents.queue('implement', async (req) => {
@@ -338,7 +435,7 @@ describe('controller — continuing from earlier code', () => {
   }
 
   const resume = (rig: Rig, args: Record<string, unknown>): void => {
-    rig.agents.queue('router', toController).queue('controller', controlling([['resume_task', { key: 'FAC-1', ...args }]]));
+    rig.agents.queue('controller', controlling([['resume_task', { key: 'FAC-1', ...args }]]));
   };
 
   it('from gates: the checks run on the earlier code without a new implementation', async () => {
@@ -394,7 +491,7 @@ describe('controller — continuing from earlier code', () => {
 
   it('earlier code must be answered for: without code the tool refuses', async () => {
     const rig = await afterFailure('op-code-missing', 'review');
-    rig.agents.queue('router', toController).queue('controller', async (req) => {
+    rig.agents.queue('controller', async (req) => {
       const tool = (req.tools as SdkTool[]).find((t) => t.name === 'resume_task')!;
       const text = async (args: object): Promise<string> => ((await tool.handler({ key: 'FAC-1', ...args }, {})) as { content: { text: string }[] }).content[0]!.text;
       assert.match(await text({ step: 'prepare' }), /code is missing: run 2 left 1 commit/);
@@ -436,7 +533,7 @@ describe('controller — a task in validation is revised (FAC-24)', () => {
       { ts: TS1, user: 'U1', text: 'The greeting should address the whole world.' },
       { ts: TS2, user: 'U2', text: 'FAC-1 has merge conflicts, please fix them' },
     ]);
-    const agents = scriptedAgents().queue('router', okResult({ type: 'controller', reason: 'asks for a revision' }));
+    const agents = scriptedAgents();
     const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), pullRequests: fakePullRequest(branch) });
     return { fx, agents, branch, pipeline };
   }
@@ -509,7 +606,7 @@ describe('controller — a status report (FAC-25)', () => {
     const files = await readFile(join(fx.home, 'tasks', 'FAC-1.md'), 'utf8');
     await writeThread(fx, [{ ts: TS2, user: 'U2', text: 'Just tell me what is blocked' }]);
     let listed = '';
-    agents.queue('router', toController).queue('controller', async (req) => {
+    agents.queue('controller', async (req) => {
       const tool = (req.tools as SdkTool[]).find((t) => t.name === 'list_tasks')!;
       listed = ((await tool.handler({}, {})) as { content: { text: string }[] }).content[0]!.text;
       return okResult({ outcome: 'done', reply: 'REPORT FAC-1 waits for an answer.' });
@@ -532,7 +629,7 @@ describe('controller — a status report (FAC-25)', () => {
     const before = await fx.tasks.list();
     const extractCalls = agents.callsTo('extract').length;
     let listed = '';
-    agents.queue('router', toController).queue('controller', async (req) => {
+    agents.queue('controller', async (req) => {
       const tool = (req.tools as SdkTool[]).find((t) => t.name === 'list_tasks')!;
       listed = ((await tool.handler({}, {})) as { content: { text: string }[] }).content[0]!.text;
       return okResult({ outcome: 'done', reply: 'REPORT FAC-1 waits.' });
@@ -579,7 +676,7 @@ describe('controller — stopping a run (FAC-28)', () => {
     const pipeline = createThreadPipeline(deps, undefined, taskPipeline);
     const inflight = taskPipeline.run('FAC-1', THREAD);
     await hasStarted;
-    agents.queue('router', okResult({ type: 'controller', reason: 'stop' })).queue('controller', controlling([['stop_task', { key: 'FAC-1' }]], 'Stopping FAC-1.'));
+    agents.queue('controller', controlling([['stop_task', { key: 'FAC-1' }]], 'Stopping FAC-1.'));
     const asked = await pipeline.run(THREAD, { runTs: TS2 });
     return { fx, agents, deps, ran, taskPipeline, pipeline, inflight, asked };
   }
@@ -603,7 +700,7 @@ describe('controller — stopping a run (FAC-28)', () => {
     const { fx, agents, ran, taskPipeline, pipeline, inflight } = await holding('ctl-stop-stays');
     await inflight;
     await appendThread(fx, { ts: TS3, user: 'U3', text: 'any news?' });
-    agents.queue('router', okResult({ type: 'change', reason: 'chatter' })).queue('extract', extracted());
+    agents.queue('controller', followOn('change', 'chatter')).queue('extract', extracted());
     const later = await pipeline.run(THREAD, { runTs: TS3 });
     assert.deepEqual(later.retried, []);
     assert.equal(later.tasks.length, 0);
@@ -621,7 +718,7 @@ describe('controller — stopping a run (FAC-28)', () => {
     const { fx, agents, ran, pipeline, inflight } = await holding('ctl-stop-resume');
     await inflight;
     await appendThread(fx, { ts: TS3, user: 'U3', text: 'resume FAC-1' });
-    agents.queue('router', okResult({ type: 'controller', reason: 'resume' })).queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge' }]], 'Resuming.'));
+    agents.queue('controller', controlling([['resume_task', { key: 'FAC-1', step: 'judge' }]], 'Resuming.'));
     const result = await pipeline.run(THREAD, { runTs: TS3 });
     assert.equal(result.harnessError, false, JSON.stringify(result));
     assert.equal(existsSync(join(createWorkDir(fx.home, 'FAC-1').path, 'stopped.json')), false);
@@ -635,7 +732,6 @@ describe('controller request — closing (FAC-31)', () => {
   it('close_task closes the task and reaches the dispatcher through options.cancel', async () => {
     const { fx, agents, pipeline } = await afterDeclined('ctl-close-cancel', 'close FAC-1, it is a duplicate');
     agents
-      .queue('router', okResult({ type: 'controller', reason: 'close' }))
       .queue('controller', controlling([['close_task', { key: 'FAC-1', reason: 'duplicate' }]], 'Closed FAC-1.'));
     const cancelled: string[] = [];
     const result = await pipeline.run(THREAD, { runTs: TS2, cancel: (id) => (cancelled.push(id), true) });

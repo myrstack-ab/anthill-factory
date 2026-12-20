@@ -6,8 +6,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 
 | Step | Access | Output |
 |---|---|---|
-| `router` | none | `{ type: 'change' \| 'question' \| 'controller' \| 'debug' \| 'product-debug'; reason: string }`; `debug` only in project `anthill-factory`, `product-debug` only elsewhere (§4.2) |
-| `controller` | none, extra tools `get_task`, `list_tasks(includeClosed?)` (read-only, PR state through `gh pr view`), `update_task`, `resume_task`, `close_task`, `reopen_task` (status `discarded` / back to `triaged`; a close cancels a waiting or queued job, §4.2), `stop_task` (records a stop of a run in flight; carried out when the agent is done, §4.2), `shutdown_factory` (posts an "are you sure"; the confirmation is checked by code, §4.2) | `{ outcome: 'done' \| 'ask'; reply: string; keys?: string[] }` (§4.2) |
+| `controller` | read (`cwd` `<home>/runs`, read roots `<home>/tasks`, `work`, `watch`; no project clones; `maxTurns` 30), extra tools `get_task`, `list_tasks(includeClosed?)` (read-only, pull request state read by the harness), `list_runs`, `read_run`, `read_task_log`, `read_github_issue` (read-only, §4.2), `file_task` (records a task to file), `update_task`, `resume_task`, `close_task`, `reopen_task` (status `discarded` / back to `triaged`; a close cancels a waiting or queued job, §4.2), `stop_task` (records a stop of a run in flight; carried out when the agent is done, §4.2), `import_github_issue`, `shutdown_factory` (posts an "are you sure"; the confirmation is checked by code, §4.2) | `{ outcome: 'done' \| 'ask'; reply: string; keys?: string[]; then?: 'change' \| 'question' \| 'session' \| 'debug' \| 'product-debug' }`; `then` is the follow-on workflow (§4.2), `debug` only in project `anthill-factory`, `product-debug` only elsewhere |
 | `extract` | none | `{ requests: { sourceTs, title, type, description }[] }` |
 | `judge` | read (project clone) | `{ auto: boolean; reason: string; criteria: { method, text }[]; description?: string; plan: { sketch: 'none' \| 'single' \| 'options'; reason: string } }` |
 | `survey` | read (project clone; reads the work directory), reader agents | `{ brief: string; note: string }` (§4.5) |
@@ -21,8 +20,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | `investigate` | read (project clone), reader agents | `{ answer: string; sources: string[] }` (§4.2) |
 
 Each agent step has a model in `factory.yml` `models`; `implement`, `survey`, `plan`,
-`sketch`, `investigate`, `sign-off`, `router`, `controller` and `revise` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
-`haiku`, `sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`; `product-debug` (read-only agent in a detached worktree at `base`, extra tool `git`; output `{ diagnosis, evidence, nextSteps }`) defaults to `sonnet`, overridden by a project's `debug.model`.
+`sketch`, `investigate`, `sign-off`, `controller` and `revise` default to `sonnet`, `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku`,
+`sonnet` and `sonnet` when it names none; `factory-debug` defaults to `opus`; `product-debug` (read-only agent in a detached worktree at `base`, extra tool `git`; output `{ diagnosis, evidence, nextSteps }`) defaults to `sonnet`, overridden by a project's `debug.model`.
 
 **Reader agents.** A request with `readers: { model }` gives its agent one
 subagent, `reader`: a read-only code reader (`Read`, `Glob`, `Grep`, the

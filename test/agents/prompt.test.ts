@@ -78,8 +78,8 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 });
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
-  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, router, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'session', 'factory-debug', 'product-debug']);
+  it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -139,7 +139,6 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         judgeNotes: 'None.',
         maxChars: '40,000',
       },
-      router: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), mention: 'The request was made by the message with ts 1.2.', named: 'None.', question: 'None.', projectTypes: '' },
       plan: {
         clone: '/repos/fake',
         workDir: '/work/FAC-7',
@@ -175,7 +174,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         subject: dataBlock('subject', 'FAC-7: sketches'),
         messages: dataBlock('messages', '[]'),
       },
-      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan' },
+      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', projectTypes: '' },
       session: { messages: dataBlock('messages', '[]') },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
       revise: {

@@ -341,9 +341,9 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel(configured, 'sign-off'), 'sonnet');
   });
 
-  it('router defaults to haiku and uses a configured model', () => {
-    assert.equal(stepModel(base, 'router'), 'haiku');
-    assert.equal(stepModel({ ...base, models: { ...base.models, router: 'opus' } }, 'router'), 'opus');
+  it('models.router is no longer accepted and the config names the key (FAC-14)', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('  review: sonnet\n', '  review: sonnet\n  router: haiku\n'));
+    await assertInvalid(loadFactoryConfig(file), 'router');
   });
 
   it('controller defaults to sonnet and uses a configured model', () => {
@@ -369,7 +369,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');

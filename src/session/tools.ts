@@ -12,7 +12,7 @@ export interface SessionToolOptions {
   requestUpdate?: () => Promise<boolean>;
 }
 
-/** The session agent's factory tools: the controller's nine task, import and shutdown tools, plus `request_update`. */
+/** The session agent's factory tools: the controller's task, run, log, issue, import and shutdown tools (not `file_task`), plus `request_update`. */
 export function createSessionTools(ctx: RunContext, session: ControllerSession, options: SessionToolOptions = {}): SdkTool[] {
   const controller = createControllerTools(ctx, session, {
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
