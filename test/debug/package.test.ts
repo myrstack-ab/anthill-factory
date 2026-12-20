@@ -13,10 +13,16 @@ let fx: Fixture;
 const THREAD = { channel: 'C1', threadTs: '1700000000.000100' };
 const MESSAGES: ThreadMessage[] = [
   { ts: '1700000000.000100', user: 'U1', text: 'MSG-ONE please do it' },
-  { ts: '1700000001.000100', user: 'BOT', text: 'MSG-TWO filed' },
+  { ts: '1700000001.000100', user: 'BOT', text: 'MSG-TWO filed', factory: true },
   { ts: '1700000002.000100', user: 'U1', text: 'MSG-THREE wrong!' },
 ];
-const channel = { readThread: async () => MESSAGES } as unknown as Channel;
+const readOptions: unknown[] = [];
+const channel = {
+  readThread: async (_thread: unknown, options?: { includeOwn?: boolean }) => {
+    readOptions.push(options);
+    return MESSAGES;
+  },
+} as unknown as Channel;
 
 const SOURCES: Record<string, string> = {
   'runs/FAC-1/1/judge.json': '{"j":1}',
@@ -93,6 +99,10 @@ describe('buildDebugPackage (FACTORY_DEBUG_SPEC.md §4.3)', () => {
     assert.deepEqual(thread.messages, MESSAGES);
     const md = await readFile(join(out, 'thread.md'), 'utf8');
     for (const m of MESSAGES) assert.ok(md.includes(m.text) && md.includes(m.ts), m.ts);
+    assert.deepEqual(readOptions, [{ includeOwn: true }]);
+    assert.match(md, /1700000001\.000100 BOT \[factory post\]: MSG-TWO/);
+    assert.equal(md.split('[factory post]').length, 2, 'only the factory message is marked');
+    assert.ok(pkg.files.includes('data/runs/threads/1700000001.000100/router.json'), 'thread run found by a factory post ts');
 
     const readme = await readFile(join(out, 'README.md'), 'utf8');
     assert.match(readme, /FAC-1\/1: factory commit abc123/);

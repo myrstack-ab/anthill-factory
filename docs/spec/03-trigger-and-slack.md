@@ -36,7 +36,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   waits for input (§4.3) stops counting against the running limit and the next
   queued task starts; a later mention in the same thread resumes it and is
   never refused. If all ongoing jobs wait, nothing starts (accepted deadlock).
-- The bot's own messages are never part of the thread the factory reads.
+- The bot's own messages are never part of the thread the factory reads, with one exception: `readThread(thread, { includeOwn: true })` keeps them, in thread order, each marked `factory: true` (a factory post). Only the debug package (§4.2) reads that way.
 - A thread with an open interactive session (§4.7) is the exception: every human message in it, a mention or not, goes to the session with the sender's name, outside the queue. The listener also reads `reaction_added`: a `:octagonal_sign:` on the top-level message closes the session. The app needs the scopes `reactions:read` and `users:read` (sender names); without them names fall back to user ids and the stop sign does nothing.
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every

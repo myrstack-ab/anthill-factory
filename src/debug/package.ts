@@ -81,9 +81,11 @@ export async function buildDebugPackage(input: DebugPackageInput): Promise<Debug
 
   await writeFile(join(out, 'request.md'), `${input.request.text}\n`, 'utf8');
 
-  const messages = (await input.channel.readThread(target)).map(({ ts, user, text }) => ({ ts, user, text }));
+  const messages = (await input.channel.readThread(target, { includeOwn: true })).map(
+    ({ ts, user, text, factory }) => ({ ts, user, text, ...(factory === true ? { factory: true } : {}) }),
+  );
   await writeFile(join(out, 'thread.json'), `${JSON.stringify({ channel: target.channel, threadTs: target.threadTs, messages }, null, 2)}\n`, 'utf8');
-  const lines = messages.map((m) => `- ${m.ts} ${m.user}: ${m.text.replace(/\n/g, '\n  ')}`);
+  const lines = messages.map((m) => `- ${m.ts} ${m.user}${m.factory === true ? ' [factory post]' : ''}: ${m.text.replace(/\n/g, '\n  ')}`);
   await writeFile(join(out, 'thread.md'), `# Slack thread ${target.channel}/${target.threadTs}\n\n${lines.join('\n')}\n`, 'utf8');
 
   const copy = async (relative: string): Promise<void> => {

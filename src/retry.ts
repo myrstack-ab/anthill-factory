@@ -98,9 +98,9 @@ export async function runRetry(taskId: string, deps: RetryDeps): Promise<RetryRe
           setStatus: (thread, status) => given.setStatus?.(thread, status) ?? Promise.resolve(),
           post: (thread, text, options) => given.post(thread, text, options),
           postFiles: (thread, text, files, options) => given.postFiles(thread, text, files, options),
-          readThread: async (thread) => {
+          readThread: async (thread, options) => {
             try {
-              return await given.readThread(thread);
+              return await given.readThread(thread, options);
             } catch {
               return [];
             }
