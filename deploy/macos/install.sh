@@ -35,10 +35,31 @@ for f in "$LOGS/anthill.log" "$LOGS/anthill.err.log"; do
 done
 
 echo "==> Service"
-launchctl bootout system/$LABEL 2>/dev/null && echo "stopped previous version" || true
+loaded() { launchctl print system/$LABEL >/dev/null 2>&1; }
+if loaded; then
+  # bootout returns before launchd has finished: the watch drains (ExitTimeOut, up to 5 min) and
+  # bootstrapping before the old instance is gone fails with "5: Input/output error".
+  echo "stopping the running service (the run in flight finishes; up to 5 min)"
+  launchctl bootout system/$LABEL 2>/dev/null || true
+  for _ in $(seq 1 165); do loaded || break; sleep 2; done
+  if loaded; then
+    echo "still loaded after 330 s; nothing changed. Check: launchctl print system/$LABEL"
+    exit 1
+  fi
+  echo "stopped previous version"
+fi
 install -o root -g wheel -m 644 "$SRC" "$DEST"
 launchctl enable system/$LABEL
-launchctl bootstrap system "$DEST"
+for attempt in 1 2 3 4 5; do
+  launchctl bootstrap system "$DEST" && break
+  if [ "$attempt" = 5 ]; then
+    echo "THE FACTORY IS NOT RUNNING. Start it with: sudo launchctl bootstrap system $DEST"
+    exit 1
+  fi
+  echo "bootstrap failed, retrying in 3 s ($attempt/5)"
+  sleep 3
+done
+echo "started"
 
 echo "==> Sudo rule for factory"
 cat /etc/sudoers.d/factory-service 2>/dev/null || echo "missing: see docs/macos-server.md"
