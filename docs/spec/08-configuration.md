@@ -48,7 +48,19 @@ watch:                 # optional: the self-updating run (§14)
 web:                   # optional: the watch's web server (§14)
   host: 127.0.0.1      # address it listens on (default 127.0.0.1)
   port: 4280           # integer 1-65535 (default 4280)
+mcp:                   # optional: remote MCP servers for agent steps (below, §9.1)
+  paper:               # server name: lowercase letters, digits, -; not `factory`
+    url: https://mcp.paper.design  # its streamable HTTP endpoint; https only
+    steps: [sketch]    # agent steps whose calls get it (at least one, from §9)
 ```
+
+`mcp` hands remote MCP servers to agent calls. A call of a step listed in a
+server's `steps` gets the server and may use all of its tools
+(`mcp__<name>__<tool>`); other steps do not see it. The factory keeps no
+credentials for these servers; a server that needs a sign-in relies on Claude
+Code's own OAuth login for that name and URL, made with an interactive `claude`
+of the OS user the factory runs as (§9.1). Without a login the call runs
+without the server's tools.
 
 `agents.session` is the session strategy of a loop-back call of `plan` (a
 revision round) or `implement` (a call with findings from `gates`, `prove`,

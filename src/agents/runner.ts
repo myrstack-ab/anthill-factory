@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentDefinition, HookCallback, HookJSONOutput, Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { CacheTtl } from '../config.js';
+import type { CacheTtl, RemoteMcpServer } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
 import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
 import { loadSystemPrompt } from './prompt.js';
@@ -259,6 +259,13 @@ export interface SdkAgentRunnerOptions {
   query?: typeof query;
   /** The prompt cache lifetime of every call (`agents.cache-ttl`), SDK `settings.promptCacheTtl`. Default `5m`. */
   cacheTtl?: CacheTtl;
+  /** Remote MCP servers (`mcp` in factory.yml); a call gets those whose `steps` list its step. Default none. */
+  mcp?: readonly RemoteMcpServer[];
+}
+
+/** The SDK permission rule that allows every tool of MCP server `name`. */
+export function mcpServerRule(name: string): string {
+  return `mcp__${name}`;
 }
 
 type Attempt =
@@ -379,6 +386,9 @@ export function sessionRetryPrompt(invalid: string): string {
  *
  * - Built-in tools follow the access level. The in-process `factory` server
  *   carries `abort` and the request's extra `tools`, all allowed.
+ * - Each remote MCP server of `mcp` whose `steps` list the request's step is added as an HTTP
+ *   server, all its tools allowed (`mcp__<name>`). Its sign-in is Claude Code's: OAuth tokens kept
+ *   for the server's name and URL by an interactive `claude` login of the same OS user.
  * - `read`, `files` and `write` access need `cwd`. A PreToolUse hook keeps
  *   file tools inside it — the read tools may also reach `readRoots` and
  *   `writeRoots`; with `writeRoots` the write tools reach only those; both are
@@ -448,11 +458,20 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
 
     let stderrTail = '';
     const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
+    const remote = (options.mcp ?? []).filter((server) => (server.steps as readonly string[]).includes(req.step));
     const sdkOptions: Options = {
       abortController: controller,
       tools,
-      allowedTools: [...tools, ...extraTools.map((extra) => factoryToolName(extra.name)), ABORT_TOOL],
-      mcpServers: { [FACTORY_SERVER]: factory },
+      allowedTools: [
+        ...tools,
+        ...extraTools.map((extra) => factoryToolName(extra.name)),
+        ABORT_TOOL,
+        ...remote.map((server) => mcpServerRule(server.name)),
+      ],
+      mcpServers: {
+        [FACTORY_SERVER]: factory,
+        ...Object.fromEntries(remote.map((server) => [server.name, { type: 'http' as const, url: server.url }])),
+      },
       permissionMode: 'dontAsk',
       settingSources: [],
       settings: { promptCacheTtl: options.cacheTtl ?? '5m' },

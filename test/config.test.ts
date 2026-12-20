@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -93,6 +93,33 @@ describe('dispatch limits (FAC-20)', () => {
   for (const [key, value] of bad) {
     it(`rejects ${key}: ${value}`, async () => {
       const file = await writeConfig('factory.yml', `${FACTORY_YML}dispatch:\n  ${key}: ${value}\n`);
+      await assertInvalid(loadFactoryConfig(file), key);
+    });
+  }
+});
+
+describe('mcp: remote MCP servers (spec §8, §9.1)', () => {
+  it('none when absent', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML);
+    assert.deepEqual(remoteMcpOf(await loadFactoryConfig(file)), []);
+  });
+
+  it('reads a server with its url and steps', async () => {
+    const file = await writeConfig('factory.yml', `${FACTORY_YML}mcp:\n  paper:\n    url: https://mcp.paper.design\n    steps: [sketch, ideation]\n`);
+    assert.deepEqual(remoteMcpOf(await loadFactoryConfig(file)), [{ name: 'paper', url: 'https://mcp.paper.design', steps: ['sketch', 'ideation'] }]);
+  });
+
+  const bad: [string, string, string][] = [
+    ['an http URL', 'paper:\n    url: http://mcp.paper.design\n    steps: [sketch]', 'url'],
+    ['an unknown step', 'paper:\n    url: https://mcp.paper.design\n    steps: [draw]', 'steps'],
+    ['no steps', 'paper:\n    url: https://mcp.paper.design\n    steps: []', 'steps'],
+    ['the name factory', 'factory:\n    url: https://mcp.paper.design\n    steps: [sketch]', 'factory'],
+    ['an upper-case name', 'Paper:\n    url: https://mcp.paper.design\n    steps: [sketch]', 'Paper'],
+    ['an unknown key', 'paper:\n    url: https://mcp.paper.design\n    steps: [sketch]\n    token: x', 'token'],
+  ];
+  for (const [what, entry, key] of bad) {
+    it(`rejects ${what}`, async () => {
+      const file = await writeConfig('factory.yml', `${FACTORY_YML}mcp:\n  ${entry}\n`);
       await assertInvalid(loadFactoryConfig(file), key);
     });
   }

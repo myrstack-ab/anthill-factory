@@ -3,11 +3,10 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, AgentActivity, RunContext, SdkTool, StepResult, Task } from '../types.js';
+import type { AgentAccess, AgentActivity, AgentStepName, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
-/** The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`. */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug', 'product-debug'] as const;
-export type AgentStepName = (typeof AGENT_STEPS)[number];
+export { AGENT_STEPS } from '../types.js';
+export type { AgentStepName } from '../types.js';
 
 /**
  * The follow-up prompt files: the prompt of a call that resumes a step's earlier agent session

@@ -61,6 +61,13 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
 }
 
 /** The request types the router picks between (FACTORY_SPEC §4.2). */
+/**
+ * The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`.
+ * Here rather than in `agents/prompt.ts` so that `config.ts` can validate `mcp.<name>.steps`.
+ */
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'factory-debug', 'product-debug'] as const;
+export type AgentStepName = (typeof AGENT_STEPS)[number];
+
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug'] as const;
 export type RequestType = (typeof REQUEST_TYPES)[number];
 /** The type of a request the router could not classify. */
