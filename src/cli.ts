@@ -33,10 +33,10 @@ import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
 import { createTaskStore } from './tasks/store.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
-import type { IssuePoller } from './intake/github-issues.js';
+import type { ImportOneResult, IssueImporter, IssuePoller } from './intake/github-issues.js';
 import { listOpenPullRequests } from './git/github.js';
 import { createPrWatcher, startPrWatching } from './pr-watch/watcher.js';
-import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues } from './git/issues.js';
+import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabelledIssues } from './git/issues.js';
 import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
 import { stopListener } from './listener-stop.js';
 import { realTimers } from './watch/supervisor.js';
@@ -304,6 +304,11 @@ async function slackCommand(args: string[]): Promise<number> {
     else stopWithoutParent();
   };
 
+  // Import of one GitHub issue on request (FAC-11): reads the importers the poller loop registers below.
+  const issueImporters = new Map<string, IssueImporter>();
+  const importIssue = async (name: string, number: number): Promise<ImportOneResult> =>
+    (await issueImporters.get(name)?.importOne(number)) ?? { kind: 'failed', error: `GitHub issue import is not configured for ${name}` };
+
   // Interactive sessions (FACTORY_SPEC §4.7): the manager is built after the dispatcher, the pipelines launch through it.
   const sessionLauncher: SessionLauncher = { launch: (input) => sessions.launch(input) };
   const pipelines = new Map<string, ThreadPipeline>();
@@ -315,7 +320,7 @@ async function slackCommand(args: string[]): Promise<number> {
       mcp: remoteMcpOf(factory),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, sessions: sessionLauncher }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher }));
   }
 
   const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);
@@ -348,6 +353,7 @@ async function slackCommand(args: string[]): Promise<number> {
     dispatch: submit,
     dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
     shutdown,
+    importIssue,
     requestUpdate: async () => {
       if (process.send === undefined) return false;
       await sendToParent({ type: 'update' });
@@ -422,6 +428,7 @@ async function slackCommand(args: string[]): Promise<number> {
       slackChannel,
       issues: {
         list: (repo, label) => listLabelledIssues(repo, label),
+        get: (repo, number) => getIssue(repo, number),
         ensureLabel: (repo) => ensureSubmittedLabel(repo),
         addLabel: (repo, number, label) => addIssueLabel(repo, number, label),
         comment: (repo, number, body) => commentOnIssue(repo, number, body),
@@ -430,6 +437,7 @@ async function slackCommand(args: string[]): Promise<number> {
       dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       log: logErr,
     });
+    issueImporters.set(name, importer);
     out(`polling GitHub issues of ${project.repo} (label ${settings.label}, every ${settings.intervalMinutes} min)`);
     pollers.push(startIssuePolling(importer, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
   }

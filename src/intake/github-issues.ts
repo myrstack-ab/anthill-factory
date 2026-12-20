@@ -10,6 +10,7 @@ import type { Timers } from '../watch/supervisor.js';
 
 export interface IssueClient {
   list(repo: string, label: string): Promise<GithubIssue[]>;
+  get(repo: string, number: number): Promise<GithubIssue>;
   ensureLabel(repo: string): Promise<void>;
   addLabel(repo: string, number: number, label: string): Promise<void>;
   comment(repo: string, number: number, body: string): Promise<void>;
@@ -33,8 +34,16 @@ export interface PollResult {
   errors: string[];
 }
 
+export type ImportOneResult =
+  | { kind: 'imported'; taskId: string; outcome: SubmitOutcome; errors: string[] }
+  | { kind: 'existing'; taskId: string }
+  | { kind: 'skipped'; reason: string }
+  | { kind: 'failed'; error: string };
+
 export interface IssueImporter {
   poll(): Promise<PollResult>;
+  /** Imports one issue by number, without checking the auto-import label (FAC-11). */
+  importOne(number: number): Promise<ImportOneResult>;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -64,90 +73,133 @@ export function createIssueImporter(deps: IssueImporterDeps): IssueImporter {
     await tasks.appendLog(taskId, text).catch(() => undefined);
   }
 
-  return {
-    async poll() {
-      const result: PollResult = { imported: [], skipped: 0, errors: [] };
-      const settings = project.githubIssues;
-      if (settings === undefined || !settings.enabled) return result;
-      let listed: GithubIssue[];
+  // One chain for both entry points: a poll and an import on request never file the same issue twice.
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = chain.then(work, work);
+    chain = next.catch(() => undefined);
+    return next;
+  };
+
+  async function knownRefs(): Promise<Map<string, string>> {
+    const known = new Map<string, string>();
+    for (const task of await tasks.list()) if (task.issue !== undefined) known.set(task.issue, task.id);
+    return known;
+  }
+
+  /** The per-issue steps shared by the poll and the import on request. */
+  async function importIssue(issue: GithubIssue, known: Map<string, string>): Promise<ImportOneResult> {
+    const ref = `${project.repo}#${issue.number}`;
+    const existing = known.get(ref);
+    if (existing !== undefined) return { kind: 'existing', taskId: existing };
+    if (issue.labels.includes(SUBMITTED_LABEL)) return { kind: 'skipped', reason: `it already carries the ${SUBMITTED_LABEL} label` };
+    let thread: ThreadRef;
+    try {
+      if (channel.open === undefined) throw new Error('the channel cannot open a thread');
+      thread = await channel.open(
+        deps.slackChannel,
+        `*GitHub issue ${ref}: ${issue.title}* ${issue.url}\nThe factory took this issue; updates and go/no-go requests follow in this thread.`,
+      );
+    } catch (err) {
+      log(`open thread for ${ref}: ${errorText(err)}`);
+      return { kind: 'failed', error: `open thread for ${ref}: ${errorText(err)}` };
+    }
+    const errors: string[] = [];
+    let taskId: string;
+    try {
+      const task = await tasks.create({
+        title: issue.title,
+        type: issue.labels.some((l) => l.toLowerCase() === 'bug') ? 'bug' : 'feature',
+        project: project.name,
+        source: taskSource(thread, thread.threadTs),
+        issue: ref,
+        description: `${issue.body.trim()}\n\nImported from ${issue.url}`.trim(),
+      });
+      taskId = task.id;
+      known.set(ref, taskId);
+      await tasks.appendLog(taskId, `filed from GitHub issue ${ref}`);
+      await channel.post(thread, filedMessage([task])).catch((err: unknown) => errors.push(`post: ${errorText(err)}`));
+    } catch (err) {
+      log(`file ${ref}: ${errorText(err)}`);
+      return { kind: 'failed', error: `file ${ref}: ${errorText(err)}` };
+    }
+
+    const started = await startTask({ dispatch: deps.dispatch, dispatchState: deps.dispatchState, tasks, channel }, { taskId, thread });
+    const outcome = started.outcome;
+    errors.push(...started.errors);
+
+    // Best effort: the task exists whatever happens to the issue.
+    if (!labelReady) {
       try {
-        listed = await issues.list(project.repo, settings.label);
+        await issues.ensureLabel(project.repo);
+        labelReady = true;
       } catch (err) {
-        result.errors.push(`list: ${errorText(err)}`);
-        log(`GitHub issues of ${project.repo}: ${errorText(err)}`);
-        return result;
+        await note(taskId, `issue label failed: ${errorText(err)}`);
       }
-      const known = new Set((await tasks.list()).flatMap((task) => (task.issue === undefined ? [] : [task.issue])));
+    }
+    try {
+      await issues.addLabel(project.repo, issue.number, SUBMITTED_LABEL);
+    } catch (err) {
+      await note(taskId, `issue label failed: ${errorText(err)}`);
+    }
+    try {
+      await issues.comment(
+        project.repo,
+        issue.number,
+        issueComment(taskId, outcome, `https://slack.com/archives/${thread.channel}/p${thread.threadTs.replace('.', '')}`),
+      );
+    } catch (err) {
+      await note(taskId, `issue comment failed: ${errorText(err)}`);
+    }
+    return { kind: 'imported', taskId, outcome, errors };
+  }
 
-      for (const issue of [...listed].sort((a, b) => a.number - b.number)) {
-        const ref = `${project.repo}#${issue.number}`;
-        if (known.has(ref) || issue.labels.includes(SUBMITTED_LABEL)) {
-          result.skipped += 1;
-          continue;
-        }
-        let thread: ThreadRef;
-        try {
-          if (channel.open === undefined) throw new Error('the channel cannot open a thread');
-          thread = await channel.open(
-            deps.slackChannel,
-            `*GitHub issue ${ref}: ${issue.title}* ${issue.url}\nThe factory took this issue; updates and go/no-go requests follow in this thread.`,
-          );
-        } catch (err) {
-          result.errors.push(`open thread for ${ref}: ${errorText(err)}`);
-          log(`open thread for ${ref}: ${errorText(err)}`);
-          continue;
-        }
-        let taskId: string;
-        try {
-          const task = await tasks.create({
-            title: issue.title,
-            type: issue.labels.some((l) => l.toLowerCase() === 'bug') ? 'bug' : 'feature',
-            project: project.name,
-            source: taskSource(thread, thread.threadTs),
-            issue: ref,
-            description: `${issue.body.trim()}\n\nImported from ${issue.url}`.trim(),
-          });
-          taskId = task.id;
-          known.add(ref);
-          await tasks.appendLog(taskId, `filed from GitHub issue ${ref}`);
-          result.imported.push(taskId);
-          await channel.post(thread, filedMessage([task])).catch((err: unknown) => result.errors.push(`post: ${errorText(err)}`));
-        } catch (err) {
-          result.errors.push(`file ${ref}: ${errorText(err)}`);
-          log(`file ${ref}: ${errorText(err)}`);
-          continue;
-        }
-
-        const started = await startTask({ dispatch: deps.dispatch, dispatchState: deps.dispatchState, tasks, channel }, { taskId, thread });
-        const outcome = started.outcome;
-        result.errors.push(...started.errors);
-
-        // Best effort: the task exists whatever happens to the issue.
-        if (!labelReady) {
-          try {
-            await issues.ensureLabel(project.repo);
-            labelReady = true;
-          } catch (err) {
-            await note(taskId, `issue label failed: ${errorText(err)}`);
-          }
-        }
-        try {
-          await issues.addLabel(project.repo, issue.number, SUBMITTED_LABEL);
-        } catch (err) {
-          await note(taskId, `issue label failed: ${errorText(err)}`);
-        }
-        try {
-          await issues.comment(
-            project.repo,
-            issue.number,
-            issueComment(taskId, outcome, `https://slack.com/archives/${thread.channel}/p${thread.threadTs.replace('.', '')}`),
-          );
-        } catch (err) {
-          await note(taskId, `issue comment failed: ${errorText(err)}`);
-        }
-      }
+  async function pollNow(): Promise<PollResult> {
+    const result: PollResult = { imported: [], skipped: 0, errors: [] };
+    const settings = project.githubIssues;
+    if (settings === undefined || !settings.enabled) return result;
+    let listed: GithubIssue[];
+    try {
+      listed = await issues.list(project.repo, settings.label);
+    } catch (err) {
+      result.errors.push(`list: ${errorText(err)}`);
+      log(`GitHub issues of ${project.repo}: ${errorText(err)}`);
       return result;
-    },
+    }
+    const known = await knownRefs();
+    for (const issue of [...listed].sort((a, b) => a.number - b.number)) {
+      const r = await importIssue(issue, known);
+      if (r.kind === 'imported') {
+        result.imported.push(r.taskId);
+        result.errors.push(...r.errors);
+      } else if (r.kind === 'failed') result.errors.push(r.error);
+      else result.skipped += 1;
+    }
+    return result;
+  }
+
+  async function importOneNow(number: number): Promise<ImportOneResult> {
+    const settings = project.githubIssues;
+    if (settings === undefined || !settings.enabled) {
+      return { kind: 'failed', error: `GitHub issue import is not configured for ${project.name}` };
+    }
+    let issue: GithubIssue;
+    try {
+      issue = await issues.get(project.repo, number);
+    } catch (err) {
+      return { kind: 'failed', error: `could not fetch ${project.repo}#${number}: ${errorText(err)}` };
+    }
+    if (issue.state === 'closed') return { kind: 'skipped', reason: 'issue is closed' };
+    try {
+      return await importIssue(issue, await knownRefs());
+    } catch (err) {
+      return { kind: 'failed', error: errorText(err) };
+    }
+  }
+
+  return {
+    poll: () => serial(pollNow),
+    importOne: (number) => serial(() => importOneNow(number)),
   };
 }
 
