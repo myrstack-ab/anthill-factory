@@ -5,6 +5,9 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
+import { createSessionManager } from './session/manager.js';
+import type { SessionLauncher } from './session/manager.js';
+import type { AgentRunner } from './types.js';
 import { createConsoleChannel } from './channel/console.js';
 import {
   SLACK_APP_TOKEN,
@@ -287,6 +290,8 @@ async function slackCommand(args: string[]): Promise<number> {
     channels: channelIds,
     triggers: compileTriggers(factory.slack.triggers, factory.slack.channels),
     linkPrefixes: [...projects.values()].map((project) => `https://github.com/${project.repo}/pull/`),
+    // Bound late: the manager needs the dispatcher, which needs the pipelines, which need this channel.
+    sessions: { owns: (thread) => sessions.owns(thread), relay: (message) => sessions.relay(message), reaction: (event) => sessions.reaction(event) },
     log: (line) => console.error(`${new Date().toISOString()} ${line}`),
   });
 
@@ -297,14 +302,18 @@ async function slackCommand(args: string[]): Promise<number> {
     else stopWithoutParent();
   };
 
+  // Interactive sessions (FACTORY_SPEC §4.7): the manager is built after the dispatcher, the pipelines launch through it.
+  const sessionLauncher: SessionLauncher = { launch: (input) => sessions.launch(input) };
   const pipelines = new Map<string, ThreadPipeline>();
+  const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
   for (const [name, project] of projects) {
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
       cacheTtl: cacheTtlOf(factory),
       mcp: remoteMcpOf(factory),
     });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown }));
+    sessionContexts.set(name, { project, agents });
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, sessions: sessionLauncher }));
   }
 
   const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);
@@ -324,6 +333,26 @@ async function slackCommand(args: string[]): Promise<number> {
     onError: (err) => logErr(`task run failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`),
   });
   const submit = (job: TaskJob): SubmitOutcome => dispatcher.submit(job);
+  const sessions = createSessionManager({
+    factory,
+    channel: listener.channel,
+    contextFor(channelId) {
+      const name = factory.slack.channels[channelId];
+      const context = name === undefined ? undefined : sessionContexts.get(name);
+      return context === undefined ? undefined : { project: context.project, agents: context.agents, tasks: createTaskStore(factory.home, factory.taskPrefix) };
+    },
+    timers: realTimers,
+    cwd: process.cwd(),
+    dispatch: submit,
+    dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+    shutdown,
+    requestUpdate: async () => {
+      if (process.send === undefined) return false;
+      await sendToParent({ type: 'update' });
+      return true;
+    },
+    log: logErr,
+  });
 
   // Task jobs a drained predecessor deferred: submitted before new arrivals.
   const deferredTasksFile = deferredTasksPath(factory.home);
@@ -374,6 +403,7 @@ async function slackCommand(args: string[]): Promise<number> {
       out(`click ${click.actionId} ${click.thread.channel}/${click.thread.threadTs} by ${click.user} → ${outcome}`);
     },
   }, replay);
+  await sessions.restore();
   out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
 
   // GitHub issues sync (FAC-35): one poller per project that turns it on.
@@ -422,6 +452,7 @@ async function slackCommand(args: string[]): Promise<number> {
     listener,
     pollers,
     dispatcher,
+    sessions,
     deferTask: (job) => appendDeferredTask(deferredTasksFile, job),
     deferredTasksFile,
     out,

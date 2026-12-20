@@ -7,6 +7,8 @@ export interface ListenerStopDeps {
   listener: Pick<SlackListener, 'stop' | 'drain'> & { queue: Pick<SlackListener['queue'], 'pending' | 'idle'> };
   pollers: readonly Pick<IssuePoller, 'stop'>[];
   dispatcher: Pick<Dispatcher, 'drain' | 'idle'>;
+  /** Interactive sessions: waited for and saved once the listener stopped taking messages. */
+  sessions?: { suspend(): Promise<void> };
   deferTask(job: TaskJob): Promise<void>;
   deferredTasksFile: string;
   out(line: string): void;
@@ -32,6 +34,7 @@ export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps:
     for (const poller of pollers) await poller.stop();
     await listener.stop();
     await listener.queue.idle();
+    await deps.sessions?.suspend();
     await dispatcher.idle();
     await offline();
     return;
@@ -41,6 +44,7 @@ export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps:
   );
   for (const poller of pollers) await poller.stop();
   await listener.drain();
+  await deps.sessions?.suspend();
   const deferred = dispatcher.drain();
   for (const job of deferred) await deps.deferTask(job);
   if (deferred.length > 0) out(`deferred ${deferred.length} queued task(s) → ${deps.deferredTasksFile}`);

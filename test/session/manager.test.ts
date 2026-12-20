@@ -1,0 +1,277 @@
+import { after, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { closedMessage, createSessionManager, launchMessage, RESUMED_MESSAGE, SESSION_IDLE_MS } from '../../src/session/manager.js';
+import type { SessionManager } from '../../src/session/manager.js';
+import { readSessionRecords, writeSessionRecord } from '../../src/session/store.js';
+import { clearShutdown, readShutdown, writeShutdown } from '../../src/work/order.js';
+import { SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../../src/pipeline/shutdown.js';
+import type { Channel } from '../../src/channel/channel.js';
+import { dataBlocks, factoryConfig, fakeProject, makeFixture, okResult, postTexts, scriptedAgents, THREAD, TS2, TS3 } from '../fixture.js';
+import type { AnyAgentRequest, Fixture, ScriptedAgents } from '../fixture.js';
+import { FakeTimers, deferred } from '../watch/fakes.js';
+
+const fixtures: Fixture[] = [];
+after(async () => {
+  for (const fx of fixtures) await fx.cleanup();
+});
+
+interface Rig {
+  fx: Fixture;
+  agents: ScriptedAgents;
+  timers: FakeTimers;
+  manager: SessionManager;
+  shutdowns: number;
+}
+
+async function rig(label: string): Promise<Rig> {
+  const fx = await makeFixture(label);
+  fixtures.push(fx);
+  const agents = scriptedAgents();
+  const timers = new FakeTimers();
+  const channel: Channel = {
+    readThread: (t) => fx.channel.readThread(t),
+    post: (t, text, o) => fx.channel.post(t, text, o),
+    postFiles: (t, text, files, o) => fx.channel.postFiles(t, text, files, o),
+    userName: async (id) => ({ U1: 'Ann', U2: 'Bob' })[id] ?? id,
+  };
+  const state = { shutdowns: 0 };
+  const manager = createSessionManager({
+    factory: factoryConfig(fx),
+    channel,
+    contextFor: () => ({ project: fakeProject(), agents, tasks: fx.tasks }),
+    timers,
+    cwd: fx.root,
+    shutdown: async () => {
+      state.shutdowns += 1;
+    },
+    log: () => {},
+  });
+  return {
+    fx,
+    agents,
+    timers,
+    manager,
+    get shutdowns() {
+      return state.shutdowns;
+    },
+  };
+}
+
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+const answer = (reply: string, close = false) => okResult({ reply, close });
+const launchInput = (text = 'start an interactive session') => ({ thread: THREAD, model: 'sonnet', requestedBy: 'U1', firstMessage: { ts: THREAD.threadTs, user: 'U1', text } });
+
+describe('interactive sessions — launch (FAC-3)', () => {
+  it('posts a first message with the three ways to close it, saves the record, refuses a second launch', async () => {
+    const r = await rig('session-launch');
+    r.agents.queue('session', answer('Ready.'));
+    assert.equal(await r.manager.launch(launchInput()), true);
+    await r.manager.idle();
+    const first = postTexts(r.fx)[0]!;
+    assert.equal(first, launchMessage('sonnet'));
+    assert.match(first, /asks to shut it down|asks? to shut it down/);
+    assert.match(first, /30 minutes/);
+    assert.match(first, /:octagonal_sign:/);
+    assert.deepEqual(postTexts(r.fx).slice(1), ['Ready.']);
+    assert.equal((await readSessionRecords(r.fx.home)).length, 1);
+    assert.equal(r.manager.owns(THREAD), true);
+    assert.equal(await r.manager.launch(launchInput()), false);
+  });
+
+  it('runs the agent with the requested model, write access, resume only after the first turn, and the factory tools', async () => {
+    const r = await rig('session-model');
+    r.agents.queue('session', answer('one'), answer('two'));
+    await r.manager.launch({ ...launchInput(), model: 'opus' });
+    await r.manager.idle();
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'more' });
+    await r.manager.idle();
+    const [first, second] = r.agents.callsTo('session') as [AnyAgentRequest, AnyAgentRequest];
+    assert.equal(first.model, 'opus');
+    assert.equal(first.access, 'write');
+    assert.equal(first.session?.resume, false);
+    assert.equal(second.session?.resume, true);
+    assert.equal(second.session?.id, first.session?.id);
+    const names = (first.tools ?? []).map((t) => t.name);
+    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory', 'request_update']) {
+      assert.ok(names.includes(n), n);
+    }
+    assert.doesNotMatch(first.system, /slash command(?!s)/i.source === '' ? /x^/ : /\/[a-z]+ command/);
+  });
+});
+
+describe('interactive sessions — relay (FAC-3)', () => {
+  it('sends messages of any user with their names and posts the reply in the thread; a duplicate ts runs once', async () => {
+    const r = await rig('session-relay');
+    r.agents.queue('session', answer('hello'), answer('both seen'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'check the disk' });
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'check the disk' });
+    await r.manager.idle();
+    assert.equal(r.agents.callsTo('session').length, 2);
+    const block = JSON.parse(dataBlocks(r.agents.callsTo('session')[1]!.prompt, 'messages')[0]!) as { name: string; text: string }[];
+    assert.deepEqual(block.map((m) => [m.name, m.text]), [['Bob', 'check the disk']]);
+    assert.equal(postTexts(r.fx).at(-1), 'both seen');
+    const firstBlock = JSON.parse(dataBlocks(r.agents.callsTo('session')[0]!.prompt, 'messages')[0]!) as { name: string }[];
+    assert.equal(firstBlock[0]!.name, 'Ann');
+  });
+
+  it('batches the messages that arrive during a turn into the next one', async () => {
+    const r = await rig('session-batch');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue(
+      'session',
+      async () => {
+        started.resolve();
+        await gate.promise;
+        return answer('first');
+      },
+      answer('second'),
+    );
+    await r.manager.launch(launchInput());
+    await started.promise;
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'a' });
+    r.manager.relay({ thread: THREAD, ts: TS3, user: 'U2', text: 'b' });
+    gate.resolve();
+    await r.manager.idle();
+    const calls = r.agents.callsTo('session');
+    assert.equal(calls.length, 2);
+    const batch = JSON.parse(dataBlocks(calls[1]!.prompt, 'messages')[0]!) as { text: string }[];
+    assert.deepEqual(batch.map((m) => m.text), ['a', 'b']);
+  });
+
+  it('posts the failure and stays open when a turn fails', async () => {
+    const r = await rig('session-fail');
+    r.agents.queue('session', { kind: 'error', message: 'boom' } as never);
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.ok(postTexts(r.fx).some((t) => t.startsWith('Session turn failed:')));
+    assert.equal(r.manager.owns(THREAD), true);
+  });
+
+  it('answers a pending shutdown question first: a yes from the asker shuts down, anything else cancels', async () => {
+    const r = await rig('session-shutdown');
+    r.agents.queue('session', answer('hi'), answer('ok'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    await writeShutdown(r.fx.home, THREAD, { requestedBy: 'U1', askedAt: 'now' });
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: '<@UBOT> yes' });
+    await r.manager.idle();
+    assert.equal(r.shutdowns, 1);
+    assert.ok(postTexts(r.fx).includes(SHUTDOWN_MESSAGE));
+    assert.equal(r.agents.callsTo('session').length, 1);
+    await writeShutdown(r.fx.home, THREAD, { requestedBy: 'U1', askedAt: 'now' });
+    r.manager.relay({ thread: THREAD, ts: TS3, user: 'U2', text: 'no thanks' });
+    await r.manager.idle();
+    assert.ok(postTexts(r.fx).includes(SHUTDOWN_CANCELLED_MESSAGE));
+    assert.equal(await readShutdown(r.fx.home, THREAD), undefined);
+    assert.equal(r.agents.callsTo('session').length, 2);
+    await clearShutdown(r.fx.home, THREAD);
+  });
+});
+
+describe('interactive sessions — closing (FAC-3)', () => {
+  async function assertClosed(r: Rig, text: string): Promise<void> {
+    assert.ok(postTexts(r.fx).includes(text), `posted ${text}`);
+    assert.equal(r.manager.owns(THREAD), false);
+    const before = postTexts(r.fx).length;
+    const calls = r.agents.callsTo('session').length;
+    r.manager.relay({ thread: THREAD, ts: '1734251999.000001', user: 'U1', text: 'anyone?' });
+    await r.manager.idle();
+    assert.equal(postTexts(r.fx).length, before);
+    assert.equal(r.agents.callsTo('session').length, calls);
+    assert.deepEqual(await readdir(join(r.fx.home, 'sessions')), []);
+  }
+
+  it('closes when the agent says someone asked for it', async () => {
+    const r = await rig('session-close-asked');
+    r.agents.queue('session', answer('Bye.', true));
+    await r.manager.launch(launchInput('please shut the session down'));
+    await r.manager.idle();
+    await assertClosed(r, closedMessage('asked', 'Ann'));
+  });
+
+  it('closes after 30 minutes without messages; a message at 29 minutes starts the time again', async () => {
+    const r = await rig('session-close-idle');
+    r.agents.queue('session', answer('a'), answer('b'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    r.timers.advance(SESSION_IDLE_MS - 60_000);
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'still here' });
+    await r.manager.idle();
+    r.timers.advance(SESSION_IDLE_MS - 60_000);
+    await r.manager.idle();
+    assert.equal(r.manager.owns(THREAD), true);
+    r.timers.advance(60_000);
+    await r.manager.idle();
+    await until(() => !r.manager.owns(THREAD) && postTexts(r.fx).includes(closedMessage('idle')));
+    await assertClosed(r, closedMessage('idle'));
+  });
+
+  it('closes on a stop-sign reaction on the top-level message only', async () => {
+    const r = await rig('session-close-stop');
+    r.agents.queue('session', answer('a'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    r.manager.reaction({ channel: THREAD.channel, itemTs: THREAD.threadTs, user: 'U2', reaction: 'thumbsup' });
+    r.manager.reaction({ channel: THREAD.channel, itemTs: TS2, user: 'U2', reaction: 'octagonal_sign' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(r.manager.owns(THREAD), true);
+    r.manager.reaction({ channel: THREAD.channel, itemTs: THREAD.threadTs, user: 'U2', reaction: 'octagonal_sign' });
+    await until(() => postTexts(r.fx).includes(closedMessage('stop-sign', 'Bob')));
+    await assertClosed(r, closedMessage('stop-sign', 'Bob'));
+  });
+});
+
+describe('interactive sessions — restart (FAC-3)', () => {
+  const record = (lastActivityAt: string, pending: { ts: string; user: string; name: string; text: string }[] = []) => ({
+    thread: THREAD,
+    project: 'fake',
+    model: 'sonnet',
+    sdkSessionId: 'sdk-1',
+    startedBy: 'U1',
+    startedAt: new Date(0).toISOString(),
+    lastActivityAt,
+    turns: 2,
+    pending,
+  });
+
+  it('closes a saved session that was quiet for more than 30 minutes', async () => {
+    const r = await rig('session-restore-stale');
+    await writeSessionRecord(r.fx.home, record(new Date(0).toISOString()));
+    r.timers.time = SESSION_IDLE_MS + 1;
+    await r.manager.restore();
+    assert.ok(postTexts(r.fx).includes(closedMessage('idle')));
+    assert.equal(r.manager.owns(THREAD), false);
+  });
+
+  it('resumes a fresh saved session and runs its pending messages in the same SDK session', async () => {
+    const r = await rig('session-restore-fresh');
+    await writeSessionRecord(r.fx.home, record(new Date(0).toISOString(), [{ ts: TS2, user: 'U2', name: 'U2', text: 'left over' }]));
+    r.timers.time = 10 * 60_000;
+    r.agents.queue('session', answer('back'));
+    await r.manager.restore();
+    await r.manager.idle();
+    assert.ok(postTexts(r.fx).includes(RESUMED_MESSAGE));
+    const call = r.agents.callsTo('session')[0]!;
+    assert.deepEqual(call.session, { id: 'sdk-1', resume: true });
+    assert.equal(r.manager.owns(THREAD), true);
+  });
+
+  it('suspend keeps the record on disk and stops owning the thread', async () => {
+    const r = await rig('session-suspend');
+    r.agents.queue('session', answer('a'));
+    await r.manager.launch(launchInput());
+    await r.manager.suspend();
+    assert.equal(r.manager.owns(THREAD), false);
+    assert.equal((await readSessionRecords(r.fx.home)).length, 1);
+    assert.equal(r.timers.pending, 0);
+  });
+});

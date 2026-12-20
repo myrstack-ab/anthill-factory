@@ -148,6 +148,8 @@ export interface SupervisorOptions {
   drainTimeoutMs?: number;
   /** The child asked the watch to shut down completely (FAC-29). */
   onShutdown?: () => void;
+  /** The child asked for an update check right away (an interactive session's `request_update`). */
+  onUpdate?: () => void;
 }
 
 /** Builds the supervisor. Effects: `spawn`, `timers`, `log`, `onFatal`. */
@@ -266,6 +268,9 @@ export function createListenerSupervisor(options: SupervisorOptions): ListenerSu
       } else if (type === 'shutdown') {
         log('listener asked to shut down the watch');
         options.onShutdown?.();
+      } else if (type === 'update') {
+        log('listener asked for an update check');
+        options.onUpdate?.();
       }
     });
     started.onExit((code, signal) => {

@@ -93,7 +93,8 @@ after each check ends; checks never overlap:
    `<home>/watch/refused/<sha>.log` exists) â†’ skip.
 5. **Verify** the new sha before touching the running factory: a temporary detached worktree
    of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
-   `npm run typecheck` and `npm test`. Any failure â†’ the sha is refused: log the command and the
+   `npm run typecheck` and `npm test`, without the GitHub App, Slack and model credentials the
+   watch holds (`VERIFY_ENV_REMOVED`), so they run as in a fresh checkout. Any failure â†’ the sha is refused: log the command and the
    tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (Â§6), remove the
    worktree. Success â†’ remove the worktree, continue.
 6. **Drain**: send `{ type: 'drain' }`; wait for the listener to exit. There is no timeout:

@@ -8,6 +8,7 @@ import { exec } from '../../src/exec.js';
 import type { ExecResult } from '../../src/exec.js';
 import {
   VERIFY_COMMANDS,
+  VERIFY_ENV_REMOVED,
   createUpdater,
   refusedLogPath,
   runUpdateCycle,
@@ -40,6 +41,8 @@ interface Harness {
   notices: string[];
   /** The HEAD of the verify worktree each time `npm test` ran in it. */
   verifiedHeads: string[];
+  /** The `env` option of each verify command, in order. */
+  verifyEnvs: (Record<string, string | undefined> | undefined)[];
   /**
    * Scripts a command's result. Git commands without a script run for real;
    * npm commands without a script succeed without running.
@@ -68,6 +71,7 @@ async function makeHarness(label: string): Promise<Harness> {
   const logs: string[] = [];
   const notices: string[] = [];
   const verifiedHeads: string[] = [];
+  const verifyEnvs: Harness['verifyEnvs'] = [];
 
   const where = (cwd: string): Where => {
     const path = normPath(cwd);
@@ -83,6 +87,7 @@ async function makeHarness(label: string): Promise<Harness> {
     logs,
     notices,
     verifiedHeads,
+    verifyEnvs,
     script: () => undefined,
     exec: async (command, options) => {
       const at = where(options.cwd);
@@ -90,6 +95,7 @@ async function makeHarness(label: string): Promise<Harness> {
       const scripted = h.script(command, at);
       if (command.startsWith('git ')) return scripted ?? exec(command, options);
       if (command.startsWith('npm ')) {
+        if (at === 'verify') verifyEnvs.push(options.env);
         if (at === 'verify' && command === 'npm test') verifiedHeads.push(gitOut(options.cwd, ['rev-parse', 'HEAD']));
         return scripted ?? OK;
       }
@@ -195,6 +201,20 @@ describe('update check (WATCH_SPEC §4)', () => {
     // The next cycle finds nothing to do.
     const again = await h.cycle(h.newUpdater());
     assert.equal(again.kind === 'skip' && again.reason, 'up-to-date');
+  });
+
+  it('the verify commands run without the credentials the watch holds', async () => {
+    const h = await makeHarness('watch-verify-env');
+    await commitToOrigin(h.fx, { write: { 'README.md': '# fake project, updated\n' } }, 'Update README');
+
+    await h.cycle(h.newUpdater());
+
+    assert.equal(h.verifyEnvs.length, VERIFY_COMMANDS.length);
+    for (const env of h.verifyEnvs) {
+      for (const name of VERIFY_ENV_REMOVED) {
+        assert.ok(env !== undefined && name in env && env[name] === undefined, `${name} is removed`);
+      }
+    }
   });
 
   it('apply fast-forwards to the verified sha even when @{u} has moved since', async () => {

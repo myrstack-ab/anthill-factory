@@ -20,8 +20,8 @@ describe('factory-only features (isFactory)', () => {
 
   it('requestTypesFor lists debug only for the factory', () => {
     assert.deepEqual(FACTORY_ONLY_REQUEST_TYPES, ['debug']);
-    assert.deepEqual(requestTypesFor(true), ['change', 'question', 'controller', 'debug']);
-    assert.deepEqual(requestTypesFor(false), ['change', 'question', 'controller', 'product-debug']);
+    assert.deepEqual(requestTypesFor(true), ['change', 'question', 'controller', 'debug', 'session']);
+    assert.deepEqual(requestTypesFor(false), ['change', 'question', 'controller', 'product-debug', 'session']);
   });
 
   it('debug and product-debug are mutually exclusive', () => {

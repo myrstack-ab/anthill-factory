@@ -132,6 +132,8 @@ export interface WatchLoop {
   stop(): void;
   /** Resolves when no cycle is in flight. */
   idle(): Promise<void>;
+  /** Runs a cycle now instead of waiting for the timer; nothing happens while a cycle is in flight or after `stop`. */
+  runNow(): void;
 }
 
 /** The check schedule: cycles never overlap. Effects: `cycle`, `timers`, `log`. */
@@ -139,10 +141,12 @@ export function createWatchLoop(deps: WatchLoopDeps): WatchLoop {
   let stopped = false;
   let timer: unknown;
   let inFlight: Promise<void> = Promise.resolve();
+  let running = false;
 
   const tick = (): void => {
     timer = undefined;
     if (stopped) return;
+    running = true;
     inFlight = deps
       .cycle()
       .then(
@@ -150,6 +154,7 @@ export function createWatchLoop(deps: WatchLoopDeps): WatchLoop {
         (err: unknown) => deps.log(`update cycle failed — ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`),
       )
       .finally(() => {
+        running = false;
         if (!stopped) timer = deps.timers.setTimeout(tick, deps.intervalMs);
       });
   };
@@ -166,6 +171,11 @@ export function createWatchLoop(deps: WatchLoopDeps): WatchLoop {
     },
     idle() {
       return inFlight;
+    },
+    runNow() {
+      if (stopped || running) return;
+      if (timer !== undefined) deps.timers.clearTimeout(timer);
+      tick();
     },
   };
 }
@@ -261,6 +271,7 @@ export function startWatch(deps: WatchDeps): StopHandlers {
     timers: deps.timers,
     log,
     onShutdown: () => stop.onSigterm(),
+    onUpdate: () => loop.runNow(),
     onFatal: (code) => {
       loop.stop();
       web.kill();

@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ThreadRef } from '../../src/channel/channel.js';
-import { clickFrom, compileTriggers, triggerFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
+import { clickFrom, reactionFrom, compileTriggers, triggerFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
 import type { MessageEvent, SlackWebApi } from '../../src/channel/slack.js';
 import { taskEndingMessage } from '../../src/pipeline/task.js';
 
@@ -206,6 +206,27 @@ describe('Slack channel — readThread leaves out the bot\'s own messages (spec 
   it('an auth.test answer with neither a user id nor a bot id fails the read', async () => {
     const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]], identity: {} });
     await assert.rejects(createSlackChannel(slack.client).readThread(THREAD));
+  });
+});
+
+describe('Slack channel — readThread with includeOwn keeps the bot\'s own messages as factory posts', () => {
+  it('returns them in thread order, marked factory, beside the others', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT, OTHER_BOT, HUMAN_2]] });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD, { includeOwn: true });
+    assert.deepEqual(
+      messages.map((m) => [m.ts, m.factory]),
+      [
+        ['1734251000.001200', undefined],
+        [OWN_AS_USER.ts, true],
+        [OWN_AS_BOT.ts, true],
+        ['1734251070.006900', undefined],
+        ['1734251090.007700', undefined],
+      ],
+    );
+  });
+  it('without the option the bot\'s messages stay out', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT]] });
+    assert.equal((await createSlackChannel(slack.client).readThread(THREAD, {})).length, 1);
   });
 });
 
@@ -597,5 +618,85 @@ describe('Slack channel — trigger rules (FAC-43)', () => {
 
   it('skips any user mention when the bot id is unknown', () => {
     assert.equal(triggerFrom(msg({ text: '[Error report] <@U2>' }), rules, undefined), undefined);
+  });
+});
+
+describe('Slack intake — interactive sessions (FAC-3)', () => {
+  function rig(owned: boolean) {
+    const relayed: { ts: string; user: string; text: string }[] = [];
+    const reactions: unknown[] = [];
+    const queued: string[] = [];
+    const received: string[] = [];
+    const queue = createMentionQueue(() => undefined);
+    const intake = createMentionIntake({
+      channels: [THREAD.channel],
+      queue,
+      handlers: { onMention: async (m) => void queued.push(m.messageTs), onReceived: async (m) => void received.push(m.messageTs) },
+      log: () => undefined,
+      sessions: {
+        owns: (t) => owned && t.channel === THREAD.channel && t.threadTs === THREAD.threadTs,
+        relay: (m) => void relayed.push({ ts: m.ts, user: m.user, text: m.text }),
+        reaction: (e) => void reactions.push(e),
+      },
+    });
+    return { intake, queue, relayed, reactions, queued, received };
+  }
+
+  it('relays a mention and a plain thread reply of a session thread, and queues neither', async () => {
+    const r = rig(true);
+    await r.intake.receive({ channel: THREAD.channel, ts: '1.2', thread_ts: THREAD.threadTs, user: 'U2', text: '<@UBOT> look at the disk' });
+    await r.intake.message({ channel: THREAD.channel, ts: '1.3', thread_ts: THREAD.threadTs, user: 'U3', text: 'and the logs' });
+    await r.queue.idle();
+    assert.deepEqual(r.relayed, [
+      { ts: '1.2', user: 'U2', text: '<@UBOT> look at the disk' },
+      { ts: '1.3', user: 'U3', text: 'and the logs' },
+    ]);
+    assert.deepEqual(r.queued, []);
+    assert.deepEqual(r.received, []);
+  });
+
+  it('does not relay bot messages, edits or replies of another thread', async () => {
+    const r = rig(true);
+    await r.intake.message({ channel: THREAD.channel, ts: '1.3', thread_ts: THREAD.threadTs, bot_id: 'B1', text: 'bot' });
+    await r.intake.message({ channel: THREAD.channel, ts: '1.4', thread_ts: THREAD.threadTs, user: 'U1', subtype: 'message_changed', text: 'edit' });
+    await r.intake.message({ channel: THREAD.channel, ts: '1.5', thread_ts: '9.9', user: 'U1', text: 'elsewhere' });
+    assert.deepEqual(r.relayed, []);
+  });
+
+  it('a thread without a session keeps the mention path', async () => {
+    const r = rig(false);
+    await r.intake.receive({ channel: THREAD.channel, ts: '1.2', thread_ts: THREAD.threadTs, user: 'U2', text: 'hi' });
+    await r.intake.message({ channel: THREAD.channel, ts: '1.3', thread_ts: THREAD.threadTs, user: 'U3', text: 'reply' });
+    await r.queue.idle();
+    assert.deepEqual(r.relayed, []);
+    assert.deepEqual(r.queued, ['1.2']);
+  });
+
+  it('reactionFrom reads reactions on messages of configured channels only', () => {
+    const channels = new Set([THREAD.channel]);
+    const event = { user: 'U1', reaction: 'octagonal_sign', item: { type: 'message', channel: THREAD.channel, ts: THREAD.threadTs } };
+    assert.deepEqual(reactionFrom(event, channels), { channel: THREAD.channel, itemTs: THREAD.threadTs, user: 'U1', reaction: 'octagonal_sign' });
+    assert.equal(reactionFrom({ ...event, item: { type: 'file', channel: THREAD.channel, ts: '1' } }, channels), undefined);
+    assert.equal(reactionFrom({ ...event, item: { ...event.item, channel: 'C9' } }, channels), undefined);
+    assert.equal(reactionFrom({ ...event, user: undefined }, channels), undefined);
+  });
+
+  it('userName gives the display name, then the real name, then the id', async () => {
+    const users: Record<string, unknown> = {
+      U1: { profile: { display_name: 'ann' }, real_name: 'Ann A' },
+      U2: { profile: { display_name: '' }, real_name: 'Bob B' },
+    };
+    const client = {
+      users: {
+        async info({ user }: { user: string }) {
+          if (users[user] === undefined) throw new Error('user_not_found');
+          return { ok: true, user: users[user] };
+        },
+      },
+    } as unknown as SlackWebApi;
+    const channel = createSlackChannel(client);
+    assert.equal(await channel.userName?.('U1'), 'ann');
+    assert.equal(await channel.userName?.('U2'), 'Bob B');
+    assert.equal(await channel.userName?.('U3'), 'U3');
   });
 });

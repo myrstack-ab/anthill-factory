@@ -21,6 +21,7 @@ interface Harness {
   logs: string[];
   fatal: number[];
   shutdowns: number[];
+  updates: number[];
   /** The most recently spawned child. */
   child(): FakeChild;
 }
@@ -32,6 +33,7 @@ function makeSupervisor(): Harness {
   const logs: string[] = [];
   const fatal: number[] = [];
   const shutdowns: number[] = [];
+  const updates: number[] = [];
   const supervisor = createListenerSupervisor({
     spawn: (options) => {
       spawnOptions.push(options);
@@ -43,6 +45,7 @@ function makeSupervisor(): Harness {
     log: (text) => logs.push(text),
     onFatal: (code) => fatal.push(code),
     onShutdown: () => shutdowns.push(1),
+    onUpdate: () => updates.push(1),
   });
   return {
     supervisor,
@@ -52,6 +55,7 @@ function makeSupervisor(): Harness {
     logs,
     fatal,
     shutdowns,
+    updates,
     child: () => {
       const last = children[children.length - 1];
       if (last === undefined) throw new Error('no child spawned');
@@ -273,6 +277,14 @@ describe('listener supervisor (WATCH_SPEC §2, §5)', () => {
     h.child().say({ type: 'ready' });
     h.child().say({ type: 'shutdown' });
     assert.equal(h.shutdowns.length, 1);
+  });
+
+  it('an update message from the child calls onUpdate (FAC-3)', () => {
+    const h = makeSupervisor();
+    h.supervisor.start();
+    h.child().say({ type: 'ready' });
+    h.child().say({ type: 'update' });
+    assert.equal(h.updates.length, 1);
   });
 
   it('kill hard-kills the listener and never restarts it', () => {

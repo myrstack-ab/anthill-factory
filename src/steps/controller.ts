@@ -567,7 +567,7 @@ function flowsText(): string {
 }
 
 /** Carries out one recorded run request: the decision on the task, then the order for its next run. */
-async function applyResume(ctx: RunContext, resume: ResumeRequest): Promise<void> {
+export async function applyResume(ctx: RunContext, resume: ResumeRequest): Promise<void> {
   const { taskId, decision, order } = resume;
   const work = createWorkDir(ctx.factory.home, taskId);
   if (resume.requested !== 'judge') {
@@ -595,7 +595,7 @@ async function applyResume(ctx: RunContext, resume: ResumeRequest): Promise<void
 }
 
 /** Carries out one recorded stop: the marker, the signal to the run of this process, the log line. */
-async function applyStop(ctx: RunContext, stop: StopRequest): Promise<void> {
+export async function applyStop(ctx: RunContext, stop: StopRequest): Promise<void> {
   const home = ctx.factory.home;
   // The run may have ended since the tool checked; a marker then would keep a finished task blocked.
   if (!(await isRunLive(home, stop.taskId))) {

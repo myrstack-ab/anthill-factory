@@ -10,6 +10,14 @@ export interface ThreadMessage {
   ts: string;
   user: string;
   text: string;
+  /** True for a message the factory itself posted; set only when a read keeps the bot's own messages. */
+  factory?: boolean;
+}
+
+/** Options of `readThread`. */
+export interface ReadThreadOptions {
+  /** Keep the bot's own messages, marked `factory: true`. Default: they are left out. */
+  includeOwn?: boolean;
 }
 
 /** A file to attach to a thread message: a path on disk and the title shown with it. */
@@ -38,7 +46,7 @@ export interface PostOptions {
 }
 
 export interface Channel {
-  readThread(thread: ThreadRef): Promise<ThreadMessage[]>;
+  readThread(thread: ThreadRef, options?: ReadThreadOptions): Promise<ThreadMessage[]>;
   /** Posts the text as a reply in the thread; resolves with the ts of the posted message. */
   post(thread: ThreadRef, text: string, options?: PostOptions): Promise<{ ts: string }>;
   /** Posts the text with the files attached as one reply in the thread; resolves with the ts of that message. */
@@ -52,4 +60,6 @@ export interface Channel {
    * reaction. Optional: callers skip it when absent.
    */
   setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;
+  /** The display name of a user id (Slack); optional, callers fall back to the id. */
+  userName?(id: string): Promise<string>;
 }

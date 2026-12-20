@@ -118,6 +118,8 @@ export const factoryConfigSchema = z
       'sign-off': z.string().min(1).optional(),
       /** The Controller agent's model; default `DEFAULT_MODELS.controller`. */
       controller: z.string().min(1).optional(),
+      /** The interactive session agent's model when the launch message names none; default `DEFAULT_MODELS.session`. */
+      session: z.string().min(1).optional(),
       /** The `ideation` step's model; default `DEFAULT_MODELS.ideation`. */
       ideation: z.string().min(1).optional(),
       /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
@@ -304,6 +306,7 @@ export const DEFAULT_MODELS = {
   'sign-off': 'haiku',
   router: 'haiku',
   controller: 'sonnet',
+  session: 'sonnet',
   survey: 'haiku',
   ideation: 'sonnet',
   reader: 'haiku',

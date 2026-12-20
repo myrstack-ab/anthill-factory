@@ -11,13 +11,15 @@ import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import { controllerMessage, createControllerStep, elsewhere, resumeLines } from '../steps/controller.js';
-import { isShutdownConfirmation, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
+import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
 import type { ControllerArtifact } from '../steps/controller.js';
 import { createProductDebugStep } from '../steps/product-debug.js';
 import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
+import { createInteractiveStep } from '../steps/interactive.js';
+import type { SessionLauncher } from '../session/manager.js';
 import { routerStep } from '../steps/router.js';
 import { existingTasksOf, extractStep } from '../steps/extract.js';
 import { triggerMessage } from '../steps/router.js';
@@ -37,12 +39,12 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
  * investigate, factory-debug, product-debug, controller. `SEQUENCES` picks which of them a request type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void> } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; sessions?: SessionLauncher } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
-  })];
+  }), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -259,8 +261,8 @@ export function createThreadPipeline(
         if (pending !== undefined) {
           await clearShutdown(deps.factory.home, thread);
           const reply = (await deps.channel.readThread(thread)).find((m) => m.ts === options.runTs);
-          if (reply !== undefined && reply.user === pending.requestedBy && isShutdownConfirmation(reply.text) && deps.shutdown !== undefined) {
-            confirmedBy = reply.user;
+          if (confirmsShutdown(pending, reply, deps.shutdown !== undefined)) {
+            confirmedBy = reply!.user;
           } else {
             await post(SHUTDOWN_CANCELLED_MESSAGE);
           }

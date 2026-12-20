@@ -117,7 +117,7 @@ describe('thread pipeline — its steps (spec §4.2)', () => {
   it('is the ordered array read-thread, router, extract, file, investigate, factory-debug, product-debug, controller', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'product-debug', 'controller'],
+      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'product-debug', 'controller', 'session'],
     );
   });
 });

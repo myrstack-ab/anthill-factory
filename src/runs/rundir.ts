@@ -96,6 +96,11 @@ export async function createTaskRunDir(home: string, taskId: string): Promise<Ru
   return { ...(await openRunDir(join(base, String(n)))), n };
 }
 
+/** Opens the run directory of an interactive session: `<home>/runs/sessions/<channel>-<threadTs>/`. */
+export function createSessionRunDir(home: string, thread: { channel: string; threadTs: string }): Promise<RunDir> {
+  return openRunDir(join(home, 'runs', 'sessions', `${thread.channel}-${thread.threadTs}`));
+}
+
 /** Opens the run directory of a thread-pipeline run: `<home>/runs/threads/<ts>/`. */
 export function createThreadRunDir(home: string, ts: string): Promise<RunDir> {
   return openRunDir(join(home, 'runs', 'threads', ts));

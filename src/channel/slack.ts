@@ -6,7 +6,8 @@ import type { webApi } from '@slack/bolt';
 import { REQUEST_TYPES } from '../types.js';
 import type { RequestType } from '../types.js';
 import type { TriggerRule } from '../config.js';
-import type { Channel, ChannelFile, PostOptions, ThreadMessage, ThreadRef } from './channel.js';
+import type { SessionManager } from '../session/manager.js';
+import type { Channel, ChannelFile, PostOptions, ReadThreadOptions, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 /** The environment variables holding the Slack secrets. */
@@ -110,6 +111,7 @@ export interface SlackWebApi {
   reactions: Pick<webApi.WebClient['reactions'], 'add' | 'remove'>;
   conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
   chat: Pick<webApi.WebClient['chat'], 'postMessage' | 'update'>;
+  users: Pick<webApi.WebClient['users'], 'info'>;
   auth: Pick<webApi.WebClient['auth'], 'test'>;
   files: Pick<webApi.WebClient['files'], 'uploadV2'>;
 }
@@ -171,7 +173,8 @@ function platformError(err: unknown): string | undefined {
  *   reaction (the new one is added before the previous is removed; already present or absent is not an error).
  * - `readThread` returns the messages of the thread, oldest first, as `{ ts, user, text }`;
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
- *   the client is authenticated as are never among them: its identity is resolved with
+ *   the client is authenticated as are never among them, unless `options.includeOwn` is set: then they are kept, in
+ *   thread order, marked `factory: true`: its identity is resolved with
  *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
  * - `post` sends the text, neutralised (the `<@id>` of `options.mentions` stay live mentions), as a reply in the thread, and resolves with the ts
  *   `chat.postMessage` returns (the local clock before the call, as a ts, if Slack returns none).
@@ -305,6 +308,16 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
 
   return {
     open,
+    async userName(id: string): Promise<string> {
+      try {
+        const { user } = await client.users.info({ user: id });
+        const display = user?.profile?.display_name?.trim();
+        const real = user?.real_name?.trim() ?? user?.profile?.real_name?.trim();
+        return display !== undefined && display !== '' ? display : real !== undefined && real !== '' ? real : id;
+      } catch {
+        return id;
+      }
+    },
     setStatus(thread: ThreadRef, status: StatusReaction): Promise<void> {
       const key = `${thread.channel}/${thread.threadTs}`;
       const previous = chains.get(key) ?? Promise.resolve();
@@ -313,7 +326,7 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
       return run;
     },
 
-    async readThread(thread: ThreadRef): Promise<ThreadMessage[]> {
+    async readThread(thread: ThreadRef, readOptions: ReadThreadOptions = {}): Promise<ThreadMessage[]> {
       const own = await resolveSelf();
       const seen = new Set<string>();
       const messages: ThreadMessage[] = [];
@@ -328,12 +341,15 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
         for (const message of page.messages ?? []) {
           if (message.ts === undefined || seen.has(message.ts)) continue;
           seen.add(message.ts);
-          if (own.userId !== undefined && message.user === own.userId) continue;
-          if (own.botId !== undefined && message.bot_id === own.botId) continue;
+          const isOwn =
+            (own.userId !== undefined && message.user === own.userId) ||
+            (own.botId !== undefined && message.bot_id === own.botId);
+          if (isOwn && readOptions.includeOwn !== true) continue;
           messages.push({
             ts: message.ts,
             user: message.user ?? message.bot_id ?? 'unknown',
             text: message.text ?? '',
+            ...(isOwn ? { factory: true } : {}),
           });
         }
         const next = page.response_metadata?.next_cursor;
@@ -403,6 +419,7 @@ export interface MentionEvent {
   ts: string;
   thread_ts?: string | undefined;
   user?: string | undefined;
+  text?: string | undefined;
 }
 
 /** The mention for an event, or `undefined` when the event's channel is not one of `channels`. */
@@ -466,6 +483,24 @@ export function triggerFrom(
   const rule = rules.find((r) => r.channels.has(event.channel) && r.pattern.test(text));
   if (rule === undefined) return undefined;
   return { thread: { channel: event.channel, threadTs: event.ts }, messageTs: event.ts, user: event.user, workflow: rule.workflow };
+}
+
+/** The fields of a `reaction_added` event the listener reads. */
+export interface ReactionEvent {
+  user?: string | undefined;
+  reaction?: string | undefined;
+  item?: { type?: string | undefined; channel?: string | undefined; ts?: string | undefined } | undefined;
+}
+
+/** A reaction on a message of a configured channel; undefined for anything else. */
+export function reactionFrom(
+  event: ReactionEvent,
+  channels: ReadonlySet<string>,
+): { channel: string; itemTs: string; user: string; reaction: string } | undefined {
+  const { item } = event;
+  if (item?.type !== 'message' || item.channel === undefined || item.ts === undefined) return undefined;
+  if (!channels.has(item.channel) || event.user === undefined || event.reaction === undefined) return undefined;
+  return { channel: item.channel, itemTs: item.ts, user: event.user, reaction: event.reaction };
 }
 
 /** One button click (`block_actions`) the listener accepted. */
@@ -598,6 +633,8 @@ export interface MentionIntake {
   receive(event: MentionEvent): Promise<void>;
   /** One `message` event: queued like a mention when a trigger rule matches it; else ignored. */
   message(event: MessageEvent): Promise<void>;
+  /** A reaction a user added; passed to the sessions. */
+  reaction(event: { channel: string; itemTs: string; user: string; reaction: string }): void;
   /** One `block_actions` body: ignored outside the channels, outside the namespace or when already seen; else queued. */
   click(body: unknown): Promise<void>;
   /** Queues mentions (already acknowledged earlier) in order, without `onReceived`. */
@@ -615,6 +652,8 @@ export interface MentionIntakeOptions {
   triggers?: readonly CompiledTrigger[];
   /** The bot's user id, once known. */
   selfUserId?: () => string | undefined;
+  /** Interactive sessions: a thread they own takes every human message, outside the queue. */
+  sessions?: Pick<SessionManager, 'owns' | 'relay' | 'reaction'>;
 }
 
 /** Builds the intake over a queue and the handlers. Effects: only the handlers and `log`. */
@@ -658,15 +697,31 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
     async receive(event) {
       const mention = mentionFrom(event, channels);
       if (mention === undefined) return;
+      if (options.sessions?.owns(mention.thread) === true) {
+        options.sessions.relay({ thread: mention.thread, ts: mention.messageTs, user: mention.user, text: event.text ?? '' });
+        return;
+      }
       await accept(mention);
     },
 
     async message(event) {
-      if (triggers.length === 0) return;
       if (!channels.has(event.channel)) return;
+      const sessions = options.sessions;
+      if (sessions !== undefined && event.thread_ts !== undefined && event.subtype === undefined && event.bot_id === undefined && event.user !== undefined) {
+        const thread = { channel: event.channel, threadTs: event.thread_ts };
+        if (sessions.owns(thread)) {
+          sessions.relay({ thread, ts: event.ts, user: event.user, text: event.text ?? '' });
+          return;
+        }
+      }
+      if (triggers.length === 0) return;
       const mention = triggerFrom(event, triggers, options.selfUserId?.());
       if (mention === undefined) return;
       await accept(mention);
+    },
+
+    reaction(event) {
+      options.sessions?.reaction(event);
     },
 
     async click(body) {
@@ -766,7 +821,7 @@ export async function takeDeferredMentions(file: string, log: (line: string) => 
 // ---- parent IPC (WATCH_SPEC.md §2) ----
 
 /** A message the listener sends to the watch. */
-export type ListenerMessage = { type: 'ready' } | { type: 'drained' } | { type: 'shutdown' };
+export type ListenerMessage = { type: 'ready' } | { type: 'drained' } | { type: 'shutdown' } | { type: 'update' };
 /** A message the watch sends to the listener. */
 export type WatchMessage = { type: 'drain'; restart?: boolean };
 
@@ -787,6 +842,8 @@ export interface SlackListenerOptions {
   linkPrefixes?: readonly string[];
   /** Trigger rules: top-level messages matching one start its workflow without a mention. */
   triggers?: readonly CompiledTrigger[];
+  /** Interactive sessions: relayed thread messages, stop-sign reactions. */
+  sessions?: Pick<SessionManager, 'owns' | 'relay' | 'reaction'>;
   /** Receives one line per logged event. Default `console.error`. */
   log?: (line: string) => void;
 }
@@ -840,16 +897,18 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
 
     async start(handlers: MentionHandlers, replay: readonly Mention[] = []): Promise<void> {
       if (intake !== undefined) throw new Error('the Slack listener is already started');
-      const started = createMentionIntake({ channels, queue, handlers, log, triggers, selfUserId: () => selfUserId });
+      const started = createMentionIntake({ channels, queue, handlers, log, triggers, selfUserId: () => selfUserId, ...(options.sessions !== undefined ? { sessions: options.sessions } : {}) });
       intake = started;
       app.event('app_mention', async ({ event }) => {
         await started.receive(event);
       });
-      if (triggers.length > 0) {
-        app.event('message', async ({ event }) => {
-          await started.message(event as MessageEvent);
-        });
-      }
+      app.event('message', async ({ event }) => {
+        await started.message(event as MessageEvent);
+      });
+      app.event('reaction_added', async ({ event }) => {
+        const reaction = reactionFrom(event, channels);
+        if (reaction !== undefined) started.reaction(reaction);
+      });
       app.action({ type: 'block_actions', action_id: /^factory\./ }, async ({ ack, body }) => {
         await ack();
         await started.click(body);
