@@ -60,6 +60,10 @@ export interface Channel {
    * reaction. Optional: callers skip it when absent.
    */
   setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;
+  /** Adds the reaction to the message `ts` of the thread (not `thread.threadTs`). Optional: callers skip it when absent. */
+  addReaction?(thread: ThreadRef, ts: string, name: string): Promise<void>;
+  /** Removes the bot's reaction from the message `ts` of the thread. Optional: callers skip it when absent. */
+  removeReaction?(thread: ThreadRef, ts: string, name: string): Promise<void>;
   /** The display name of a user id (Slack); optional, callers fall back to the id. */
   userName?(id: string): Promise<string>;
 }

@@ -296,7 +296,7 @@ something non-standard. It has shell and file tools in the factory checkout and 
 `opus`), else `sonnet` (`models.session`).
 
 From then on every message in the thread, mention or not, from anyone, goes to the agent with the sender's
-name, and its replies are posted in the thread. The session ends when someone asks to shut it down, after
+name, and its replies are posted in the thread. While a message waits for its reply, the harness shows :brain: on that message and removes it when the reply arrives (the agent never sets reactions). The session ends when someone asks to shut it down, after
 30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
 first message of the session says so. After that the thread works as usual again.
 

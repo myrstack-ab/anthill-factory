@@ -579,6 +579,28 @@ describe('Slack channel — status reactions (FAC-36)', () => {
   });
 });
 
+describe('Slack channel — message reactions (FAC-7)', () => {
+  it('adds and removes a reaction on the given message, not the thread root', async () => {
+    const fake = fakeSlack();
+    const channel = createSlackChannel(fake.client);
+    await channel.addReaction!(THREAD, '222.333', 'brain');
+    await channel.removeReaction!(THREAD, '222.333', 'brain');
+    assert.deepEqual(fake.reactionCalls, [
+      { op: 'add', name: 'brain', timestamp: '222.333' },
+      { op: 'remove', name: 'brain', timestamp: '222.333' },
+    ]);
+  });
+
+  it('ignores already_reacted and no_reaction; another error rejects', async () => {
+    const quiet = fakeSlack({ reactionErrors: { add: { brain: 'already_reacted' }, remove: { brain: 'no_reaction' } } });
+    const channel = createSlackChannel(quiet.client);
+    await channel.addReaction!(THREAD, '1.2', 'brain');
+    await channel.removeReaction!(THREAD, '1.2', 'brain');
+    const broken = fakeSlack({ reactionErrors: { add: { brain: 'ratelimited' } } });
+    await assert.rejects(createSlackChannel(broken.client).addReaction!(THREAD, '1.2', 'brain'));
+  });
+});
+
 describe('Slack channel — trigger rules (FAC-43)', () => {
   const channels = { C1: 'portal', C2: 'portal', C3: 'spark' };
   const rules = compileTriggers([{ project: 'portal', match: '\\[Error report', workflow: 'product-debug' }], channels);

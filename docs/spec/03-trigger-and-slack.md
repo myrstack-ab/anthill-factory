@@ -8,6 +8,9 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   thread's top-level message, then reads the whole thread the mention is in (or the single message when
   the mention is not in a thread).
 - All bot replies go to that thread.
+- Apart from the status reactions, an interactive session shows `:brain:` on each user message it has
+  accepted until the reply is posted (per message, not on the top-level message; see 4.7). Only the harness
+  sets it.
 - Status reactions (`Channel.setStatus`): the thread's top-level message always
   carries `:ant:` (the factory is involved) and exactly one status reaction;
   a change adds the new reaction and removes the previous one, and a reaction
