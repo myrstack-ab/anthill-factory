@@ -12,7 +12,7 @@
   <array>
     <string>/bin/zsh</string><string>-lc</string><string>exec npm run watch</string>
   </array>
-  <key>WorkingDirectory</key><string>/Users/factory/code/anthill-factory</string>
+  <key>WorkingDirectory</key><string>/Users/factory/code/factory/production</string>
 
   <!-- Start at boot; restart whenever it stops, at most every 10 s. -->
   <key>RunAtLoad</key><true/>

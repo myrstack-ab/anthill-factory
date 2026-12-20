@@ -22,7 +22,7 @@ plutil -lint "$SRC"
 [ "$(plutil -extract Label raw "$SRC")" = "$LABEL" ] || { echo "Label must be $LABEL"; exit 1; }
 
 echo "==> Secrets readable only by factory"
-APPDIR=/Users/factory/code/anthill-factory
+APPDIR=/Users/factory/code/factory/production
 for f in "$APPDIR/.env" "$APPDIR"/keys/*.pem; do
   [ -f "$f" ] && [ ! -L "$f" ] && chmod 600 "$f" && ls -l "$f"
 done

@@ -19,7 +19,7 @@ factory except 5, which restarts it after the run in flight.
    `http://127.0.0.1:4280/` through an SSH tunnel: `ssh -L 4280:127.0.0.1:4280 factory@…`).
 5. Graceful restart: `sudo launchctl kill SIGTERM system/tech.myrstack.factory`, then watch
    `tail -f /Library/Logs/factory/anthill.log` until `listener ready` (Ctrl+C ends `tail`).
-6. Remote MCP servers: `cd ~/code/anthill-factory && node deploy/macos/check-mcp.mjs` prints
+6. Remote MCP servers: `cd ~/code/factory/production && node deploy/macos/check-mcp.mjs` prints
    each server of `factory.yml` `mcp` as the agent calls see it, e.g.
    `paper: connected, 49 tools`; it calls no model.
 7. In Slack, mention the factory in a project channel with a small design request; the `sketch`
@@ -47,7 +47,7 @@ factory except 5, which restarts it after the run in flight.
 The factory runs as the launchd daemon **`tech.myrstack.factory`**
 ([`deploy/macos/tech.myrstack.factory.plist`](../deploy/macos/tech.myrstack.factory.plist)):
 
-- runs `npm run watch` in `/Users/factory/code/anthill-factory` as `factory`, through
+- runs `npm run watch` in `/Users/factory/code/factory/production` as `factory`, through
   `/bin/zsh -lc` so `~/.zprofile` puts Homebrew's `node`, `npm`, `gh` and `claude` on `PATH`
 - starts at boot without anyone logged in (`RunAtLoad`), and is restarted whenever it stops, at
   most every 10 s (`KeepAlive`, `ThrottleInterval`)
@@ -57,6 +57,22 @@ The factory runs as the launchd daemon **`tech.myrstack.factory`**
 - the web dashboard listens on `127.0.0.1:4280`: the mini only, not the tailnet
 
 Only one watch may run per factory home. Do not also start `npm run watch` in tmux or a terminal.
+
+### Checkouts
+
+`~/code/factory/` holds two clones of this repository:
+
+| Path | What it is |
+|---|---|
+| `~/code/factory/production` | What the service runs. Holds the factory home (`data/`), `.env` and `keys/`, all gitignored and only here. Kept on `main` by the watch; do not edit. |
+| `~/code/factory/development` | Where developers work, branch and open pull requests. No `data/`, `.env` or `keys/`. |
+| `~/code/anthill-factory` | Symlink to `factory/production`: the old path. Keep it: `data/` (run logs, task sessions) holds absolute paths through it. |
+
+Never move or rename `production` while the service runs. Every process keeps the path it
+started with. If that path stops existing, the watch cannot run `git` and logs
+`checkout HEAD is detached` every cycle, and the listener logs `spawn /bin/sh ENOENT`. To move it,
+stop the service (`bootout`), move it, point `WorkingDirectory` in the plist and `APPDIR` in
+`install.sh` at the new path, then run `install.sh` as an admin.
 
 FileVault is on: after a reboot or power cut the service starts only once someone has unlocked
 the Mac at the login screen.
@@ -86,9 +102,10 @@ old one (`data/watch/refused/<sha>.log`).
 
 - A change to `src/watch/` itself only takes effect when the watch restarts: after it is
   deployed, run `sudo launchctl kill SIGTERM system/tech.myrstack.factory`.
-- Keep `/Users/factory/code/anthill-factory` on `main`, clean and without local commits. The
-  watch does nothing while the checkout is on another branch, has uncommitted changes, or has
-  diverged (the log says e.g. `branch … has no upstream`). Develop in a separate clone.
+- Keep `~/code/factory/production` on `main`, clean and without local commits. The watch does
+  nothing while the checkout is on another branch, has uncommitted changes, or has diverged (the
+  log says e.g. `branch … has no upstream` or `is ahead of or diverged from`). Develop in
+  `~/code/factory/development`.
 
 ## Changing the service itself (admin)
 
@@ -116,8 +133,8 @@ sudo visudo -c
 
 | What | Where | Notes |
 |---|---|---|
-| Slack tokens, GitHub App id | `~/code/anthill-factory/.env` | mode 600; the factory loads it itself |
-| GitHub App private key | `~/code/anthill-factory/keys/*.pem` | mode 600 |
+| Slack tokens, GitHub App id | `~/code/factory/production/.env` | mode 600; the factory loads it itself |
+| GitHub App private key | `~/code/factory/production/keys/*.pem` | mode 600 |
 | Claude login | `~/.claude/.credentials.json` | mode 600; `claude` login of `factory` |
 | Remote MCP logins (Paper) | `~/.claude/.credentials.json` | see below |
 
@@ -160,6 +177,7 @@ unlock screen). Install macOS updates by hand when someone can unlock the Mac af
 |---|---|
 | Factory silent in Slack | `sudo launchctl print system/tech.myrstack.factory` (state, last exit code); `tail -n 50 /Library/Logs/factory/anthill.log /Library/Logs/factory/anthill.err.log` |
 | A merge does not deploy | the log: refused verification (`data/watch/refused/`), or the checkout is not clean on `main` |
+| Log repeats `checkout HEAD is detached` though `git status` shows `main` | the service's working directory no longer exists (checkout moved; see *Checkouts*): restore the old path or reinstall the plist, then restart |
 | sudo asks `factory` for a password | the command differs from the five above, or the rule is missing: `sudo -n launchctl print system/tech.myrstack.factory` |
 | A remote MCP server's tools are missing | sign in again as `factory` (above); a call without a login runs without the server's tools |
 | Nothing runs after a power cut | the Mac waits at the FileVault unlock screen |
@@ -198,9 +216,10 @@ What was done on the current mini, in order. The scripts are in
 6. **SSH lock-down**, once Tailscale SSH works from another device:
    `sudo bash deploy/macos/setup/ssh-harden.sh` — the macOS SSH server accepts keys only and no
    root login.
-7. **The factory checkout and logins**, as `factory`: clone this repository to
-   `~/code/anthill-factory`, `npm ci`, write `.env` and `keys/` (README, *Slack setup* and
-   *GitHub App*), `claude` login, and the remote MCP sign-ins (above).
+7. **The factory checkouts and logins**, as `factory`: clone this repository to
+   `~/code/factory/production` and again to `~/code/factory/development`; in `production`,
+   `npm ci` and write `.env` and `keys/` (README, *Slack setup* and *GitHub App*); then the
+   `claude` login and the remote MCP sign-ins (above).
 8. **The service**: `sudo install -o root -g wheel -m 440 deploy/macos/factory-service.sudoers /etc/sudoers.d/factory-service`,
    then `sudo bash deploy/macos/install.sh`.
 9. **Check**: the *Try it out* list above, and once a reboot: unlock the Mac and confirm the log
