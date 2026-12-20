@@ -533,7 +533,7 @@ export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   try {
     if (command === 'run' || command === 'slack' || command === 'retry') {
-      // The GitHub App (GITHUB_APP_SPEC.md); its variables leave the environment here.
+      // The GitHub App (docs/specs/github-app.md); its variables leave the environment here.
       loadDotEnv();
       if (registerGitHubAppFromEnv()) console.error('factory: GitHub access as the GitHub App');
     }

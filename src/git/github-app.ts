@@ -1,5 +1,5 @@
 /**
- * GitHub App authentication (GITHUB_APP_SPEC.md): installation tokens for the factory's own network git
+ * GitHub App authentication (docs/specs/github-app.md): installation tokens for the factory's own network git
  * commands and `gh` calls, and the app's bot identity for its commits.
  */
 import { createSign } from 'node:crypto';

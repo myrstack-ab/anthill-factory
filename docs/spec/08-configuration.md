@@ -96,7 +96,7 @@ it. Details: [EVAL_SPEC.md](../../EVAL_SPEC.md) Part A.
 Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
 `SLACK_APP_TOKEN`, and optionally `GITHUB_APP_ID` with `GITHUB_APP_PRIVATE_KEY_PATH`, which
 make the factory's network git commands, `gh` calls and commits act as a GitHub App
-([GITHUB_APP_SPEC.md](../../GITHUB_APP_SPEC.md)).
+([docs/features/github-app.md](../features/github-app.md)).
 
 **`projects/<name>.yml`** — one per project; everything project-specific:
 

@@ -5,7 +5,7 @@ import { githubEnv, repoOwner } from './github-app.js';
 import { DEFAULT_GIT_TIMEOUT_MS, quoteArg } from './workspace.js';
 
 /**
- * Runs a command that talks to GitHub with the registered GitHub App's credentials (GITHUB_APP_SPEC.md),
+ * Runs a command that talks to GitHub with the registered GitHub App's credentials (docs/specs/github-app.md),
  * `GH_TOKEN` for `owner` included. Never throws: a failure to get the credentials is exit code -1.
  */
 export async function execAsApp(command: string, options: ExecOptions, owner?: string): Promise<ExecResult> {
