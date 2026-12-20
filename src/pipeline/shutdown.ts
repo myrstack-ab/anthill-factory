@@ -10,3 +10,15 @@ export function isShutdownConfirmation(text: string): boolean {
 
 export const SHUTDOWN_MESSAGE = 'Shutting down the factory watch. Queued mentions and tasks are saved and resume when it starts again.';
 export const SHUTDOWN_CANCELLED_MESSAGE = 'Shutdown cancelled: the reply was not "yes" with a mention of me.';
+
+/**
+ * Whether a reply answers a pending shutdown question with a confirmation: the same person who
+ * asked, "yes" with a mention, and a shutdown that can be carried out (FAC-29).
+ */
+export function confirmsShutdown(
+  pending: { requestedBy: string },
+  reply: { user: string; text: string } | undefined,
+  canShutdown: boolean,
+): boolean {
+  return reply !== undefined && reply.user === pending.requestedBy && isShutdownConfirmation(reply.text) && canShutdown;
+}

@@ -22,6 +22,7 @@ function harness(announceOffline?: () => Promise<void>) {
         await gate.promise;
       },
     },
+    sessions: { suspend: async () => void events.push('sessions.suspend') },
     deferTask: async () => {},
     deferredTasksFile: 'x',
     out: (line) => {
@@ -45,14 +46,14 @@ describe('listener stop posts factory offline (FAC-37)', () => {
     assert.ok(!h.events.includes('offline'));
     h.gate.resolve();
     await done;
-    assert.deepEqual(h.events, ['poller.stop', 'listener.drain', 'dispatcher.idle', 'offline', 'out drained', 'parent drained']);
+    assert.deepEqual(h.events, ['poller.stop', 'listener.drain', 'sessions.suspend', 'dispatcher.idle', 'offline', 'out drained', 'parent drained']);
   });
 
   it('signal: offline after the queue and dispatcher are idle', async () => {
     const h = harness();
     h.gate.resolve();
     await stopListener('signal', h.deps);
-    assert.deepEqual(h.events, ['poller.stop', 'listener.stop', 'queue.idle', 'dispatcher.idle', 'offline']);
+    assert.deepEqual(h.events, ['poller.stop', 'listener.stop', 'queue.idle', 'sessions.suspend', 'dispatcher.idle', 'offline']);
   });
 
   it('restart: drains without an offline post', async () => {
