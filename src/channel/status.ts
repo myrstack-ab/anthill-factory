@@ -3,6 +3,9 @@ import type { RunEnding, TaskStatus } from '../types.js';
 /** The reaction that stays on a thread's top-level message in every state: the factory is involved. */
 export const PRESENCE_REACTION = 'ant';
 
+/** The reaction the harness puts on a user's message in an interactive session while the reply is pending. */
+export const THINKING_REACTION = 'brain';
+
 /** The status reactions: exactly one of them is shown beside the presence reaction. */
 export const STATUS_REACTIONS = {
   reported: 'mailbox',

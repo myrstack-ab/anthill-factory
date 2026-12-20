@@ -279,16 +279,16 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
   const shown = new Map<string, StatusReaction>();
   const chains = new Map<string, Promise<void>>();
 
-  const addReaction = async (thread: ThreadRef, name: string): Promise<void> => {
+  const addReaction = async (thread: ThreadRef, name: string, ts: string = thread.threadTs): Promise<void> => {
     try {
-      await client.reactions.add({ channel: thread.channel, timestamp: thread.threadTs, name });
+      await client.reactions.add({ channel: thread.channel, timestamp: ts, name });
     } catch (err) {
       if (platformError(err) !== 'already_reacted') throw err;
     }
   };
-  const removeReaction = async (thread: ThreadRef, name: string): Promise<void> => {
+  const removeReaction = async (thread: ThreadRef, name: string, ts: string = thread.threadTs): Promise<void> => {
     try {
-      await client.reactions.remove({ channel: thread.channel, timestamp: thread.threadTs, name });
+      await client.reactions.remove({ channel: thread.channel, timestamp: ts, name });
     } catch (err) {
       if (platformError(err) !== 'no_reaction') throw err;
     }
@@ -318,6 +318,8 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
         return id;
       }
     },
+    addReaction: (thread: ThreadRef, ts: string, name: string): Promise<void> => addReaction(thread, name, ts),
+    removeReaction: (thread: ThreadRef, ts: string, name: string): Promise<void> => removeReaction(thread, name, ts),
     setStatus(thread: ThreadRef, status: StatusReaction): Promise<void> {
       const key = `${thread.channel}/${thread.threadTs}`;
       const previous = chains.get(key) ?? Promise.resolve();
