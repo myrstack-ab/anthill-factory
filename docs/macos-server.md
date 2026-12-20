@@ -183,6 +183,7 @@ unlock screen). Install macOS updates by hand when someone can unlock the Mac af
 | sudo asks `factory` for a password | the command differs from the five above, or the rule is missing: `sudo -n launchctl print system/tech.myrstack.factory` |
 | A remote MCP server's tools are missing | sign in again as `factory` (above); a call without a login runs without the server's tools |
 | Nothing runs after a power cut | the Mac waits at the FileVault unlock screen |
+| `install.sh` ends with `THE FACTORY IS NOT RUNNING` | start it: `sudo launchctl bootstrap system /Library/LaunchDaemons/tech.myrstack.factory.plist` (`factory` may run this too) |
 
 ## Setting up a Mac from scratch (admin)
 
