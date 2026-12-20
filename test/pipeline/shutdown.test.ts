@@ -50,7 +50,7 @@ describe('the pipeline checks a pending shutdown (FAC-29)', () => {
   ] as const) {
     it(`${name} does not shut down and cancels`, async () => {
       const r = await rig(`shutdown-${name.replace(/\W+/g, '-')}`, text, { user });
-      r.agents.queue('router', { ok: false, reason: 'no model in this test' } as never);
+      r.agents.queue('controller', { ok: false, reason: 'no model in this test' } as never);
       await r.pipeline.run(THREAD, { runTs: TS1 });
       assert.equal(r.calls(), 0);
       assert.ok(postTexts(r.fx).includes(SHUTDOWN_CANCELLED_MESSAGE));

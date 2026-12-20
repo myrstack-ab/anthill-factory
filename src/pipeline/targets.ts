@@ -1,4 +1,4 @@
-import { taskKeysIn } from '../steps/router.js';
+import { taskKeysIn } from '../steps/mention.js';
 import type { ExistingTask } from '../steps/extract.js';
 import type { Task } from '../types.js';
 

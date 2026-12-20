@@ -123,10 +123,9 @@ repositories of other owners use the machine's authentication. Details:
 | `slack.channels` | Channel id → project name. |
 | `slack.triggers` | Optional rules that start a workflow from a top-level message matching a regex, with no mention. Keys: `project` (from `slack.channels`), `channel` (optional), `match` (JavaScript regex source, so `\[Error report`), `workflow`. Example: `- {project: portal, match: '\[Error report', workflow: product-debug}`. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
-| `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.router` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the request router; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `haiku`. |
+| `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.controller` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the controller; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `sonnet`. |
 | `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
 | `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
-| `models.controller` | The model of the Controller agent; optional, default `sonnet`. |
 | `models.session` | The model of an interactive session (below) when the launch message names none of `haiku`, `sonnet`, `opus`; optional, default `sonnet`. |
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
@@ -271,11 +270,18 @@ larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To
 
 The flows differ in the **intent** too (below): `solution` may add an ideation stage and an intent sign-off before the plan; `one-shot` never does, and its intent is a paraphrase or verbatim copy of the request that `judge` writes.
 
-A router (a haiku call, `models.router`) first classifies each mention as a **change**, a **question**
-or a **controller** request (below), and in the factory's own project also as a **debug** request. A change runs the sequence described here: filing, judge, plan, implement and the rest. A question goes
-straight to the investigate step: the bot answers in the thread, with no judge and no task filed. When
-the router fails it treats the request as a change, or as a controller request when the message names
-a filed task of another thread or answers the bot's question.
+The **controller** (a Sonnet agent, `models.controller`) is the single entry point: every mention goes to it first. It is
+the control plane of the factory. It kicks work into action (it files new work with `file_task` and
+starts, resumes, stops and closes filed tasks), resolves stuck work, and helps you when you cannot work out
+how to move work along. It does no work itself and it does not answer questions about the application's
+code. It answers questions about factory and task state from its tools (tasks, ongoing runs, run
+outputs, task logs, GitHub issues), and reads files only for what no tool shows. It runs as a loop of at
+most 30 turns, so a composite request ("file these two, stop FAC-3, rerun FAC-5 and tell me what is
+running") is handled in one mention and answered in one reply. It only records the work: the factory
+picks the tasks up from its regular work queue. Work then runs as before: filed tasks go through filing,
+judge, plan, implement and the rest. A question about the project goes on to the investigate step: the bot answers in the thread, with
+no judge and no task filed. A sign-off answer or feedback in a task's own thread goes on to the
+extract and file steps. When the controller fails, the run stops with a message in the thread.
 
 A third flow, `investigate` (judge, then one step), answers a question about the project. Mention the
 bot with a question such as "How big is the button and when does the user see it?" (not "Can we make
@@ -293,7 +299,7 @@ and test commands (a failure sends it back to the agent, at most twice) and push
 without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
 
-In the factory's own project, `anthill-factory`, the router has a fourth request type, **debug**; other
+In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
 wrong with the factory (a link to the thread, or "this thread"). The `factory-debug` step copies the
 thread and the data files of its tasks and runs, with the factory commit each run executed at, into a work
@@ -305,7 +311,7 @@ the factory and a concrete change removes it, the step also files that change as
 runs like any other change: the judge decides its criteria, flow and whether it runs automatically. See
 [FACTORY_DEBUG_SPEC.md](FACTORY_DEBUG_SPEC.md).
 
-In every other project the router has a **product-debug** request type instead; it is mutually exclusive with
+In every other project the controller can hand a request on as **product-debug** instead; it is mutually exclusive with
 **debug**, so each project has exactly one of the two. Mention the bot with a request to debug or diagnose a
 problem in the product (a bug, an error, unexpected behaviour). The `product-debug` step gives a read-only agent
 (default model `sonnet`; `Read`, `Glob`, `Grep`, read-only `git`, no shell, no Slack) your message and the thread
@@ -349,7 +355,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
 | "FAC-12: continue from the earlier code" | Starts from what the last run wrote instead of from the base branch. |
 | "FAC-21 has merge conflicts, fix them", "address the comments on the FAC-21 PR" | For a task in `validation`: runs the `revision` flow on its open pull request, starting at `revise` and past the judge. |
-| "what's blocked?", "which PRs need merging?", "status of FAC-6" | A status report: the controller reads the open tasks with its `list_tasks` tool and lists what each needs from you (a sign-off, an answer, a merge, a failed run), with failing checks and merge conflicts of open pull requests. "Just tell me what's blocked" leaves out tasks whose runs are in flight. It starts nothing and changes nothing. |
+| "what's blocked?", "which PRs need merging?", "status of FAC-6" | A status report: the controller reads the open tasks and ongoing runs with its `list_tasks` and `list_runs` tools and lists what each needs from you (a sign-off, an answer, a merge, a failed run), with failing checks and merge conflicts of open pull requests. "Just tell me what's blocked" leaves out tasks whose runs are in flight. It starts nothing and changes nothing. |
 | "stop FAC-12", "halt the run of FAC-12" | Stops the task's run in flight at its current step and sets the task to `blocked`. It stays blocked: a mention in its thread or `factory retry` does not start it. Resume it by hand with another controller request ("resume FAC-12"). |
 | "close FAC-12, it's a duplicate" | Sets the task to `discarded`; it is not implemented. A task waiting for a sign-off or queued is cancelled and stops taking a slot. A task with a run in flight must be stopped first, one in `validation` needs its pull request closed first, and a `done` task cannot be closed. |
 | "close everything up to FAC-15" | The bot lists the exact keys and asks. Close happens only after you confirm ("yes"). |

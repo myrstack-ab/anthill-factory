@@ -55,18 +55,18 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   `auto: no` question) files nothing: `extract` sees the thread's tasks and
   does not list answers to them as requests; the answer reaches the task
   through its re-run.
-- Every mention is classified first by the `router` (§4.2). A **Controller**
-  request (implement, run, retry, resume, force or change a task that is already
-  filed) files nothing and does not re-run the thread's other tasks; it goes to
-  the `controller` agent, and the harness starts the runs it records (§4.2). The
-  task may be named by key, e.g. `FAC-12`, from any thread of the channel, or
-  be one of the thread's own ("force it").
-- A status request ("what's blocked?", "which PRs need merging?") is a controller
-  request that starts nothing: the agent reports on the open tasks and files and
-  changes nothing (§4.2).
+- Every mention goes to the `controller` agent first, the single entry point of the factory (§4.2).
+  It files new work, operates tasks that are already filed (implement, run, retry, resume, force
+  or change one) and reports on tasks and runs; a request to operate a task files nothing and does
+  not re-run the thread's other tasks. It only records what is to be done and the harness starts
+  the tasks and runs it recorded (§4.2). The task may be named by key, e.g. `FAC-12`, from any
+  thread of the channel, or be one of the thread's own ("force it"). Sign-off answers, questions
+  about the project's code and the other workflows follow the controller as its `then` (§4.2).
+- A status request ("what's blocked?", "what is running?", "which PRs need merging?") is answered
+  by the controller from its tools; it starts nothing (§4.2).
 - When the `controller` needs an answer it asks in the thread and starts
-  nothing. A later mention in that thread that the router takes as the answer
-  goes back to it; a mention classified as anything else drops the question.
+  nothing. A later mention in that thread is read by the controller with the question in view; once it ends
+  with `done` the question is dropped.
 - **Buttons (FAC-33).** The plan sign-off (a second message after the spec upload, because
   `files.uploadV2` takes no blocks) carries **Go** and **Abandon**; the shutdown question carries
   **Confirm shutdown** and **Cancel**. A click is a Bolt `block_actions` payload delivered over the
@@ -139,6 +139,6 @@ starts a run when it is top-level (no `thread_ts`, or `thread_ts` equal to `ts`)
 edits, deletes and joins are ignored), no `bot_id` and has a `user`, is in a channel of the rule, does not
 mention the bot, and its text matches the rule's regex. The first matching rule, in config order, wins.
 The run is queued like a mention (same `${channel}/${ts}` dedupe, reaction and thread, run directory
-`runs/threads/<ts>`), and the `router` step uses the rule's workflow without an agent call. A message that
+`runs/threads/<ts>`), and the `controller` step uses the rule's workflow as its follow-on without an agent call. A message that
 mentions the bot is left to the `app_mention` path, so it starts one run. A deferred trigger mention keeps
 its `workflow` in `deferred-mentions.jsonl`.

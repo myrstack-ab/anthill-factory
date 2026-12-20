@@ -6,10 +6,12 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
    executed by the harness (ordinary TypeScript). Agents do bounded work
    inside a step and return structured output; they never choose the next
    step. `judge` only picks one of the configured flows (§4.2); the harness
-   runs the steps that flow lists. One exception: the `controller` agent (§4.2)
-   passes on how a person wants a filed task run: the start step and, past
-   `judge`, the decision `judge` would have made. The harness validates both
-   and starts the run.
+   runs the steps that flow lists. One exception: the `controller` agent (§4.2),
+   the single entry point of every mention, records what the factory is to do: the tasks to
+   file, how a person wants a filed task run (the start step and, past
+   `judge`, the decision `judge` would have made) and the one follow-on workflow of the mention. It
+   does no work itself. The harness validates what it records, applies it and starts the runs through
+   the work queue.
 2. **Only the harness has side effects on the outside world.** Posting to
    Slack, committing, pushing a branch and opening a pull request are harness
    code. Agents are given no tool for any of them.

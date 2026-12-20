@@ -112,8 +112,6 @@ export const factoryConfigSchema = z
       'factory-debug': z.string().min(1).optional(),
       /** The `product-debug` step's model; default `DEFAULT_MODELS['product-debug']`. A project's `debug.model` wins. */
       'product-debug': z.string().min(1).optional(),
-      /** The `router` step's model; default `DEFAULT_MODELS.router`. */
-      router: z.string().min(1).optional(),
       /** The model that classifies sign-off answers (both gates); default `DEFAULT_MODELS['sign-off']`. */
       'sign-off': z.string().min(1).optional(),
       /** The Controller agent's model; default `DEFAULT_MODELS.controller`. */
@@ -304,7 +302,6 @@ export const DEFAULT_MODELS = {
   sketch: 'sonnet',
   investigate: 'sonnet',
   'sign-off': 'haiku',
-  router: 'haiku',
   controller: 'sonnet',
   session: 'sonnet',
   survey: 'haiku',

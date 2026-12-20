@@ -480,6 +480,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       model: req.model,
       env: agentEnv(options.env),
       outputFormat: { type: 'json_schema', schema: outputJsonSchema(req.schema) },
+      ...(req.maxTurns !== undefined ? { maxTurns: req.maxTurns } : {}),
       stderr: (data: string) => {
         stderrTail = (stderrTail + data).slice(-2000);
       },

@@ -64,22 +64,22 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
  * The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`.
  * Here rather than in `agents/prompt.ts` so that `config.ts` can validate `mcp.<name>.steps`.
  */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
-/** The request types the router picks between (FACTORY_SPEC §4.2). */
+/** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug', 'session'] as const;
 export type RequestType = (typeof REQUEST_TYPES)[number];
-/** The type of a request the router could not classify. */
+/** The type of a request with no other follow-on. */
 export const DEFAULT_REQUEST_TYPE: RequestType = 'change';
 /** Each request type's thread-pipeline steps. */
 export const SEQUENCES: Readonly<Record<RequestType, readonly string[]>> = {
-  change: ['read-thread', 'router', 'extract', 'file'],
-  question: ['read-thread', 'router', 'investigate'],
-  controller: ['read-thread', 'router', 'controller'],
-  debug: ['read-thread', 'router', 'factory-debug'],
-  'product-debug': ['read-thread', 'router', 'product-debug'],
-  session: ['read-thread', 'router', 'session'],
+  change: ['read-thread', 'controller', 'extract', 'file'],
+  question: ['read-thread', 'controller', 'investigate'],
+  controller: ['read-thread', 'controller'],
+  debug: ['read-thread', 'controller', 'factory-debug'],
+  'product-debug': ['read-thread', 'controller', 'product-debug'],
+  session: ['read-thread', 'controller', 'session'],
 };
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
@@ -181,9 +181,9 @@ export interface RunContext {
   mentionTs?: string;
   /** Thread pipeline only: removes the task's queued or waiting job from the dispatcher; true when one was removed. Absent without a dispatcher. */
   cancelJob?: (taskId: string) => boolean;
-  /** Thread pipeline only: set by a trigger rule; `router` uses it without calling its agent. */
+  /** Thread pipeline only: set by a trigger rule; `controller` uses it without calling its agent. */
   workflow?: RequestType;
-  /** Thread pipeline only: set by `router`. */
+  /** Thread pipeline only: set by `controller`. */
   requestType?: RequestType;
   /** Task pipeline only. */
   task?: Task;
@@ -250,6 +250,8 @@ export interface AgentRequest<T> {
   readers?: { model: string };
   /** The shell may run only read-only git commands (FAC-24). */
   gitReadOnly?: boolean;
+  /** Most model turns before the SDK ends the run with `error_max_turns`. */
+  maxTurns?: number;
   /** Ends the call as an error `stopped by request` when it aborts (FAC-28). */
   signal?: AbortSignal;
 }

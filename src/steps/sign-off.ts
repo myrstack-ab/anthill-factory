@@ -6,7 +6,7 @@ import { planButtons } from '../channel/buttons.js';
 import type { Button, ThreadMessage } from '../channel/channel.js';
 import { revisionRoundsOf } from '../config.js';
 import { slackMessageLink } from '../report.js';
-import { taskKeysIn } from './router.js';
+import { taskKeysIn } from './mention.js';
 import type { CriterionMethod, RunContext, Step, StepResult, Task } from '../types.js';
 import {
   approvedSketchCriterion,

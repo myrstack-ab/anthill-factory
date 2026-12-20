@@ -10,7 +10,7 @@ import type { RunContext, Step, StepResult } from '../types.js';
 import { debugMessage } from './factory-debug.js';
 import { cloneAtBase } from './judge.js';
 import type { ThreadArtifact } from './read-thread.js';
-import { triggerMessage } from './router.js';
+import { triggerMessage } from './mention.js';
 
 export const productDebugSchema = z.object({
   /** What went wrong and why. */

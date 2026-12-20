@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createInteractiveStep, sessionModel } from '../../src/steps/interactive.js';
 import type { LaunchInput } from '../../src/session/manager.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
-import { factoryConfig, makeFixture, okResult, pipelineDeps, scriptedAgents, THREAD, TS1, writeThread } from '../fixture.js';
+import { factoryConfig, followOn, makeFixture, okResult, pipelineDeps, scriptedAgents, THREAD, TS1, writeThread } from '../fixture.js';
 import type { Fixture } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -25,12 +25,12 @@ describe('sessionModel (FAC-3)', () => {
 });
 
 describe('the session launch step (FAC-3)', () => {
-  it('a router answer session launches a session for the thread with the named model', async () => {
+  it('a controller follow-on session launches a session for the thread with the named model', async () => {
     const fx = await makeFixture('session-step');
     fixtures.push(fx);
     await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'open an interactive session with opus' }]);
     const agents = scriptedAgents();
-    agents.queue('router', okResult({ type: 'session', reason: 'asks for a session' }));
+    agents.queue('controller', followOn('session'));
     const launched: LaunchInput[] = [];
     const deps = { ...pipelineDeps(fx, agents), sessions: { launch: async (input: LaunchInput) => (launched.push(input), true) } };
     const result = await createThreadPipeline(deps).run(THREAD, { runTs: TS1 });
@@ -48,7 +48,7 @@ describe('the session launch step (FAC-3)', () => {
     fixtures.push(fx);
     await writeThread(fx, [{ ts: TS1, user: 'U1', text: 'interactive session please' }]);
     const agents = scriptedAgents();
-    agents.queue('router', okResult({ type: 'session', reason: 'x' }));
+    agents.queue('controller', followOn('session'));
     const result = await createThreadPipeline(pipelineDeps(fx, agents)).run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'stopped');
     assert.equal(typeof createInteractiveStep({}).run, 'function');
