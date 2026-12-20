@@ -12,6 +12,8 @@ export const STATUS_REACTIONS = {
   failed: 'bug',
   rejected: 'x',
   done: 'white_check_mark',
+  /** An interactive session is open on the thread; the harness swaps it for `done` when the session ends. */
+  conversing: 'speech_balloon',
 } as const;
 
 export type StatusReaction = keyof typeof STATUS_REACTIONS;
