@@ -25,7 +25,7 @@ import {
 import { compileTriggers } from './channel/slack.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
-import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath } from './config.js';
+import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
 import type { ProjectConfig } from './config.js';
 import { isFactoryProject, requestTypesFor } from './factory-project.js';
 import { createThreadPipeline } from './pipeline/thread.js';
@@ -146,7 +146,7 @@ async function retryCommand(args: string[]): Promise<number> {
       });
     },
     agents: (project) =>
-      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000), cacheTtl: cacheTtlOf(factory) }),
+      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000), cacheTtl: cacheTtlOf(factory), mcp: remoteMcpOf(factory) }),
   });
   if (result.error !== undefined) throw new UsageError(result.error);
   for (const line of result.lines) console.log(line);
@@ -223,6 +223,7 @@ async function runCommand(args: string[]): Promise<number> {
   const agents = createSdkAgentRunner({
     stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
     cacheTtl: cacheTtlOf(factory),
+    mcp: remoteMcpOf(factory),
   });
 
   const pipeline = createThreadPipeline({ factory, project, channel, agents });
@@ -309,6 +310,7 @@ async function slackCommand(args: string[]): Promise<number> {
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
       cacheTtl: cacheTtlOf(factory),
+      mcp: remoteMcpOf(factory),
     });
     sessionContexts.set(name, { project, agents });
     pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, sessions: sessionLauncher }));

@@ -15,3 +15,7 @@ dry-run: false         # true: open-pr writes the report and skips push and PR
 watch:                 # npm run watch: self-updating run (WATCH_SPEC.md)
   interval-minutes: 1  # how often the upstream is checked
   notify: C0CSXFQ7BPG  # Slack channel for update notices
+mcp:                   # remote MCP servers for agent steps (spec §8, §9.1)
+  paper:               # Paper (design); sign in once as the factory user: see docs/spec/09.1
+    url: https://mcp.paper.design
+    steps: [sketch]

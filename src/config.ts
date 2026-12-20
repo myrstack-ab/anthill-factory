@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { REQUEST_TYPES } from './types.js';
+import { AGENT_STEPS, REQUEST_TYPES } from './types.js';
+import type { AgentStepName } from './types.js';
 
 // ---- factory.yml ----
 
@@ -160,6 +161,21 @@ export const factoryConfigSchema = z
         'pending-limit': z.number().int().min(0).default(DEFAULT_PENDING_LIMIT),
       })
       .default({ 'concurrency-limit': DEFAULT_CONCURRENCY_LIMIT, 'pending-limit': DEFAULT_PENDING_LIMIT }),
+    /** Remote MCP servers (HTTP) handed to the agent calls of the listed steps (spec §9.1). */
+    mcp: z
+      .record(
+        z
+          .string()
+          .regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and -, starting with a letter')
+          .refine((name) => name !== 'factory', 'factory is the name of the in-process server'),
+        z.strictObject({
+          /** The server's streamable HTTP endpoint; https only. */
+          url: z.url({ protocol: /^https$/, error: 'must be an https URL' }),
+          /** The agent steps whose calls get the server and all its tools. */
+          steps: z.array(z.enum(AGENT_STEPS)).min(1),
+        }),
+      )
+      .default({}),
     web: z
       .strictObject({
         /** The address the web server listens on. */
@@ -180,6 +196,7 @@ export const factoryConfigSchema = z
       dispatch?: DispatchConfig;
       watch?: WatchConfig;
       web?: WebConfig;
+      mcp?: RemoteMcpServer[];
     } = {
       home: c.home,
       taskPrefix: c['task-prefix'],
@@ -200,6 +217,8 @@ export const factoryConfigSchema = z
       };
     }
     if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
+    const mcp = Object.entries(c.mcp).map(([name, server]) => ({ name, url: server.url, steps: server.steps }));
+    if (mcp.length > 0) config.mcp = mcp;
     return config;
   });
 
@@ -219,6 +238,19 @@ export interface AgentsConfig {
 /** The session strategy of a factory config: `agents.session`, default `DEFAULT_SESSION_STRATEGY`. */
 export function sessionStrategyOf(config: Pick<FactoryConfig, 'agents'>): SessionStrategy {
   return config.agents?.session ?? DEFAULT_SESSION_STRATEGY;
+}
+
+/** One entry of `mcp` in factory.yml: a remote MCP server and the agent steps that get it (spec §9.1). */
+export interface RemoteMcpServer {
+  /** The key in `mcp`; the SDK names the server's tools `mcp__<name>__<tool>`. */
+  name: string;
+  url: string;
+  steps: AgentStepName[];
+}
+
+/** The `mcp` servers of a factory config; none when the key is absent. */
+export function remoteMcpOf(config: Pick<FactoryConfig, 'mcp'>): RemoteMcpServer[] {
+  return config.mcp ?? [];
 }
 
 /** `agents.cache-ttl` of a factory config, default `DEFAULT_CACHE_TTL`. */

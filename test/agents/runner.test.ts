@@ -15,6 +15,7 @@ import {
   FACTORY_SERVER,
   factoryToolName,
   isModel,
+  mcpServerRule,
   READ_TOOLS,
   READER_AGENT,
   readerCost,
@@ -397,6 +398,36 @@ describe('SDK runner — prompt cache lifetime (EVAL_SPEC.md A1b)', () => {
     const runner = createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {}, cacheTtl: '1h' });
     await runner.run(request({}));
     assert.deepEqual(fake.calls[0]?.options?.settings, { promptCacheTtl: '1h' });
+  });
+});
+
+describe('SDK runner — remote MCP servers (spec §9.1)', () => {
+  const paper = { name: 'paper', url: 'https://mcp.paper.design', steps: ['sketch' as const] };
+
+  async function runRemote(step: string) {
+    const fake = fakeQuery();
+    await createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {}, mcp: [paper] }).run(request({ step }));
+    return fake.calls[0]?.options;
+  }
+
+  it('a listed step gets the server over HTTP, all its tools allowed', async () => {
+    const options = await runRemote('sketch');
+    assert.deepEqual(options?.mcpServers?.paper, { type: 'http', url: 'https://mcp.paper.design' });
+    assert.ok(options?.mcpServers?.[FACTORY_SERVER], 'the factory server stays');
+    assert.ok(options?.allowedTools?.includes(mcpServerRule('paper')));
+    assert.equal(mcpServerRule('paper'), 'mcp__paper');
+  });
+
+  it('a step not listed gets neither the server nor its rule', async () => {
+    const options = await runRemote('implement');
+    assert.deepEqual(Object.keys(options?.mcpServers ?? {}), [FACTORY_SERVER]);
+    assert.ok(!options?.allowedTools?.includes(mcpServerRule('paper')));
+  });
+
+  it('without mcp the options are as before', async () => {
+    const { options } = await runWith({});
+    assert.deepEqual(Object.keys(options?.mcpServers ?? {}), [FACTORY_SERVER]);
+    assert.deepEqual(options?.allowedTools, ['Read', 'Glob', 'Grep', 'Write', 'Edit', ABORT_TOOL]);
   });
 });
 
