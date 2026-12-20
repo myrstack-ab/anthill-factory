@@ -31,6 +31,7 @@ import { isFactoryProject, requestTypesFor } from './factory-project.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
+import { projectForTask, routeMention } from './pipeline/mention-route.js';
 import { createTaskStore } from './tasks/store.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { ImportOneResult, IssueImporter, IssuePoller } from './intake/github-issues.js';
@@ -328,7 +329,7 @@ async function slackCommand(args: string[]): Promise<number> {
   const dispatcher = createDispatcher({
     limits: { concurrency: limits.concurrencyLimit, pending: limits.pendingLimit },
     async run(job) {
-      const name = factory.slack.channels[job.thread.channel];
+      const name = await projectForTask(job, { channels: factory.slack.channels, pipelines, tasks: createTaskStore(factory.home, factory.taskPrefix) });
       const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (pipeline === undefined) throw new Error(`no project for channel ${job.thread.channel}`);
       return pipeline.taskPipeline.run(job.taskId, job.thread, job.options);
@@ -383,22 +384,24 @@ async function slackCommand(args: string[]): Promise<number> {
       const waiting = listener.queue.pending;
       out(
         `${mention.workflow === undefined ? 'mention' : 'trigger'} ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}${mention.workflow === undefined ? '' : ` (${mention.workflow})`}` +
+          (mention.flags === undefined ? '' : ` [flags: ${mention.flags.map((f) => `/${f}`).join(' ')}]`) +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
       );
       await listener.channel.setStatus?.(mention.thread, 'reported');
     },
     async onMention(mention) {
-      const name = factory.slack.channels[mention.thread.channel];
-      const pipeline = name === undefined ? undefined : pipelines.get(name);
-      if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
-      const result = await pipeline.run(mention.thread, {
+      const outcome = await routeMention(mention, { channels: factory.slack.channels, pipelines, channel: listener.channel }, {
         runTs: mention.messageTs,
         ...(mention.workflow === undefined ? {} : { workflow: mention.workflow }),
         dispatch: submit,
         cancel: (id) => dispatcher.cancel(id),
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       });
-      out(runLine(mention, result));
+      if (outcome.kind === 'refused') {
+        out(`mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} refused — ${outcome.reason}`);
+        return;
+      }
+      out(runLine(mention, outcome.result) + (mention.flags === undefined ? '' : ` → ${outcome.project} (${mention.flags.map((f) => `/${f}`).join(' ')})`));
     },
     async onClick(click) {
       const name = factory.slack.channels[click.thread.channel];

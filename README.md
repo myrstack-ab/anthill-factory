@@ -82,6 +82,17 @@ top-level message in a listed channel, not mentioning the bot, whose text matche
 that rule's workflow (for example `product-debug` in `portal` for `\[Error report`), replying in a
 thread under the message. Edits, bot posts and thread replies never trigger. Restart to load new rules.
 
+### Control flags
+
+A mention can start with control flags, `/name` tokens right after the bot mention, for example
+`@factory /factory debug this thread`. Without a flag the mention is handled as usual. Flags are
+registered in `src/control-flags.ts`; a `/word` that is not at the start or not registered is plain text.
+
+`/factory` handles the mention in the factory's own project (`anthill-factory`) even from another
+project's channel, to debug the factory on real failures. If the factory project is not configured (no
+channel in `slack.channels` maps to it) or not reachable, the bot says so in the thread, and nothing is
+filed or run. See [docs/spec/03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md).
+
 The bot acts only on a mention (or a matching trigger rule) in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.
 
@@ -301,7 +312,8 @@ it when it judges a task that has an open pull request.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
-wrong with the factory (a link to the thread, or "this thread"). The `factory-debug` step copies the
+wrong with the factory (a link to the thread, or "this thread"). From another project's channel, start the
+mention with `/factory` (see Control flags). The `factory-debug` step copies the
 thread and the data files of its tasks and runs, with the factory commit each run executed at, into a work
 package, and a read-only opus agent (with opus reader agents, `Read`, `Glob`, `Grep` and read-only `git`;
 no shell, no Slack) diagnoses the problem against the factory's current code. The bot posts the

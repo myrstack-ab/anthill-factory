@@ -131,6 +131,30 @@ listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither mes
 A failed post is logged (`presence: could not post in <channel> — <reason>`), each post is capped at
 10 s, and start and stop go on normally. A crash or kill posts nothing.
 
+## Control flags in mentions
+
+A mention may start with control flags: `<@bot> /factory debug this`. After the bot mention the parser
+reads zero or more `/name` tokens (name `[A-Za-z][A-Za-z0-9-]*`, case-insensitive) and stops at the first
+token that is not registered. A `/word` later in the text, or one not registered, is ordinary text. A
+mention without a flag takes the normal path, unchanged. The flag must follow the mention, because Slack
+treats a message that starts with `/` as a slash command.
+
+Flags are looked up in a registry (`src/control-flags.ts`, `CONTROL_FLAGS`) that maps a name to a handler.
+A handler receives the mention's target project and the set of projects with a loaded pipeline, and either
+continues with a (possibly changed) target or refuses with a reason. Handlers run in flag order; the first
+refusal stops. A new flag is one more registry entry; the parser and routing do not change. The flags are
+kept on the mention (`Mention.flags`) and in `deferred-mentions.jsonl`.
+
+**`/factory`** handles the mention in the factory project's (`anthill-factory`) context whatever channel it
+came from, so factory-only flows such as `debug` apply; replies stay in the original thread. Tasks it files
+are recorded under `anthill-factory`, and the dispatcher runs every task in the pipeline of the project
+recorded on the task. If the factory project is not configured (no channel in `slack.channels` maps to it)
+or not reachable, the thread gets a failure message, its status is set to `failed`, and no task is created
+or run.
+
+In a thread owned by an interactive session the raw text is relayed and flags are not read. Trigger rule
+messages never mention the bot, so they carry no flags.
+
 ## Trigger rules (`slack.triggers`)
 
 Besides `app_mention`, the listener subscribes to `message` events (bot events `message.channels` and
