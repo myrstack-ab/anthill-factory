@@ -66,13 +66,14 @@ Only one watch may run per factory home. Do not also start `npm run watch` in tm
 |---|---|
 | `~/code/factory/production` | What the service runs. Holds the factory home (`data/`), `.env` and `keys/`, all gitignored and only here. Kept on `main` by the watch; do not edit. |
 | `~/code/factory/development` | Where developers work, branch and open pull requests. No `data/`, `.env` or `keys/`. |
-| `~/code/anthill-factory` | Symlink to `factory/production`: the old path. Keep it: `data/` (run logs, task sessions) holds absolute paths through it. |
 
 Never move or rename `production` while the service runs. Every process keeps the path it
 started with. If that path stops existing, the watch cannot run `git` and logs
-`checkout HEAD is detached` every cycle, and the listener logs `spawn /bin/sh ENOENT`. To move it,
-stop the service (`bootout`), move it, point `WorkingDirectory` in the plist and `APPDIR` in
-`install.sh` at the new path, then run `install.sh` as an admin.
+`git cannot run in the checkout` every cycle (and posts a *not updating* alert to Slack), and the
+listener logs `spawn /bin/sh ENOENT`. To move it, stop the service (`bootout`), move it, point
+`WorkingDirectory` in the plist and `APPDIR` in `install.sh` at the new path, then run
+`install.sh` as an admin. Old run logs under `data/runs/` keep the paths they were written with;
+nothing reads them back.
 
 FileVault is on: after a reboot or power cut the service starts only once someone has unlocked
 the Mac at the login screen.
@@ -177,7 +178,8 @@ unlock screen). Install macOS updates by hand when someone can unlock the Mac af
 |---|---|
 | Factory silent in Slack | `sudo launchctl print system/tech.myrstack.factory` (state, last exit code); `tail -n 50 /Library/Logs/factory/anthill.log /Library/Logs/factory/anthill.err.log` |
 | A merge does not deploy | the log: refused verification (`data/watch/refused/`), or the checkout is not clean on `main` |
-| Log repeats `checkout HEAD is detached` though `git status` shows `main` | the service's working directory no longer exists (checkout moved; see *Checkouts*): restore the old path or reinstall the plist, then restart |
+| Log repeats `git cannot run in the checkout` | the service's working directory no longer exists (checkout moved; see *Checkouts*): reinstall the plist with the new path |
+| Slack says `factory watch: not updating — …` | the checkout is stuck (local commits, uncommitted changes, wrong branch, fetch failing); the message says what to fix. `updating again` follows once it is fixed |
 | sudo asks `factory` for a password | the command differs from the five above, or the rule is missing: `sudo -n launchctl print system/tech.myrstack.factory` |
 | A remote MCP server's tools are missing | sign in again as `factory` (above); a call without a login runs without the server's tools |
 | Nothing runs after a power cut | the Mac waits at the FileVault unlock screen |

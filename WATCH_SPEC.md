@@ -133,9 +133,22 @@ whether or not the update touched `src/web/`. A skipped or refused sha touches n
 
 When `watch.notify` names a Slack channel id and `SLACK_BOT_TOKEN` is set (environment or
 `.env`), the watch posts its notification lines there with `chat.postMessage` (plain `fetch`
-to `https://slack.com/api/chat.postMessage`, no Bolt): updated, refused (with the refused-log
-path), update failed. A failed post is logged and ignored. Without `watch.notify` nothing is
-posted.
+to `https://slack.com/api/chat.postMessage`, no Bolt): updated (noting when the update changed
+`src/watch/`, which runs only after the watch restarts), refused (with the refused-log path),
+update failed. A failed post is logged and ignored. Without `watch.notify` nothing is posted.
+
+**Stuck alerts** (`src/watch/health.ts`). A skip that keeps every later update out until someone
+acts is *blocking*: `git-failed` (git cannot run in the checkout, e.g. its directory is gone),
+`detached`, `no-upstream`, `diverged` (local commits), `dirty`, and `fetch-failed` once it has
+happened `FETCH_FAILURES_BEFORE_ALERT` (3) cycles in a row. Entering a blocking state, or
+switching to another one, posts `not updating — <detail>. To fix: <remedy>.`; staying in it
+posts `still not updating` every 24 h; the first cycle that is not blocked afterwards (up to
+date, updated, refused) posts `updating again`. A failed apply leaves this state alone. A new
+watch process starts with no state, so it alerts again on a checkout that is still stuck.
+
+**Crash alerts.** A listener or web server that crashes `CRASH_LOOP_ALERT` (3) times in a row
+posts once per streak, and posts again when it next becomes ready. When the listener's
+configuration errors make the watch give up (§5), it posts that before exiting.
 
 ## 7. Single instance
 
