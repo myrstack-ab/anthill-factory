@@ -14,6 +14,22 @@ export type ExecFn = (command: string, options: ExecOptions) => Promise<ExecResu
 /** The commands that verify a new sha, run in order in its worktree. */
 export const VERIFY_COMMANDS = ['npm ci', 'npm run typecheck', 'npm test'] as const;
 
+/**
+ * Credentials the watch holds (from the environment or `./.env`) that the verify commands must not
+ * inherit: tests then run as in a fresh checkout, and the code under test cannot use the factory's
+ * GitHub App, Slack or model credentials.
+ */
+export const VERIFY_ENV_REMOVED = [
+  'GITHUB_APP_ID',
+  'GITHUB_APP_PRIVATE_KEY_PATH',
+  'SLACK_BOT_TOKEN',
+  'SLACK_APP_TOKEN',
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+] as const;
+const VERIFY_ENV: Record<string, undefined> = Object.fromEntries(VERIFY_ENV_REMOVED.map((name) => [name, undefined]));
+
 export const GIT_TIMEOUT_MS = 2 * 60_000;
 export const NPM_TIMEOUT_MS = 30 * 60_000;
 /** Lines of a failed command's output repeated in the log line. */
@@ -124,7 +140,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       if (add.exitCode !== 0) return { command: `git worktree add --detach ${path} ${sha}`, output: add.output };
       for (const command of VERIFY_COMMANDS) {
         log(`verify ${shortSha(sha)}: ${command}`);
-        const result = await exec(command, { cwd: path, timeoutMs: npmTimeoutMs });
+        const result = await exec(command, { cwd: path, env: VERIFY_ENV, timeoutMs: npmTimeoutMs });
         if (result.exitCode !== 0) {
           return {
             command,
