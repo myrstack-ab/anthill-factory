@@ -64,7 +64,7 @@ export interface SizeLimits {
   lines: number;
 }
 /** Size limits a flow raises the project's to; a flow not listed keeps the project's. */
-export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { solution: { files: 50, lines: 5000 } };
+export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { 'one-shot': { files: 20, lines: 400 }, solution: { files: 50, lines: 5000 } };
 
 /** The size limits of a flow: the larger of the project's and the flow's, files and lines separately. */
 export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): SizeLimits {
