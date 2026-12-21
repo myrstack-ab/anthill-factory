@@ -84,6 +84,17 @@ top-level message in a listed channel, not mentioning the bot, whose text matche
 that rule's workflow (for example `product-debug` in `portal` for `\[Error report`), replying in a
 thread under the message. Edits, bot posts and thread replies never trigger. Restart to load new rules.
 
+### Control flags
+
+A mention can start with control flags, `/name` tokens right after the bot mention, for example
+`@factory /factory debug this thread`. Without a flag the mention is handled as usual. Flags are
+registered in `src/control-flags.ts`; a `/word` that is not at the start or not registered is plain text.
+
+`/factory` handles the mention in the factory's own project (`anthill-factory`) even from another
+project's channel, to debug the factory on real failures. If the factory project is not configured (no
+channel in `slack.channels` maps to it) or not reachable, the bot says so in the thread, and nothing is
+filed or run. See [docs/spec/03-trigger-and-slack.md](docs/spec/03-trigger-and-slack.md).
+
 The bot acts only on a mention (or a matching trigger rule) in a listed channel. It connects out to Slack over Socket Mode, so
 it needs no public URL.
 
@@ -341,7 +352,8 @@ controller tells you to ask in the factory channel.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
-wrong with the factory (a link to the thread, or "this thread"). The `factory-debug` step copies the
+wrong with the factory (a link to the thread, or "this thread"). From another project's channel, start the
+mention with `/factory` (see Control flags). The `factory-debug` step copies the
 thread and the data files of its tasks and runs, with the factory commit each run executed at, into a work
 package, and a read-only opus agent (with opus reader agents, `Read`, `Glob`, `Grep` and read-only `git`;
 no shell, no Slack) diagnoses the problem against the factory's current code. The bot posts the
@@ -373,6 +385,10 @@ name, and its replies are posted in the thread. While a message waits for its re
 first message of the session says so. While the session is open the top-level message shows
 :speech_balloon: as its status reaction; when the session ends it becomes :white_check_mark:. Only the
 harness sets it, the agent has no tool for reactions. After that the thread works as usual again.
+
+To see or end sessions from anywhere, ask the controller: "which interactive sessions are open?" lists them
+(thread, model, who started it, last activity); "end the session in <thread>" terminates one, and its thread
+gets `Interactive session ended: terminated by <name>`. This needs the Slack listener, not `factory run`.
 
 An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
@@ -411,6 +427,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "close everything up to FAC-15" | The bot lists the exact keys and asks. Close happens only after you confirm ("yes"). |
 | "reopen FAC-12" | Sets a closed task back to `triaged`; it starts nothing. "Resume FAC-12" runs it. |
 | "list the closed tasks" | A status report that includes closed tasks. |
+| "list the open interactive sessions", "end the interactive session in that thread" | Lists the project's open sessions, or terminates the one you name; it is told in its thread. Only under the Slack listener. |
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 

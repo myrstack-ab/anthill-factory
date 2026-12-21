@@ -119,7 +119,7 @@ describe('interactive sessions — launch (FAC-3)', () => {
     assert.equal(second.session?.resume, true);
     assert.equal(second.session?.id, first.session?.id);
     const names = (first.tools ?? []).map((t) => t.name);
-    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'request_update']) {
+    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'list_sessions', 'terminate_session', 'request_update']) {
       assert.ok(names.includes(n), n);
     }
     assert.doesNotMatch(first.system, /slash command(?!s)/i.source === '' ? /x^/ : /\/[a-z]+ command/);
@@ -307,6 +307,81 @@ describe('interactive sessions — restart (FAC-3)', () => {
     assert.equal(r.manager.owns(THREAD), false);
     assert.equal((await readSessionRecords(r.fx.home)).length, 1);
     assert.equal(r.timers.pending, 0);
+  });
+});
+
+describe('interactive sessions — list and terminate (FAC-5)', () => {
+  it('lists the open session with thread, model, last activity, turns and pending', async () => {
+    const r = await rig('session-list');
+    assert.deepEqual(r.manager.list(), []);
+    r.agents.queue('session', answer('hello'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    r.timers.time = 5 * 60_000;
+    const gate = deferred<void>();
+    r.agents.queue('session', async () => {
+      await gate.promise;
+      return answer('later');
+    });
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'more' });
+    r.manager.relay({ thread: THREAD, ts: TS3, user: 'U2', text: 'and more' });
+    const [s] = r.manager.list();
+    assert.deepEqual(s!.thread, THREAD);
+    assert.equal(s!.model, 'sonnet');
+    assert.equal(s!.startedBy, 'U1');
+    assert.equal(s!.turns, 1);
+    assert.equal(s!.busy, true);
+    assert.equal(r.manager.list().length, 1);
+    gate.resolve();
+    await r.manager.idle();
+    const [after] = r.manager.list();
+    assert.equal(after!.lastActivityAt, new Date(5 * 60_000).toISOString());
+    assert.equal(after!.busy, false);
+    assert.equal(after!.pending, 0);
+  });
+
+  it('terminate closes the session, posts the ended message and stops relaying', async () => {
+    const r = await rig('session-terminate');
+    r.agents.queue('session', answer('hello'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.equal(await r.manager.terminate(THREAD, 'Ann'), true);
+    assert.deepEqual(r.manager.list(), []);
+    assert.equal(postTexts(r.fx).at(-1), closedMessage('terminated', 'Ann'));
+    assert.equal(postTexts(r.fx).at(-1), 'Interactive session ended: terminated by Ann');
+    assert.equal(r.manager.owns(THREAD), false);
+    const calls = r.agents.callsTo('session').length;
+    r.manager.relay({ thread: THREAD, ts: '1734251999.000001', user: 'U1', text: 'anyone?' });
+    await r.manager.idle();
+    assert.equal(r.agents.callsTo('session').length, calls);
+    assert.deepEqual(await readdir(join(r.fx.home, 'sessions')), []);
+  });
+
+  it('terminate with a turn in flight returns at once; the ended post follows the turn reply', async () => {
+    const r = await rig('session-terminate-busy');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue('session', async () => {
+      started.resolve();
+      await gate.promise;
+      return answer('the reply');
+    });
+    await r.manager.launch(launchInput());
+    await started.promise;
+    assert.equal(await r.manager.terminate(THREAD, 'Ann'), true);
+    assert.equal(r.manager.owns(THREAD), false);
+    assert.ok(!postTexts(r.fx).includes(closedMessage('terminated', 'Ann')));
+    gate.resolve();
+    await r.manager.idle();
+    await until(() => postTexts(r.fx).includes(closedMessage('terminated', 'Ann')));
+    const texts = postTexts(r.fx);
+    assert.ok(texts.indexOf('the reply') >= 0 && texts.indexOf('the reply') < texts.indexOf(closedMessage('terminated', 'Ann')));
+  });
+
+  it('terminate on a thread with no open session returns false and posts nothing', async () => {
+    const r = await rig('session-terminate-none');
+    assert.equal(await r.manager.terminate(THREAD, 'Ann'), false);
+    assert.deepEqual(postTexts(r.fx), []);
   });
 });
 

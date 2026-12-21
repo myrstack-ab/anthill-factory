@@ -1,4 +1,6 @@
 import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
+import { CONTROL_FLAGS, parseControlFlags } from '../control-flags.js';
+import type { FlagRegistry } from '../control-flags.js';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { App, webApi as slackWebApi } from '@slack/bolt';
@@ -459,6 +461,8 @@ export interface Mention {
   user: string;
   /** Set only when a trigger rule matched: the workflow to run instead of routing. */
   workflow?: RequestType | undefined;
+  /** The registered control flags that led the message, in order; unset when there were none. */
+  flags?: string[] | undefined;
   /** Set only for a `/feedback` request: the message after the flag (may be empty). */
   feedback?: string | undefined;
 }
@@ -482,12 +486,14 @@ export interface MentionEvent {
 }
 
 /** The mention for an event, or `undefined` when the event's channel is not one of `channels`. */
-export function mentionFrom(event: MentionEvent, channels: ReadonlySet<string>): Mention | undefined {
+export function mentionFrom(event: MentionEvent, channels: ReadonlySet<string>, registry: FlagRegistry = CONTROL_FLAGS): Mention | undefined {
   if (!channels.has(event.channel)) return undefined;
+  const { flags } = parseControlFlags(event.text ?? '', registry);
   return {
     thread: { channel: event.channel, threadTs: event.thread_ts ?? event.ts },
     messageTs: event.ts,
     user: event.user ?? 'unknown',
+    ...(flags.length > 0 ? { flags } : {}),
   };
 }
 
@@ -858,6 +864,7 @@ export async function appendDeferredMention(file: string, mention: Mention): Pro
   const line = JSON.stringify({
     thread: mention.thread, messageTs: mention.messageTs, user: mention.user,
     ...(mention.workflow !== undefined ? { workflow: mention.workflow } : {}),
+    ...(mention.flags !== undefined ? { flags: mention.flags } : {}),
     ...(mention.feedback !== undefined ? { feedback: mention.feedback } : {}),
   });
   await appendFile(file, `${line}\n`, 'utf8');
@@ -891,11 +898,13 @@ export function parseDeferredMentions(text: string, log: (line: string) => void)
       log(`slack: deferred mention line ${index + 1} skipped — not a mention: ${line.slice(0, 200)}`);
       return;
     }
+    const rawFlags = (value as { flags?: unknown }).flags;
     mentions.push({
       thread: { channel: value.thread.channel, threadTs: value.thread.threadTs },
       messageTs: value.messageTs,
       user: value.user,
       ...(isRequestType((value as { workflow?: unknown }).workflow) ? { workflow: (value as { workflow: RequestType }).workflow } : {}),
+      ...(Array.isArray(rawFlags) && rawFlags.every((f) => typeof f === 'string') ? { flags: rawFlags as string[] } : {}),
       ...(typeof (value as { feedback?: unknown }).feedback === 'string' ? { feedback: (value as { feedback: string }).feedback } : {}),
     });
   });
