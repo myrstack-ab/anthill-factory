@@ -26,7 +26,12 @@ import { compileTriggers } from './channel/slack.js';
 import { openSlackJournal, slackJournalPath } from './channel/slack-catchup.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
-import { cacheTtlOf, ConfigError, dispatchOf, type FactoryConfig, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
+import { cacheTtlOf, ConfigError, dispatchOf, type FactoryConfig, loadFactoryConfig, loadProjectConfig, overseerSettings, projectConfigPath, remoteMcpOf, stepModel, watchSettings } from './config.js';
+import { createBus } from './bus.js';
+import type { BusEvents } from './bus.js';
+import { createOverseer } from './overseer/overseer.js';
+import type { Overseer } from './overseer/overseer.js';
+import { createNotifier } from './watch/notify.js';
 import type { ProjectConfig } from './config.js';
 import { projectConfigReference } from './config-reference.js';
 import { checkConfigCommand, triggerProblems } from './config-check.js';
@@ -344,6 +349,8 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
   const sessionControl: SessionControl = { list: () => sessions.list(), terminate: (thread, by) => sessions.terminate(thread, by) };
   const pipelines = new Map<string, ThreadPipeline>();
   const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
+  // The internal message bus (FAC-47): a failed task run publishes `job.failed`, the overseer listens.
+  const bus = createBus<BusEvents>({ log: log.error });
   for (const [name, project] of projects) {
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
@@ -352,10 +359,28 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus }));
   }
 
   const logErr = log.error;
+  const overseerConfig = overseerSettings(factory);
+  let overseer: Overseer | undefined;
+  if (overseerConfig.enabled) {
+    overseer = createOverseer({
+      factory,
+      channel: listener.channel,
+      cwd: process.cwd(),
+      contextFor(name) {
+        const context = sessionContexts.get(name);
+        return context === undefined ? undefined : { project: context.project, agents: context.agents, tasks: createTaskStore(factory.home, factory.taskPrefix) };
+      },
+      notify: createNotifier({ channel: overseerConfig.channel ?? watchSettings(factory).notify, token: tokens.botToken, log: logErr }).notify,
+      log: logErr,
+    });
+    const watching = overseer;
+    bus.subscribe('job.failed', (event) => watching.handle(event));
+    out(`overseer: on (model ${stepModel(factory, 'overseer')})`);
+  }
   const limits = dispatchOf(factory);
   const dispatcher = createDispatcher({
     limits: { concurrency: limits.concurrencyLimit, pending: limits.pendingLimit },
@@ -543,6 +568,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
     pollers,
     dispatcher,
     sessions,
+    ...(overseer !== undefined ? { overseer } : {}),
     deferTask: (job) => appendDeferredTask(deferredTasksFile, job),
     deferredTasksFile,
     out,

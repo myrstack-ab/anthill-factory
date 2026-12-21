@@ -866,3 +866,36 @@ describe('SDK runner — abort followed by a structured output (FAC-45)', () => 
     assert.match(reply, /replaces the abort/);
   });
 });
+
+describe('compact (FAC-47)', () => {
+  const compactRequest = () => ({ sessionId: 'sess-1', model: 'sonnet', cwd: dir, system: 'system', transcriptPath: join(dir, 'compact', `${Math.random().toString(36).slice(2)}.jsonl`) });
+  const queryOf = (messages: unknown[], calls: QueryArgs[] = []) =>
+    (async function* (args: QueryArgs) {
+      calls.push(args);
+      for (const m of messages) yield m;
+    }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+
+  it('resumes the session with /compact and is ok on a compact boundary', async () => {
+    const calls: QueryArgs[] = [];
+    const runner = createSdkAgentRunner({ stepTimeoutMs: 60_000, env: {}, query: queryOf([{ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 9 } }, { type: 'result', subtype: 'success' }], calls) });
+    assert.deepEqual(await runner.compact?.(compactRequest()), { kind: 'ok' });
+    assert.equal(calls[0]?.prompt, '/compact');
+    assert.equal(calls[0]?.options?.resume, 'sess-1');
+    assert.equal(calls[0]?.options?.persistSession, true);
+  });
+
+  it('is unavailable without a boundary, on an error result or on a throw', async () => {
+    const none = createSdkAgentRunner({ stepTimeoutMs: 60_000, env: {}, query: queryOf([{ type: 'result', subtype: 'success' }]) });
+    assert.equal((await none.compact?.(compactRequest()))?.kind, 'unavailable');
+    const bad = createSdkAgentRunner({ stepTimeoutMs: 60_000, env: {}, query: queryOf([{ type: 'result', subtype: 'error_during_execution' }]) });
+    assert.equal((await bad.compact?.(compactRequest()))?.kind, 'unavailable');
+    const boom = createSdkAgentRunner({
+      stepTimeoutMs: 60_000,
+      env: {},
+      query: (async function* () {
+        throw new Error('no slash command');
+      }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>,
+    });
+    assert.equal((await boom.compact?.(compactRequest()))?.kind, 'unavailable');
+  });
+});

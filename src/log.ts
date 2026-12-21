@@ -2,11 +2,14 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
-/** A simple line logger. Both methods append `<ISO time> <line>` to the factory log file. */
+/** A simple line logger. `info` appends `<ISO time> <line>` to the factory log file, `error` appends `<ISO time> ERROR <line>`. */
 export interface Logger {
   info(line: string): void;
   error(line: string): void;
 }
+
+/** The marker `Logger.error` puts after the time, so error lines can be told from info lines (FAC-47). */
+export const ERROR_MARK = 'ERROR';
 
 export const LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -76,8 +79,8 @@ export async function openFactoryLog(home: string, options: { now?: () => Date }
   mkdirSync(join(home, 'logs'), { recursive: true });
   writeFileSync(file, '');
   let warned = false;
-  const write = (line: string): void => {
-    const text = `${now().toISOString()} ${line}\n`;
+  const write = (line: string, level = ''): void => {
+    const text = `${now().toISOString()} ${level}${line}\n`;
     try {
       appendFileSync(file, text);
     } catch (err) {
@@ -88,7 +91,7 @@ export async function openFactoryLog(home: string, options: { now?: () => Date }
       process.stderr.write(text);
     }
   };
-  return { info: (line) => write(line), error: (line) => write(line) };
+  return { info: (line) => write(line), error: (line) => write(line, `${ERROR_MARK} `) };
 }
 
 /** Writes uncaught errors and unhandled rejections to the log, without changing Node's crash handling. */

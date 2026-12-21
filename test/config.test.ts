@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, overseerSettings, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -374,7 +374,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet', overseer: 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
@@ -637,5 +637,25 @@ describe('project mcp: servers per workflow (FAC-37)', () => {
     await assertInvalid(loadProjectConfig(bad, factory), 'mcp.solution');
     const good = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [paper]\n`);
     assert.deepEqual((await loadProjectConfig(good, factory)).mcp, { solution: ['paper'] });
+  });
+});
+
+describe('overseer settings (FAC-47)', () => {
+  it('default to the sonnet model, enabled, a 200k-token compaction threshold and a 20000-character journal', async () => {
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', FACTORY_YML));
+    assert.equal(stepModel(config, 'overseer'), 'sonnet');
+    assert.deepEqual(overseerSettings(config), { enabled: true, compactTokens: 200_000, journalChars: 20_000 });
+  });
+
+  it('are read from models.overseer and the overseer block', async () => {
+    const yml = FACTORY_YML.replace('models:                # model per agent step\n', 'models:\n  overseer: opus\n') + 'overseer:\n  enabled: false\n  compact-tokens: 50000\n  journal-chars: 5000\n  channel: C0999\n';
+    const config = await loadFactoryConfig(await writeConfig('factory.yml', yml));
+    assert.equal(stepModel(config, 'overseer'), 'opus');
+    assert.deepEqual(overseerSettings(config), { enabled: false, compactTokens: 50_000, journalChars: 5000, channel: 'C0999' });
+  });
+
+  it('rejects a compaction threshold below 20000 tokens', async () => {
+    const file = await writeConfig('factory.yml', `${FACTORY_YML}overseer:\n  compact-tokens: 100\n`);
+    await assertInvalid(loadFactoryConfig(file), 'overseer.compact-tokens');
   });
 });
