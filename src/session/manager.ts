@@ -27,7 +27,7 @@ export const SESSION_IDLE_MS = 30 * 60_000;
 /** The reactions on the top-level message that close the session. */
 export const STOP_REACTIONS: readonly string[] = ['octagonal_sign'];
 
-export type CloseReason = 'asked' | 'idle' | 'stop-sign';
+export type CloseReason = 'asked' | 'idle' | 'stop-sign' | 'terminated';
 
 export interface LaunchInput {
   thread: ThreadRef;
@@ -42,7 +42,28 @@ export interface SessionLauncher {
   launch(input: LaunchInput): Promise<boolean>;
 }
 
-export interface SessionManager extends SessionLauncher {
+export interface SessionSummary {
+  thread: ThreadRef;
+  project: string;
+  model: string;
+  startedBy: string;
+  startedAt: string;
+  lastActivityAt: string;
+  turns: number;
+  /** Relayed messages not yet given to the agent. */
+  pending: number;
+  /** A turn is in flight. */
+  busy: boolean;
+}
+
+export interface SessionControl {
+  /** The open sessions, oldest first. */
+  list(): SessionSummary[];
+  /** Ends the open session in `thread`; false (and nothing changes) when none is open there. */
+  terminate(thread: ThreadRef, by: string): Promise<boolean>;
+}
+
+export interface SessionManager extends SessionLauncher, SessionControl {
   owns(thread: ThreadRef): boolean;
   /** Hands a thread message to the session of its thread. Never throws. */
   relay(message: { thread: ThreadRef; ts: string; user: string; text: string }): void;
@@ -96,6 +117,8 @@ export function closedMessage(reason: CloseReason, by?: string): string {
       return 'Interactive session ended: no messages for 30 minutes';
     case 'stop-sign':
       return `Interactive session ended: :octagonal_sign: reaction by ${by ?? 'someone'}`;
+    case 'terminated':
+      return `Interactive session ended: terminated by ${by ?? 'the controller'}`;
   }
 }
 
@@ -237,6 +260,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       model: record.model,
       session: { id: record.sdkSessionId, resume: record.turns > 0 },
       tools: createSessionTools(ctx, session, {
+        sessions: manager,
         ...(deps.shutdown !== undefined ? { shutdown: deps.shutdown } : {}),
         ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}),
         ...(deps.importIssue !== undefined ? { importIssue: deps.importIssue } : {}),
@@ -382,6 +406,39 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       markClosed(live);
       await live.running;
       await finalize(live, reason, by);
+    },
+
+    list() {
+      return [...lives.values()]
+        .filter((l) => !l.closed)
+        .map((l) => ({
+          thread: { channel: l.record.thread.channel, threadTs: l.record.thread.threadTs },
+          project: l.record.project,
+          model: l.record.model,
+          startedBy: l.record.startedBy,
+          startedAt: l.record.startedAt,
+          lastActivityAt: l.record.lastActivityAt,
+          turns: l.record.turns,
+          pending: l.record.pending.length,
+          busy: l.running !== undefined,
+        }))
+        .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    },
+
+    async terminate(thread, by) {
+      const live = lives.get(keyOf(thread));
+      if (live === undefined || live.closed) return false;
+      markClosed(live);
+      const finish = async (): Promise<void> => {
+        await live.running;
+        await finalize(live, 'terminated', by);
+      };
+      if (live.running === undefined) {
+        await finish();
+      } else {
+        finish().catch((err) => log(`session ${keyOf(thread)}: terminate failed — ${err instanceof Error ? err.message : String(err)}`));
+      }
+      return true;
     },
 
     async restore() {

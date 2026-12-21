@@ -21,7 +21,7 @@ import { createFactoryDebugStep } from '../steps/factory-debug.js';
 import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createInteractiveStep } from '../steps/interactive.js';
-import type { SessionLauncher } from '../session/manager.js';
+import type { SessionControl, SessionLauncher } from '../session/manager.js';
 import { existingTasksOf, extractStep } from '../steps/extract.js';
 import { triggerMessage } from '../steps/mention.js';
 import type { ThreadArtifact } from '../steps/read-thread.js';
@@ -41,11 +41,12 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * investigate, factory-debug, product-debug, session. The controller handles every mention first and
  * sets the request type of the follow-on; `SEQUENCES` picks which of the later steps that type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher; sessionControl?: SessionControl } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [readThreadStep, createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
+    ...(options.sessionControl !== undefined ? { sessions: options.sessionControl } : {}),
     ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
   }), extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
