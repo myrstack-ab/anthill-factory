@@ -40,10 +40,15 @@ The factory ran the project's test command on the base commit with only the chan
 
 {{prove}}
 
+## Config check
+In the config-change flow the factory itself committed the change and ran the config check (the same check as `npm run check-config`, spec §8) on the worktree's config. Its result is below; in other flows it says there is none.
+
+{{configCheck}}
+
 ## How to judge each criterion
 Return one entry per criterion, with its number `n`:
 
-- Method `test`: `met` only when a test in the diff demonstrates the outcome and the gates show the test command passing. `evidence` is the test's name (and file). A test that asserts nothing relevant, or would pass without the change, is `not-met`.
+- Method `test`: `met` only when a test in the diff demonstrates the outcome and the gates show the test command passing. `evidence` is the test's name (and file). Exception: in a flow without a prove step (config-change) a `test` criterion about config validation is `met` when the config check result shows `passed: true` with the file listed; the evidence is the config check result. A test that asserts nothing relevant, or would pass without the change, is `not-met`.
 - Method `inspect`: `met` only when the diff itself shows the outcome. `evidence` is `file:line` in the changed code.
 - Method `human`: the verdict is always `cannot-tell`. `manualSteps` tells a person exactly how to check it: where to go, what to do, what to expect. `evidence` names the changed code involved.
 

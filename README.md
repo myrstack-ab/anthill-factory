@@ -336,7 +336,7 @@ reconfigure a project ("reconfigure portal: lint with `npm run lint`") and the c
 with that flow. After the survey, a Sonnet agent (`models.configure`) changes the project's
 `projects/<name>.yml` and nothing else, working from the generated project config reference in its prompt (it must not invent keys or values); the harness then runs the config check above and sends the run
 back to the agent with the problems (at most `limits.rewinds` times). The usual gates, review and pull
-request follow; this is the only flow that may change `projects/*.yml`. In another project's channel the
+request follow (review receives the `config-check` result as its evidence that the config validates); this is the only flow that may change `projects/*.yml`. In another project's channel the
 controller tells you to ask in the factory channel.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other

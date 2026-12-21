@@ -194,6 +194,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         diff: dataBlock('diff', 'diff --git a/x b/x'),
         gates: dataBlock('gates', '[]'),
         prove: dataBlock('prove', '{}'),
+        configCheck: 'none',
         references: 'None.',
       },
     };
