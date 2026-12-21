@@ -22,8 +22,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **A plain re-run starts over.** A later mention or `factory retry` of a
   `blocked` task judges it again, also when it was forced, and builds from the
   base branch. To continue from the last run's code, ask the Controller again.
-- **`done` is not set on merge.** Nothing tracks a merge (a merge by the PR review gate, §16, included: the task stays `validation`), so a task held by `after` (§4.6)
-  starts when a person names it (*go FAC-32*), unless its prerequisites were set `done` by hand.
+- **`done` is set on merge only with `pr-watch`.** With the `pr-watch` block (§15) a merge, also one by the PR review gate (§16), sets the task `done` at the next poll. Without it, and for a merge older than the last 100 merged pull requests, the task stays `validation`. A task held by `after` (§4.6)
+  still starts only when a person names it (*go FAC-32*).
 - **A stop reaches a run in another process at its next step.** A controller stop interrupts an agent call at once only when the run is in the listener process; a run started by `factory retry` or `factory run` ends at its next step boundary.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
@@ -36,7 +36,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   crash loses the queue (task files remain; mention again). If every ongoing
   job waits for input nothing starts: a deadlock until someone answers.
 - **Pull request follow-up.** CI and conflicts are watched only when the project turns on `pr-watch`
-  (§15). Nothing tracks the merge: a task stays `validation` until a person changes it.
+  (§15). With `pr-watch` a merge sets `done` at the next poll; otherwise a task stays `validation` until a person changes it.
 - **GitHub issues intake.** It polls: an issue is picked up at the next poll, up to
   `interval-minutes` after it gets the label, and a poll reads at most 100 issues. Edits to an issue after
   import are ignored. The GitHub CLI login of the host needs rights to create labels, edit and comment on issues.
