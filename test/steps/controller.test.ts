@@ -21,6 +21,7 @@ import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/wor
 import { stepModel } from '../../src/config.js';
 import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
+import { fakeReview } from '../pr-review/fake.js';
 
 const fixtures: Fixture[] = [];
 after(async () => {
@@ -61,6 +62,24 @@ const fileOf = (r: Rig): Promise<string> => readFile(join(r.fx.home, 'tasks', 'F
 
 /** A decision that completes the fixture's task, which has criteria but no flow and no sketch. */
 const WHOLE = { reason: 'The person asked for it.', flow: 'solution', sketch: 'none' };
+
+describe('controller — review_pull_request (FAC-32)', () => {
+  it('merges an eligible PR through the gate and refuses a foreign repository', async () => {
+    const r = await rig('ctl-review-pr');
+    const { gh, calls } = fakeReview();
+    const tools = createControllerTools(r.ctx, r.session, { prReview: gh });
+    const tool = tools.find((t) => t.name === 'review_pull_request')!;
+    const run = async (pr: string) => (await tool.handler({ pr }, {})) as { content: { text: string }[]; isError?: boolean };
+    const merged = await run('#7');
+    assert.equal(merged.isError, undefined);
+    assert.equal(JSON.parse(merged.content[0]!.text).outcome, 'merged');
+    assert.deepEqual(calls, ['read', 'approve', 'merge abc']);
+    assert.ok(r.session.updates.some((u) => u.includes('merged')));
+    const foreign = await run('https://github.com/other/repo/pull/7');
+    assert.equal(foreign.isError, true);
+    assert.deepEqual(calls, ['read', 'approve', 'merge abc']);
+  });
+});
 
 describe('controller — get_task (FAC-14)', () => {
   it('returns the filed task, also for a lower-case key', async () => {
@@ -346,7 +365,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
     assert.deepEqual(
       (request.tools as SdkTool[]).map((t) => t.name),
-      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'file_task'],
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'file_task'],
     );
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });

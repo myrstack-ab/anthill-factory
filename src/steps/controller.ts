@@ -6,7 +6,9 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
 import type { AgentCall } from '../agents/prompt.js';
-import { createPullRequestStatusReader } from '../git/github.js';
+import { createPrReviewGitHub, createPullRequestStatusReader } from '../git/github.js';
+import { reviewPullRequest } from '../pr-review/gate.js';
+import type { PrReviewGitHub } from '../pr-review/gate.js';
 import { getIssue } from '../git/issues.js';
 import type { GithubIssue } from '../git/issues.js';
 import { isFactoryProject, requestTypesFor } from '../factory-project.js';
@@ -254,6 +256,16 @@ export interface ControllerOptions {
   importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   /** Reads one GitHub issue of the project's repository for `read_github_issue`; default `getIssue`. Tests pass a fake. */
   readIssue?: (repo: string, number: number) => Promise<GithubIssue>;
+  /** The PR review gate's GitHub port (FAC-32); default the GitHub CLI. Tests pass a fake. */
+  prReview?: PrReviewGitHub;
+}
+
+/** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
+export function parsePullRequestRef(raw: string, repo: string): string | { error: string } {
+  const m = /^(?:https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/|#?)(\d+)\/?$/i.exec(raw.trim());
+  if (m === null) return { error: `not a pull request: ${raw} (expected 7, #7 or a pull request URL)` };
+  if (m[1] !== undefined && m[1].toLowerCase() !== repo.toLowerCase()) return { error: `${m[1]} is not this project's repository (${repo})` };
+  return m[2] ?? '';
 }
 
 /** The issue number `raw` names in `repo` (`7`, `#7`, `owner/repo#7` or an issue URL), or the error text. Pure. */
@@ -286,7 +298,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The thirteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `shutdown_factory`. */
+/** The thirteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -618,6 +630,24 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const reviewPullRequestTool = tool(
+    'review_pull_request',
+    "Runs the deterministic PR review gate on one pull request of this project's repository: if the project's auto-merge rules allow it, it is approved and squash-merged; otherwise it is left untouched. No judgement is involved. Input: the pull request number, #number or the pull request URL. Call it only when a person asks to review, auto-merge or merge a pull request.",
+    { pr: z.string() },
+    async (args: { pr: string }) => {
+      const ref = parsePullRequestRef(args.pr, ctx.project.repo);
+      if (typeof ref !== 'string') return fail(ref.error);
+      let result;
+      try {
+        result = await reviewPullRequest(options.prReview ?? createPrReviewGitHub(), ctx.project, ref);
+      } catch (err) {
+        return fail(`could not review ${ref}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      session.updates.push(`pull request ${result.url ?? ref}: ${result.outcome}${result.reasons.length > 0 ? ` — ${result.reasons.join('; ')}` : ''}`);
+      return ok(JSON.stringify(result));
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -759,7 +789,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, shutdownFactory] as unknown as SdkTool[];
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory] as unknown as SdkTool[];
 }
 
 /**

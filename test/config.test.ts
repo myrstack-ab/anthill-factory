@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -493,6 +493,40 @@ describe('pr-watch (FAC-8)', () => {
     await assertInvalid(load('pr-watch:\n  max-invocations: 0\n'), 'pr-watch.max-invocations');
     await assertInvalid(load('pr-watch:\n  green:\n    enabled: true\n    workflow: merge\n'), 'pr-watch.green.workflow');
     await assertInvalid(load('pr-watch:\n  conflict:\n    instructions: x\n'), 'pr-watch.conflict.enabled');
+  });
+
+  it('allows the pr-review workflow on green only (FAC-32)', async () => {
+    const config = await load('pr-watch:\n  green:\n    enabled: true\n    workflow: pr-review\n');
+    assert.equal(config.prWatch?.triggers.green?.workflow, 'pr-review');
+    assert.equal((await load('pr-watch:\n  green:\n    enabled: true\n')).prWatch?.triggers.green?.workflow, 'notify');
+    await assertInvalid(load('pr-watch:\n  conflict:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.conflict.workflow');
+    await assertInvalid(load('pr-watch:\n  checks-failed:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.checks-failed.workflow');
+  });
+});
+
+describe('pull-requests (FAC-32)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+  const block = (mode: string, rules = '[docs-only]') => `pull-requests:\n  auto-merge:\n    mode: ${mode}\n    rules: ${rules}\n`;
+
+  it('loads unchanged without the block, with the default settings', async () => {
+    const config = await load('');
+    assert.equal('pullRequests' in config, false);
+    assert.deepEqual(autoMergeSettings(config), { mode: 'explicit_approve', rules: ['docs-only'] });
+  });
+
+  it('accepts both modes with valid rules', async () => {
+    for (const mode of ['explicit_approve', 'explicit_deny'] as const) {
+      assert.deepEqual((await load(block(mode))).pullRequests, { autoMerge: { mode, rules: ['docs-only'] } });
+    }
+  });
+
+  it('rejects a bad mode, an unknown rule, an empty rules list and an unknown key', async () => {
+    await assertInvalid(load(block('always')), 'pull-requests.auto-merge.mode');
+    await assertInvalid(load(block('explicit_approve', '[code-only]')), 'pull-requests.auto-merge.rules');
+    await assertInvalid(load(block('explicit_deny', '[]')), 'pull-requests.auto-merge.rules');
+    await assertInvalid(load('pull-requests:\n  listener: true\n'), 'pull-requests');
   });
 });
 
