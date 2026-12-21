@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ThreadRef } from '../../src/channel/channel.js';
-import { clickFrom, reactionFrom, compileTriggers, triggerFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
+import { appendDeferredMention, parseDeferredMentions, mentionFrom, clickFrom, reactionFrom, compileTriggers, triggerFrom, createMentionIntake, createMentionQueue, createSlackChannel, neutraliseSlackText, REPLIES_PAGE_SIZE, restoreMentions } from '../../src/channel/slack.js';
 import type { MessageEvent, SlackWebApi } from '../../src/channel/slack.js';
 import { taskEndingMessage } from '../../src/pipeline/task.js';
 
@@ -720,5 +720,27 @@ describe('Slack intake — interactive sessions (FAC-3)', () => {
     assert.equal(await channel.userName?.('U1'), 'ann');
     assert.equal(await channel.userName?.('U2'), 'Bob B');
     assert.equal(await channel.userName?.('U3'), 'U3');
+  });
+});
+
+describe('mention control flags', () => {
+  const channels = new Set([THREAD.channel]);
+  it('mentionFrom sets flags only for a leading /factory', () => {
+    const base = { channel: THREAD.channel, ts: '1.2', user: 'U2' };
+    assert.deepEqual(mentionFrom({ ...base, text: '<@UBOT> /factory debug' }, channels)?.flags, ['factory']);
+    assert.equal(mentionFrom({ ...base, text: '<@UBOT> debug' }, channels)?.flags, undefined);
+  });
+  it('deferred mentions round-trip flags and old lines still parse', async () => {
+    const { mkdtemp } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const file = join(await mkdtemp(join(tmpdir(), 'flags-')), 'd.jsonl');
+    const m = { thread: THREAD, messageTs: '1.2', user: 'U2', flags: ['factory'] };
+    await appendDeferredMention(file, m);
+    const { readFile } = await import('node:fs/promises');
+    const text = await readFile(file, 'utf8');
+    assert.deepEqual(parseDeferredMentions(text, () => undefined), [m]);
+    const old = JSON.stringify({ thread: THREAD, messageTs: '1.3', user: 'U2' });
+    assert.deepEqual(parseDeferredMentions(old, () => undefined), [{ thread: THREAD, messageTs: '1.3', user: 'U2' }]);
   });
 });

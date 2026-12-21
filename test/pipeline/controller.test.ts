@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import type { PullRequestStatus } from '../../src/git/github.js';
 
+import { createSessionManager } from '../../src/session/manager.js';
 import { createTaskPipeline } from '../../src/pipeline/task.js';
 import { createThreadPipeline } from '../../src/pipeline/thread.js';
 import type { ThreadRunResult } from '../../src/pipeline/thread.js';
@@ -21,6 +22,7 @@ import {
   dataBlocks,
   DEFAULT_CRITERIA,
   extracted,
+  factoryConfig,
   fakePullRequest,
   followOn,
   fakeProject,
@@ -741,5 +743,31 @@ describe('controller request — closing (FAC-31)', () => {
     assert.equal(task.status, 'discarded');
     assert.ok(logTexts(task).some((l) => l === 'controller: closed — duplicate, asked by U2'));
     assert.ok(postTexts(fx).some((p) => p.includes('- Changed FAC-1: closed (was triaged)')));
+  });
+});
+
+describe('controller request — interactive sessions (FAC-5)', () => {
+  it('lists and terminates an open session through the thread pipeline', async () => {
+    const { fx, agents } = await afterDeclined('ctl-sessions', 'unused');
+    const sessionThread = { channel: THREAD.channel, threadTs: '1734251999.000009' };
+    const manager = createSessionManager({
+      factory: factoryConfig(fx),
+      channel: fx.channel,
+      contextFor: () => ({ project: fakeProject(), agents, tasks: fx.tasks }),
+      timers: { now: () => 0, setTimeout: () => 0, clearTimeout: () => {} },
+      cwd: fx.root,
+      log: () => {},
+    });
+    agents.queue('session', okResult({ reply: 'hi', close: false }));
+    await manager.launch({ thread: sessionThread, model: 'sonnet', requestedBy: 'U1', firstMessage: { ts: sessionThread.threadTs, user: 'U1', text: 'start' } });
+    await manager.idle();
+    const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents), sessionControl: manager });
+    agents
+      .queue('controller', controlling([['list_sessions', {}], ['terminate_session', { channel: sessionThread.channel, threadTs: sessionThread.threadTs }]], 'Ended it.'));
+    await writeThread(fx, [{ ts: OTHER.threadTs, user: 'U2', text: 'end the interactive session' }]);
+    const result = await pipeline.run(OTHER, { runTs: OTHER.threadTs });
+    assert.equal(result.harnessError, false, JSON.stringify(result));
+    assert.equal(manager.owns(sessionThread), false);
+    assert.ok(fx.channel.posts.some((p) => p.thread.threadTs === sessionThread.threadTs && p.text.startsWith('Interactive session ended: terminated by')));
   });
 });

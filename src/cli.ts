@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createSessionManager } from './session/manager.js';
-import type { SessionLauncher } from './session/manager.js';
+import type { SessionControl, SessionLauncher } from './session/manager.js';
 import type { AgentRunner } from './types.js';
 import { createConsoleChannel } from './channel/console.js';
 import {
@@ -38,6 +38,7 @@ import { checkConfigCommand, triggerProblems } from './config-check.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
+import { projectForTask, routeMention } from './pipeline/mention-route.js';
 import { createTaskStore } from './tasks/store.js';
 import { storeFeedbackReport } from './feedback/report.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
@@ -345,6 +346,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
 
   // Interactive sessions (FACTORY_SPEC §4.7): the manager is built after the dispatcher, the pipelines launch through it.
   const sessionLauncher: SessionLauncher = { launch: (input) => sessions.launch(input) };
+  const sessionControl: SessionControl = { list: () => sessions.list(), terminate: (thread, by) => sessions.terminate(thread, by) };
   const pipelines = new Map<string, ThreadPipeline>();
   const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
   // The internal message bus (FAC-47): a failed task run publishes `job.failed`, the overseer listens.
@@ -357,7 +359,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, bus }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus }));
   }
 
   const logErr = log.error;
@@ -383,7 +385,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
   const dispatcher = createDispatcher({
     limits: { concurrency: limits.concurrencyLimit, pending: limits.pendingLimit },
     async run(job) {
-      const name = factory.slack.channels[job.thread.channel];
+      const name = await projectForTask(job, { channels: factory.slack.channels, pipelines, tasks: createTaskStore(factory.home, factory.taskPrefix) });
       const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (pipeline === undefined) throw new Error(`no project for channel ${job.thread.channel}`);
       return pipeline.taskPipeline.run(job.taskId, job.thread, job.options);
@@ -442,14 +444,14 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       }
       out(
         `${mention.workflow === undefined ? 'mention' : 'trigger'} ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}${mention.workflow === undefined ? '' : ` (${mention.workflow})`}` +
+          (mention.flags === undefined ? '' : ` [flags: ${mention.flags.map((f) => `/${f}`).join(' ')}]`) +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
       );
       await listener.channel.setStatus?.(mention.thread, 'reported');
     },
     async onMention(mention) {
-      const name = factory.slack.channels[mention.thread.channel];
-      const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (mention.feedback !== undefined) {
+        const name = factory.slack.channels[mention.thread.channel];
         const report = await storeFeedbackReport({
           home: factory.home,
           tasks: createTaskStore(factory.home, factory.taskPrefix),
@@ -468,15 +470,18 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
         out(`feedback stored ${report.dir} (${report.errors.length} error(s))`);
         return;
       }
-      if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
-      const result = await pipeline.run(mention.thread, {
+      const outcome = await routeMention(mention, { channels: factory.slack.channels, pipelines, channel: listener.channel }, {
         runTs: mention.messageTs,
         ...(mention.workflow === undefined ? {} : { workflow: mention.workflow }),
         dispatch: submit,
         cancel: (id) => dispatcher.cancel(id),
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       });
-      out(runLine(mention, result));
+      if (outcome.kind === 'refused') {
+        out(`mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} refused — ${outcome.reason}`);
+        return;
+      }
+      out(runLine(mention, outcome.result) + (mention.flags === undefined ? '' : ` → ${outcome.project} (${mention.flags.map((f) => `/${f}`).join(' ')})`));
     },
     async onClick(click) {
       const name = factory.slack.channels[click.thread.channel];
