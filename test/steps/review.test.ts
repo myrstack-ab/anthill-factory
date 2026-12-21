@@ -1,8 +1,10 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ReviewArtifact } from '../../src/report.js';
-import { reviewFailures, reviewSchema } from '../../src/steps/review.js';
+import { NO_PROOF_NOTE, reviewFailures, reviewSchema, reviewStep } from '../../src/steps/review.js';
+import { addWorkspace, applyChange, GOOD_CHANGE, makeFixture, newRun, okResult, scriptedAgents } from '../fixture.js';
+import type { Fixture } from '../fixture.js';
 import type { Criterion } from '../../src/types.js';
 
 const ACCEPTANCE: Criterion[] = [
@@ -130,5 +132,53 @@ describe('reviewSchema — the review output (spec §7.4)', () => {
   it('rejects a scope finding without the blocking flag', () => {
     const parsed = reviewSchema.safeParse({ criteria: [], scopeFindings: [{ text: 'x' }], summary: '' });
     assert.equal(parsed.success, false);
+  });
+});
+
+describe('review step without a prove step (FAC-40)', () => {
+  let fx: Fixture;
+  before(async () => {
+    fx = await makeFixture('review-flow');
+  });
+  after(async () => {
+    await fx.cleanup();
+  });
+
+  async function runReview(flow: 'config-change' | 'one-shot', withProve: boolean, verdict: 'met' | 'not-met') {
+    const ctx = await newRun(fx, { flow });
+    const workspace = await addWorkspace(fx, ctx);
+    await applyChange(workspace.path, GOOD_CHANGE);
+    await ctx.run.write('gates', [{ name: 'test', passed: true }]);
+    if (withProve) await ctx.run.write('prove', { ran: true, redExitCode: 1, tail: 'PROVE-TAIL-77' });
+    const agents = scriptedAgents().queue(
+      'review',
+      okResult({
+        criteria: ctx.task.acceptance.map((c) => ({ n: c.n, verdict, evidence: 'e' })),
+        scopeFindings: [],
+        summary: 's',
+      }),
+    );
+    ctx.agents = agents;
+    const result = await reviewStep.run(ctx);
+    return { result, prompt: agents.callsTo('review')[0]!.prompt };
+  }
+
+  it('config-change: continues with no prove artifact and says there is no proof', async () => {
+    const { result, prompt } = await runReview('config-change', false, 'met');
+    assert.deepEqual(result, { kind: 'continue' });
+    assert.ok(prompt.includes(NO_PROOF_NOTE), prompt);
+    assert.ok(!prompt.includes('"ran"'), prompt);
+  });
+
+  it('config-change: a failed review rewinds to configure', async () => {
+    const { result } = await runReview('config-change', false, 'not-met');
+    assert.equal(result.kind, 'rewind');
+    if (result.kind === 'rewind') assert.equal(result.to, 'configure');
+  });
+
+  it('a flow with a prove step still renders the prove artifact', async () => {
+    const { prompt } = await runReview('one-shot', true, 'met');
+    assert.ok(prompt.includes('PROVE-TAIL-77'), prompt);
+    assert.ok(!prompt.includes(NO_PROOF_NOTE), prompt);
   });
 });

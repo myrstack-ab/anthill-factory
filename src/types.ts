@@ -50,6 +50,10 @@ export const CONFIG_CHANGE_PATHS = ['projects/*.yml'] as const;
 export function implementerOf(flow: FlowName | undefined): 'implement' | 'configure' {
   return flow === 'config-change' ? 'configure' : 'implement';
 }
+/** Whether a flow (a task with none recorded runs `solution`) has the named step. */
+export function flowHasStep(flow: FlowName | undefined, step: string): boolean {
+  return FLOWS[flow ?? 'solution'].includes(step);
+}
 /** How often a failed check sends a revision back to `revise` (FAC-24). */
 export const REVISION_ROUNDS = 2;
 /** The flow of a task with none recorded. */

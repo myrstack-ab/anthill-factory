@@ -16,7 +16,7 @@ import type { TaskStore } from '../src/tasks/store.js';
 import type { PipelineDeps } from '../src/pipeline/task.js';
 import type { ReviewArtifact } from '../src/report.js';
 import type { ExtractedRequest } from '../src/steps/extract.js';
-import type { AgentActivity, AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, SketchPlan, Task } from '../src/types.js';
+import type { AgentActivity, AgentRequest, AgentResult, AgentRunner, CriterionMethod, FlowName, RunContext, SketchPlan, Task } from '../src/types.js';
 import { parseSpecSlot, renderSpecSlot } from '../src/work/slots.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
@@ -270,6 +270,8 @@ export interface NewRunOptions {
   criteria?: { method: CriterionMethod; text: string }[];
   /** Start another run of this existing task instead of creating a task. */
   taskId?: string;
+  /** The flow recorded on the created task. */
+  flow?: FlowName;
 }
 
 export type TaskRunContext = RunContext & { task: Task };
@@ -297,6 +299,7 @@ export async function newRun(fx: Fixture, options: NewRunOptions = {}): Promise<
       source: 'slack:C0123ABCD/1734251000.001200/1734251033.004500',
       description: 'The greeting should address the whole world.',
       status: 'triaged',
+      ...(options.flow !== undefined ? { flow: options.flow } : {}),
     });
     task = await fx.tasks.setAcceptance(created.id, options.criteria ?? DEFAULT_CRITERIA);
   }

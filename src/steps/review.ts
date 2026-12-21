@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { diffFromBase } from '../git/workspace.js';
 import type { ReviewArtifact } from '../report.js';
-import { implementerOf } from '../types.js';
+import { flowHasStep, implementerOf } from '../types.js';
 import type { Criterion, RunContext, Step, StepResult } from '../types.js';
 import { requireTaskAndWorkspace } from './gates.js';
 import { buildReferences } from './references.js';
@@ -26,6 +26,9 @@ export type ReviewOutput = z.infer<typeof reviewSchema>;
 
 /** The diff handed to the reviewer is cut at this many characters; the reviewer can read the files themselves. */
 export const MAX_DIFF_CHARS = 150_000;
+
+/** What the review prompt says in place of the proof in a flow without a prove step. */
+export const NO_PROOF_NOTE = 'No red/green proof: this flow has no prove step (config-change).';
 
 /**
  * What keeps a review from passing (spec §7.4): every `test` and `inspect`
@@ -61,7 +64,8 @@ export const reviewStep: Step = {
   async run(ctx: RunContext): Promise<StepResult> {
     const { task, workspace } = await requireTaskAndWorkspace(ctx, 'review');
     const gates = await ctx.run.read<GatesArtifact>('gates');
-    const prove = await ctx.run.read<ProveArtifact>('prove');
+    // A flow without a prove step (config-change) has no proof to read.
+    const prove = flowHasStep(ctx.task?.flow, 'prove') ? await ctx.run.read<ProveArtifact>('prove') : undefined;
     const references = await buildReferences(ctx);
 
     let diff = await diffFromBase(workspace.path, workspace.baseSha);
@@ -82,7 +86,7 @@ export const reviewStep: Step = {
         references: references.text,
         diff: dataBlock('diff', diff),
         gates: dataBlock('gates', JSON.stringify(gates, null, 2)),
-        prove: dataBlock('prove', JSON.stringify(prove, null, 2)),
+        prove: prove === undefined ? NO_PROOF_NOTE : dataBlock('prove', JSON.stringify(prove, null, 2)),
       },
     });
     if (!called.ok) return called.result;
