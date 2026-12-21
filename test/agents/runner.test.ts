@@ -828,3 +828,41 @@ describe('SDK runner — per-workflow MCP servers (FAC-37)', () => {
     assert.equal(fake.calls[0]?.options?.allowedTools?.filter((t) => t === 'mcp__paper').length, 1);
   });
 });
+
+describe('SDK runner — abort followed by a structured output (FAC-45)', () => {
+  type Handler = (args: { reason: string }) => Promise<{ content: { text: string }[] }>;
+  const abortHandler = (options: Options | undefined): Handler => {
+    const server = options?.mcpServers?.[FACTORY_SERVER] as { instance?: { _registeredTools?: Record<string, { handler: Handler }> } } | undefined;
+    const registered = server?.instance?._registeredTools?.['abort'];
+    assert.ok(registered, 'abort is registered');
+    return registered.handler;
+  };
+  const runAbortThen = async (structured: unknown) => {
+    let reply = '';
+    const query = (async function* (args: QueryArgs) {
+      reply = (await abortHandler(args.options)({ reason: 'oops' })).content[0]!.text;
+      yield { type: 'result', subtype: 'success', structured_output: structured, total_cost_usd: 0, modelUsage: {} };
+    }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+    const result = await createSdkAgentRunner({ stepTimeoutMs: 60_000, query, env: {} }).run(request({}));
+    return { result, reply };
+  };
+
+  it('a valid structured output after abort wins', async () => {
+    const { result } = await runAbortThen({ ok: true });
+    assert.equal(result.kind, 'ok', JSON.stringify(result));
+    if (result.kind === 'ok') assert.deepEqual(result.output, { ok: true });
+  });
+
+  it('abort without structured output is still an abort', async () => {
+    const { result } = await runAbortThen(undefined);
+    assert.equal(result.kind, 'abort');
+    if (result.kind === 'abort') assert.equal(result.reason, 'oops');
+  });
+
+  it('the abort reply says stop and that StructuredOutput replaces the abort', async () => {
+    const { reply } = await runAbortThen(undefined);
+    assert.match(reply, /Stop now/);
+    assert.match(reply, /StructuredOutput/);
+    assert.match(reply, /replaces the abort/);
+  });
+});
