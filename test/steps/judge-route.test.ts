@@ -330,7 +330,7 @@ describe('judge — the flow is stored, logged and recorded', () => {
     const limits = { files: 10, lines: 400 };
     const undecided = planFieldsText({}, limits);
     assert.match(undecided, /`flow`: undecided/);
-    assert.match(undecided, /one-shot: at most 10 files and 400 lines/);
+    assert.match(undecided, /one-shot: at most 20 files and 400 lines/);
     assert.match(undecided, /solution: at most 50 files and 5000 lines/);
     const decided = planFieldsText({ flow: 'one-shot' }, limits);
     assert.match(decided, /`flow`: one-shot — decided/);

@@ -287,10 +287,11 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(inFlow('one-shot', 'boom'), true);
   });
 
-  it('flowLimits: one-shot and no flow keep the project; solution raises to 50 and 5000; a higher project value stays', () => {
+  it('flowLimits: no flow keeps the project; one-shot raises to 20 files and 400 lines; solution raises to 50 and 5000; a higher project value stays', () => {
     const project = { files: 10, lines: 400 };
     assert.deepEqual(flowLimits(undefined, project), project);
-    assert.deepEqual(flowLimits('one-shot', project), project);
+    assert.deepEqual(flowLimits('one-shot', project), { files: 20, lines: 400 });
+    assert.deepEqual(flowLimits('one-shot', { files: 30, lines: 100 }), { files: 30, lines: 400 });
     assert.deepEqual(flowLimits('solution', project), { files: 50, lines: 5000 });
     assert.deepEqual(flowLimits('solution', { files: 80, lines: 100 }), { files: 80, lines: 5000 });
     assert.deepEqual(flowLimits('solution', flowLimits('solution', project)), flowLimits('solution', project));
@@ -334,14 +335,20 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
 
   describe('size limits follow the flow', () => {
     const sixFiles = implementing({ write: { ...GOOD_CHANGE.write, 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n', 'd.txt': 'd\n' } });
+    const files = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}.txt`, 'x\n']));
     const project = fakeProject({ limits: { files: 5, lines: 50, rewinds: 0, stepTimeoutMinutes: 1 } });
 
-    it('one-shot keeps the project limit: the size gate fails at 5 files', async () => {
-      const flow = await drive('flow-size-one-shot', (agents) => agents.queue('judge', judgedFlow('one-shot')).queue('implement', sixFiles), { project });
+    it('one-shot raises it to 20 files: 15 files pass the size gate', async () => {
+      const flow = await drive('flow-size-one-shot-ok', (agents) => agents.queue('judge', judgedFlow('one-shot')).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, ...files(14) } })).queue('review', reviewed()), { project });
+      assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
+    });
+
+    it('one-shot fails the size gate above 20 files', async () => {
+      const flow = await drive('flow-size-one-shot', (agents) => agents.queue('judge', judgedFlow('one-shot')).queue('implement', implementing({ write: { ...GOOD_CHANGE.write, ...files(25) } })), { project });
       assert.equal(flow.run.ending.kind, 'aborted');
       assert.equal(flow.run.ending.step, 'gates');
       const gates = await (await openRunDir(flow.run.runDir ?? '')).read<GatesArtifact>('gates');
-      assert.match(JSON.stringify(gates), /\(limit 5\)/);
+      assert.match(JSON.stringify(gates), /\(limit 20\)/);
     });
 
     it('solution raises it to 50 files and 5000 lines in the gate and in the implement prompt', async () => {

@@ -14,6 +14,8 @@ npm run watch [-- --config <factory.yml>]
 ```
 
 - Watch and children talk over IPC only: on Windows a signal to a child is a hard kill.
+- The listener's run and error lines go to `<home>/logs/factory.log`; only its startup line, errors
+  before the log opens and Node's crash print reach the terminal.
 - **Web server** ([admin-gui.md](../features/admin-gui.md)): read-only, no Slack tokens, UI bundled
   in memory (a failed bundle exits 1), listens on `web.host`:`web.port` (default `127.0.0.1:4280`).
   No login, HTTPS or allowed origin, so a non-loopback host logs a warning. It sends `ready` once

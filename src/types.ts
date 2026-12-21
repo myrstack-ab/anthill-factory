@@ -50,6 +50,10 @@ export const CONFIG_CHANGE_PATHS = ['projects/*.yml'] as const;
 export function implementerOf(flow: FlowName | undefined): 'implement' | 'configure' {
   return flow === 'config-change' ? 'configure' : 'implement';
 }
+/** Whether a flow (a task with none recorded runs `solution`) has the named step. */
+export function flowHasStep(flow: FlowName | undefined, step: string): boolean {
+  return FLOWS[flow ?? 'solution'].includes(step);
+}
 /** How often a failed check sends a revision back to `revise` (FAC-24). */
 export const REVISION_ROUNDS = 2;
 /** The flow of a task with none recorded. */
@@ -60,7 +64,7 @@ export interface SizeLimits {
   lines: number;
 }
 /** Size limits a flow raises the project's to; a flow not listed keeps the project's. */
-export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { solution: { files: 50, lines: 5000 } };
+export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { 'one-shot': { files: 20, lines: 400 }, solution: { files: 50, lines: 5000 } };
 
 /** The size limits of a flow: the larger of the project's and the flow's, files and lines separately. */
 export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): SizeLimits {

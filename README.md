@@ -106,7 +106,7 @@ commits as its bot user (`<app-slug>[bot]`), without anyone's personal credentia
    ```
 
    A relative key path is resolved against this directory. On start the factory logs
-   `GitHub access as the GitHub App`.
+   `GitHub access as the GitHub App` (to stderr for `run` and `retry`, to the log file under `slack`).
 
 The factory mints hour-long installation tokens itself and passes them only to its own clone,
 fetch and push commands and `gh` calls; project commands and agents never see them. SSH remotes
@@ -259,9 +259,9 @@ waiting for input (sign-off, go/no-go) stops counting against the running limit,
 task starts; the answer in the same thread puts it back in the queue. If every ongoing job waits for
 input nothing new starts (an accepted deadlock) until someone answers or discards one. Each task run
 and each read-only step works in its own git worktree. One line per mention and per finished task run
-goes to stdout. Ctrl+C stops listening.
+goes to the log file `<home>/logs/factory.log`, as do error lines and crashes (not stdout or stderr); the terminal shows only `factory: logging to <path>`. At each start the previous log is moved to `<home>/logs/archive/factory-<timestamp>.log` and archives older than 7 days are deleted. Ctrl+C stops listening.
 
-When the listener has started it posts `Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `Anthill factory offline. Was running on <user>@<host>` after the work in flight has finished. A failed post is logged and does not stop anything.
+When the listener has started it posts `Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `Anthill factory offline. Was running on <user>@<host>` after the work in flight has finished. A failed post is logged to the log file and does not stop anything.
 
 ```
 npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
@@ -297,7 +297,7 @@ A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judg
 implement, then the checks and the pull request) for very straightforward changes with no product
 ambiguity, or `solution` (adds the survey, plan, sign-offs and mock-ups below) for new abstractions, core
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
-larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
+larger changes (50 files, 5000 lines); `one-shot` allows at least 20 files and 400 lines. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 The flows differ in the **intent** too (below): `solution` may add an ideation stage and an intent sign-off before the plan; `one-shot` never does, and its intent is a paraphrase or verbatim copy of the request that `judge` writes.
@@ -336,7 +336,7 @@ reconfigure a project ("reconfigure portal: lint with `npm run lint`") and the c
 with that flow. After the survey, a Sonnet agent (`models.configure`) changes the project's
 `projects/<name>.yml` and nothing else, working from the generated project config reference in its prompt (it must not invent keys or values); the harness then runs the config check above and sends the run
 back to the agent with the problems (at most `limits.rewinds` times). The usual gates, review and pull
-request follow; this is the only flow that may change `projects/*.yml`. In another project's channel the
+request follow (review receives the `config-check` result as its evidence that the config validates); this is the only flow that may change `projects/*.yml`. In another project's channel the
 controller tells you to ask in the factory channel.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
@@ -572,6 +572,8 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   slack-intake.json      when the listener was last connected and the messages it took in, for the catch-up after downtime
+  logs/factory.log       the listener's log (info and error lines, crashes), rotated at start
+  logs/archive/          earlier logs as factory-<timestamp>.log, deleted after 7 days
   watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```
 
