@@ -13,6 +13,7 @@ function harness(announceOffline?: () => Promise<void>) {
       queue: { pending: 0, idle: async () => void events.push('queue.idle') },
       stop: async () => void events.push('listener.stop'),
       drain: async () => void events.push('listener.drain'),
+      disconnect: async () => void events.push('listener.disconnect'),
     },
     pollers: [{ stop: async () => void events.push('poller.stop') }],
     dispatcher: {
@@ -46,7 +47,18 @@ describe('listener stop posts factory offline (FAC-37)', () => {
     assert.ok(!h.events.includes('offline'));
     h.gate.resolve();
     await done;
-    assert.deepEqual(h.events, ['poller.stop', 'listener.drain', 'sessions.suspend', 'dispatcher.idle', 'offline', 'out drained', 'parent drained']);
+    assert.deepEqual(h.events, ['poller.stop', 'listener.drain', 'sessions.suspend', 'dispatcher.idle', 'listener.disconnect', 'offline', 'out drained', 'parent drained']);
+  });
+
+  it('drain: the Slack connection stays open until the task runs have ended (WATCH_SPEC §2)', async () => {
+    const h = harness();
+    const done = stopListener('restart', h.deps);
+    await flush();
+    assert.ok(h.events.includes('dispatcher.idle'));
+    assert.ok(!h.events.includes('listener.disconnect'), 'disconnected while a task run was still going');
+    h.gate.resolve();
+    await done;
+    assert.ok(h.events.indexOf('listener.disconnect') < h.events.indexOf('parent drained'));
   });
 
   it('signal: offline after the queue and dispatcher are idle', async () => {

@@ -23,6 +23,7 @@ import {
   takeDeferredMentions,
 } from './channel/slack.js';
 import { compileTriggers } from './channel/slack.js';
+import { openSlackJournal, slackJournalPath } from './channel/slack-catchup.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
@@ -288,6 +289,10 @@ async function slackCommand(args: string[]): Promise<number> {
   const tokens = readSlackTokens(takeSlackEnv());
 
   const out = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
+  const journal = await openSlackJournal(slackJournalPath(factory.home), {
+    now: () => Date.now(),
+    log: (line) => console.error(`${new Date().toISOString()} ${line}`),
+  });
   const listener = createSlackListener({
     tokens,
     channels: channelIds,
@@ -296,6 +301,7 @@ async function slackCommand(args: string[]): Promise<number> {
     // Bound late: the manager needs the dispatcher, which needs the pipelines, which need this channel.
     sessions: { owns: (thread) => sessions.owns(thread), relay: (message) => sessions.relay(message), reaction: (event) => sessions.reaction(event) },
     log: (line) => console.error(`${new Date().toISOString()} ${line}`),
+    journal,
   });
 
   // A confirmed shutdown (FAC-29). It only hands the request over: the drain waits for the run that calls it.
@@ -436,6 +442,8 @@ async function slackCommand(args: string[]): Promise<number> {
     },
   }, replay);
   await sessions.restore();
+  // Messages posted while no listener was connected (WATCH_SPEC.md §3a).
+  await listener.catchUp();
   out(`listening in ${channelIds.map((id) => `${id} → ${factory.slack.channels[id]}`).join(', ')}`);
 
   // GitHub issues sync (FAC-35): one poller per project that turns it on.

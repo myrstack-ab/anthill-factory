@@ -484,8 +484,8 @@ What it does, once at start and then every `watch.interval-minutes` (default 5):
 2. Verifies the new upstream sha in a temporary worktree under `<home>/watch/verify/`:
    `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
    `<home>/watch/refused/<sha>.log`.
-3. Drains the listener: the run in flight finishes; queued mentions and mentions arriving
-   meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
+3. Drains the listener: the run in flight finishes, and the Slack connection stays open until
+   every task run has ended; queued mentions and mentions arriving meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
    `<home>/deferred-tasks.jsonl`; both run first after the restart.
 4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
    again.
@@ -530,6 +530,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   feedback/archive/<name>/  reports marked handled by the controller
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
+  slack-intake.json      when the listener was last connected and the messages it took in, for the catch-up after downtime
   watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```
 
