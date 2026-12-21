@@ -67,6 +67,7 @@ Only these commands receive it:
 | `git clone`, `git fetch origin --prune`, `git fetch origin <branches>` | `src/git/workspace.ts` (`ensureClone`, `fetchOrigin`, `fetchBranches`) |
 | `git push -u origin <branch>` | `src/git/github.ts` (`pushBranch`) |
 | `gh pr create`, `gh pr view`, `gh api` | `src/git/github.ts`, with the repository's owner |
+| `gh pr review --approve`, `gh pr merge --squash` (PR review gate, FAC-32) | `src/git/github.ts` (`approvePullRequest`, `mergePullRequest`), with the repository's owner |
 | `gh issue list`, `gh label create`, `gh issue edit`, `gh issue comment` | `src/git/issues.ts`, with the repository's owner |
 | the watch's `git fetch` of its checkout | `src/watch/cli.ts`, via an `exec` wrapper adding the env to commands starting `git fetch` |
 

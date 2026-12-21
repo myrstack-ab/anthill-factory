@@ -2,8 +2,10 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { AGENT_STEPS, REQUEST_TYPES } from './types.js';
-import type { AgentStepName } from './types.js';
+import { AGENT_STEPS, MCP_WORKFLOWS, REQUEST_TYPES } from './types.js';
+import type { AgentStepName, McpWorkflow } from './types.js';
+import { PR_REVIEW_RULES } from './pr-review/rules.js';
+import type { PrReviewRule } from './pr-review/rules.js';
 
 // ---- factory.yml ----
 
@@ -120,6 +122,8 @@ export const factoryConfigSchema = z
       session: z.string().min(1).optional(),
       /** The `ideation` step's model; default `DEFAULT_MODELS.ideation`. */
       ideation: z.string().min(1).optional(),
+      /** The `configure` step's model; default `DEFAULT_MODELS.configure`. */
+      configure: z.string().min(1).optional(),
       /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
       survey: z.string().min(1).optional(),
       /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
@@ -169,8 +173,8 @@ export const factoryConfigSchema = z
         z.strictObject({
           /** The server's streamable HTTP endpoint; https only. */
           url: z.url({ protocol: /^https$/, error: 'must be an https URL' }),
-          /** The agent steps whose calls get the server and all its tools. */
-          steps: z.array(z.enum(AGENT_STEPS)).min(1),
+          /** The agent steps whose calls get the server and all its tools. Omit to enable it only per project and workflow. */
+          steps: z.array(z.enum(AGENT_STEPS)).min(1).optional(),
         }),
       )
       .default({}),
@@ -215,7 +219,7 @@ export const factoryConfigSchema = z
       };
     }
     if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
-    const mcp = Object.entries(c.mcp).map(([name, server]) => ({ name, url: server.url, steps: server.steps }));
+    const mcp = Object.entries(c.mcp).map(([name, server]) => ({ name, url: server.url, steps: server.steps ?? [] }));
     if (mcp.length > 0) config.mcp = mcp;
     return config;
   });
@@ -297,6 +301,7 @@ export type TriggerRule = FactoryConfig['slack']['triggers'][number];
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
 export const DEFAULT_MODELS = {
   implement: 'sonnet',
+  configure: 'sonnet',
   revise: 'sonnet',
   plan: 'opus',
   sketch: 'sonnet',
@@ -350,7 +355,7 @@ export const DEFAULT_ISSUE_INTERVAL_MINUTES = 5;
 /** PR watching (FAC-8): the states that start a workflow, the workflows, and the defaults. */
 export const PR_WATCH_TRIGGERS = ['conflict', 'checks-failed', 'green'] as const;
 export type PrWatchTrigger = (typeof PR_WATCH_TRIGGERS)[number];
-export const PR_WATCH_WORKFLOWS = ['revision', 'notify'] as const;
+export const PR_WATCH_WORKFLOWS = ['revision', 'notify', 'pr-review'] as const;
 export type PrWatchWorkflow = (typeof PR_WATCH_WORKFLOWS)[number];
 export const DEFAULT_PR_WATCH_INTERVAL_MINUTES = 5;
 export const DEFAULT_PR_WATCH_MAX_INVOCATIONS = 3;
@@ -371,17 +376,35 @@ export interface PrWatchSettings {
   triggers: Partial<Record<PrWatchTrigger, PrWatchTriggerSettings>>;
 }
 
+/** PR review auto-merge (FAC-32): the base postures and the defaults. */
+export const AUTO_MERGE_MODES = ['explicit_approve', 'explicit_deny'] as const;
+export type AutoMergeMode = (typeof AUTO_MERGE_MODES)[number];
+export interface AutoMergeSettings {
+  mode: AutoMergeMode;
+  rules: PrReviewRule[];
+}
+export const DEFAULT_AUTO_MERGE: AutoMergeSettings = { mode: 'explicit_approve', rules: ['docs-only'] };
+
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
 
-const prWatchTrigger = z
-  .strictObject({
-    enabled: z.boolean(),
-    workflow: z.enum(PR_WATCH_WORKFLOWS).optional(),
-    instructions: z.string().min(1).optional(),
-    'max-invocations': positiveInt.optional(),
-  })
-  .optional();
+function prWatchTrigger(name: PrWatchTrigger) {
+  const greenOnly = name === 'green' ? '' : ' `pr-review` is rejected here (allowed only on green).';
+  return z
+    .strictObject({
+      enabled: z.boolean().describe(`Whether the ${name} trigger is on.`),
+      workflow: z
+        .enum(PR_WATCH_WORKFLOWS)
+        .optional()
+        .describe(`Workflow that runs when the PR state is \`${name}\`. Default \`${DEFAULT_PR_WATCH_WORKFLOWS[name]}\`.${greenOnly}`),
+      instructions: z.string().min(1).optional().describe('Extra instructions for the workflow agent.'),
+      'max-invocations': positiveInt
+        .optional()
+        .describe('Most workflow runs per PR for this trigger. Default: the block-level `max-invocations`.'),
+    })
+    .optional()
+    .describe(`Optional ${name} trigger; absent means off.`);
+}
 
 interface PrWatchTriggerBlock {
   enabled: boolean;
@@ -410,51 +433,100 @@ function prWatchSettings(block: {
   return { intervalMinutes: block['interval-minutes'], triggers };
 }
 
+function projectMcpBlock() {
+  const names = z.array(z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and -, starting with a letter'));
+  const shape = Object.fromEntries(
+    MCP_WORKFLOWS.map((w) => [w, names.optional().describe(`Names of the factory.yml \`mcp\` servers enabled for the ${w} workflow. Default none.`)]),
+  ) as Record<McpWorkflow, z.ZodOptional<typeof names>>;
+  return z.strictObject(shape).optional().describe('MCP servers per workflow, by name from factory.yml `mcp`; a workflow with no entry gets none. Optional block.');
+}
+
 export const projectConfigSchema = z
   .strictObject({
-    name: z.string().min(1),
-    repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'must be GitHub owner/name'),
-    base: z.string().min(1),
-    stack: z.string().default(''),
+    name: z.string().min(1).describe('Project name; the file is projects/<name>.yml.'),
+    repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'must be GitHub owner/name').describe('GitHub repository, owner/name.'),
+    base: z.string().min(1).describe('Base branch that pull requests target.'),
+    stack: z.string().default('').describe('Free-text description of the stack, given to agents.'),
     commands: z
-      .strictObject({ install: command, build: command, lint: command, test: command })
-      .default({}),
-    tests: z.array(z.string().min(1)).default([]),
-    protected: z.array(z.string().min(1)).default([]),
-    limits: z.strictObject({
-      files: positiveInt,
-      lines: positiveInt,
-      rewinds: z.number().int().min(0),
-      'step-timeout-minutes': z.number().positive(),
-      /** How many rounds a sign-off gate's subject may have before the gate gives up (FACTORY_SPEC §4.5). */
-      'revision-rounds': positiveInt.default(DEFAULT_REVISION_ROUNDS),
-    }),
-    /** GitHub issues sync (FAC-35): off when the block is absent. */
+      .strictObject({
+        install: command.describe('Install command.'),
+        build: command.describe('Build or typecheck command.'),
+        lint: command.describe('Lint command.'),
+        test: command.describe('Test command.'),
+      })
+      .default({})
+      .describe('Shell commands agents and gates run.'),
+    tests: z.array(z.string().min(1)).default([]).describe('Glob patterns of test files.'),
+    protected: z.array(z.string().min(1)).default([]).describe('Glob patterns of paths agents must not change.'),
+    limits: z
+      .strictObject({
+        files: positiveInt.describe('Most files one change may touch.'),
+        lines: positiveInt.describe('Most lines one change may add plus remove.'),
+        rewinds: z.number().int().min(0).describe('Most rewinds of a pipeline run.'),
+        'step-timeout-minutes': z.number().positive().describe('Minutes before a step times out.'),
+        'revision-rounds': positiveInt
+          .default(DEFAULT_REVISION_ROUNDS)
+          .describe("How many rounds a sign-off gate's subject may have before the gate gives up."),
+      })
+      .describe('Size and effort limits.'),
     'github-issues': z
       .strictObject({
-        enabled: z.boolean(),
-        label: z.string().min(1).default(DEFAULT_ISSUE_LABEL),
-        'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES),
+        enabled: z.boolean().describe('Whether the GitHub issues sync is on.'),
+        label: z.string().min(1).default(DEFAULT_ISSUE_LABEL).describe('Issue label that marks an issue ready to pick up.'),
+        'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES).describe('Minutes between polls.'),
       })
-      .optional(),
-    /** PR watching (FAC-8): off when the block is absent. */
+      .optional()
+      .describe('GitHub issues sync; optional block, absent means off.'),
     'pr-watch': z
       .strictObject({
-        'interval-minutes': z.number().positive().default(DEFAULT_PR_WATCH_INTERVAL_MINUTES),
-        'max-invocations': positiveInt.default(DEFAULT_PR_WATCH_MAX_INVOCATIONS),
-        conflict: prWatchTrigger,
-        'checks-failed': prWatchTrigger,
-        green: prWatchTrigger,
+        'interval-minutes': z
+          .number()
+          .positive()
+          .default(DEFAULT_PR_WATCH_INTERVAL_MINUTES)
+          .describe('Minutes between PR checks.'),
+        'max-invocations': positiveInt
+          .default(DEFAULT_PR_WATCH_MAX_INVOCATIONS)
+          .describe('Default most workflow runs per PR and trigger.'),
+        conflict: prWatchTrigger('conflict'),
+        'checks-failed': prWatchTrigger('checks-failed'),
+        green: prWatchTrigger('green'),
       })
-      .optional(),
-    /** The `product-debug` workflow's settings (non-factory projects). */
+      .superRefine((block, ctx) => {
+        for (const name of ['conflict', 'checks-failed'] as const) {
+          if (block[name]?.workflow === 'pr-review') {
+            ctx.addIssue({
+              code: 'custom',
+              path: [name, 'workflow'],
+              message: 'pr-review is allowed only on green',
+            });
+          }
+        }
+      })
+      .optional()
+      .describe('PR watching; optional block, absent means off. All PR-watch settings live here.'),
+    'pull-requests': z
+      .strictObject({
+        'auto-merge': z
+          .strictObject({
+            mode: z.enum(AUTO_MERGE_MODES).default('explicit_approve').describe('Base posture of the auto-merge gate.'),
+            rules: z
+              .array(z.enum(PR_REVIEW_RULES))
+              .min(1)
+              .default(['docs-only'])
+              .describe('Rules that change the posture.'),
+          })
+          .describe('Auto-merge gate settings.'),
+      })
+      .optional()
+      .describe('PR review settings; optional block, absent means the defaults. PR watching is configured under `pr-watch`, not here.'),
+    mcp: projectMcpBlock(),
     debug: z
       .strictObject({
-        /** Free-form project-specific instructions for the debugger agent. */
-        context: z.string().optional(),
-        model: z.string().min(1).optional(),
+        context: z.string().optional().describe('Free-form project-specific instructions for the debugger agent.'),
+        model: z.string().min(1).optional().describe('Model for the debugger agent.'),
       })
-      .optional(),
+      .optional()
+      .describe("The `product-debug` workflow's settings; optional block, absent means the defaults."),
   })
   .transform((c) => ({
     name: c.name,
@@ -471,6 +543,7 @@ export const projectConfigSchema = z
       stepTimeoutMinutes: c.limits['step-timeout-minutes'],
       revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
+    ...(c.mcp === undefined ? {} : { mcp: c.mcp as Partial<Record<McpWorkflow, string[]>> }),
     ...(c.debug === undefined
       ? {}
       : {
@@ -489,6 +562,16 @@ export const projectConfigSchema = z
           },
         }),
     ...(c['pr-watch'] === undefined ? {} : { prWatch: prWatchSettings(c['pr-watch']) }),
+    ...(c['pull-requests'] === undefined
+      ? {}
+      : {
+          pullRequests: {
+            autoMerge: {
+              mode: c['pull-requests']['auto-merge'].mode,
+              rules: c['pull-requests']['auto-merge'].rules as PrReviewRule[],
+            } as AutoMergeSettings,
+          },
+        }),
   }));
 
 export type ProjectConfig = z.output<typeof projectConfigSchema>;
@@ -511,6 +594,11 @@ export function revisionRoundsOf(project: ProjectConfig): number {
   return project.limits.revisionRounds ?? DEFAULT_REVISION_ROUNDS;
 }
 
+/** A project's auto-merge settings (FAC-32); without the `pull-requests` block, the defaults. */
+export function autoMergeSettings(project: ProjectConfig): AutoMergeSettings {
+  return project.pullRequests?.autoMerge ?? DEFAULT_AUTO_MERGE;
+}
+
 // ---- loading ----
 
 /** Thrown for an unreadable, unparsable or invalid config file. `key` is the offending YAML key path. */
@@ -531,6 +619,13 @@ function issueKey(issue: z.core.$ZodIssue): string {
   return path.join('.') || '(root)';
 }
 
+/** Every problem of already-parsed YAML against a schema: the key path and the message. */
+export function configIssues(schema: z.ZodType, data: unknown): { key: string; message: string }[] {
+  const result = schema.safeParse(data ?? {});
+  if (result.success) return [];
+  return result.error.issues.map((issue) => ({ key: issueKey(issue), message: issue.message }));
+}
+
 /** Validates already-parsed YAML; throws a ConfigError naming the offending key. */
 export function parseConfig<S extends z.ZodType>(schema: S, data: unknown, file: string): z.output<S> {
   const result = schema.safeParse(data ?? {});
@@ -539,7 +634,8 @@ export function parseConfig<S extends z.ZodType>(schema: S, data: unknown, file:
   throw new ConfigError(file, `${file}: invalid config — ${lines.join('; ')}`, issueKey(result.error.issues[0]!));
 }
 
-async function loadYaml(file: string): Promise<unknown> {
+/** Reads and parses a YAML config file; throws a ConfigError when unreadable or not YAML. */
+export async function readConfigYaml(file: string): Promise<unknown> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -556,14 +652,30 @@ async function loadYaml(file: string): Promise<unknown> {
 /** Loads and validates factory.yml; `home` is resolved relative to the file's directory. */
 export async function loadFactoryConfig(file: string): Promise<FactoryConfig> {
   const path = resolve(file);
-  const config = parseConfig(factoryConfigSchema, await loadYaml(path), path);
+  const config = parseConfig(factoryConfigSchema, await readConfigYaml(path), path);
   return { ...config, home: resolve(dirname(path), config.home) };
 }
 
 /** Loads and validates one projects/<name>.yml. */
-export async function loadProjectConfig(file: string): Promise<ProjectConfig> {
+export async function loadProjectConfig(file: string, factory?: Pick<FactoryConfig, 'mcp'>): Promise<ProjectConfig> {
   const path = resolve(file);
-  return parseConfig(projectConfigSchema, await loadYaml(path), path);
+  const project = parseConfig(projectConfigSchema, await readConfigYaml(path), path);
+  if (factory !== undefined) {
+    const problem = projectMcpProblems(project, remoteMcpOf(factory))[0];
+    if (problem !== undefined) throw new ConfigError(path, `${path}: ${problem.key}: ${problem.message}`, problem.key);
+  }
+  return project;
+}
+
+/** The server names in a project's `mcp` that factory.yml does not define. */
+export function projectMcpProblems(project: Pick<ProjectConfig, 'mcp'>, servers: readonly RemoteMcpServer[]): { key: string; message: string }[] {
+  const problems: { key: string; message: string }[] = [];
+  for (const [workflow, names] of Object.entries(project.mcp ?? {})) {
+    for (const name of names ?? []) {
+      if (!servers.some((s) => s.name === name)) problems.push({ key: `mcp.${workflow}`, message: `unknown server ${name} (not in factory.yml mcp)` });
+    }
+  }
+  return problems;
 }
 
 /** The path of a project's config: `projects/<name>.yml` beside factory.yml. */

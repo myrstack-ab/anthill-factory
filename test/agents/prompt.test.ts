@@ -9,6 +9,7 @@ import {
   dataBlock,
   FOLLOWUP_PROMPTS,
   loadPrompt,
+  mcpWorkflowOf,
   loadSystemPrompt,
   parsePromptFile,
   parseSystemPromptFile,
@@ -79,7 +80,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -174,8 +175,9 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         subject: dataBlock('subject', 'FAC-7: sketches'),
         messages: dataBlock('messages', '[]'),
       },
-      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', projectTypes: '' },
+      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', configRule: '', projectTypes: '' },
       session: { messages: dataBlock('messages', '[]') },
+      configure: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), configReference: '- `name` — required.', findings: 'None.', references: 'None.', brief: 'None.' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
       revise: {
         task: taskBlock(TASK),
@@ -192,6 +194,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         diff: dataBlock('diff', 'diff --git a/x b/x'),
         gates: dataBlock('gates', '[]'),
         prove: dataBlock('prove', '{}'),
+        configCheck: 'none',
         references: 'None.',
       },
     };
@@ -307,6 +310,31 @@ describe('projectVars — what every agent step is told about the project (spec 
   });
 });
 
+describe('configure prompt and the config-change protected text (FAC-33)', () => {
+  it('configure.md has both sections and restricts the agent to projects/*.yml', async () => {
+    const template = await loadPrompt('configure');
+    assert.match(template.system, /projects\/\*\.yml/);
+    assert.match(template.prompt, /npm run check-config/);
+    assert.match(template.prompt, /\{\{brief\}\}/);
+  });
+
+  it('configure.md injects the config reference and tells the agent to consult it and not invent keys', async () => {
+    const template = await loadPrompt('configure');
+    assert.match(template.prompt, /\{\{configReference\}\}/);
+    assert.match(template.system, /project config reference/);
+    assert.match(template.system, /Before you edit `projects\/<name>\.yml`, look up every key and value/);
+    assert.match(template.system, /do not invent keys/i);
+    assert.match(template.system, /call `abort`/);
+    assert.doesNotMatch(template.system, /docs\/spec\/08-configuration\.md/);
+  });
+
+  it('the protected text has the config-change suffix only for that flow', () => {
+    assert.ok(projectVars(fakeProject(), 'config-change')['protected']?.includes('except `projects/*.yml`'));
+    assert.ok(!projectVars(fakeProject(), 'solution')['protected']?.includes('projects/*.yml'));
+    assert.ok(!projectVars(fakeProject())['protected']?.includes('projects/*.yml'));
+  });
+});
+
 describe('intent and ideation prompts (FAC-39)', () => {
   for (const step of ['ideation', 'judge'] as const) {
     it(`${step}.md says intent is non-technical (what and why, not how) and prescriptive details only when explicit`, async () => {
@@ -338,6 +366,32 @@ describe('callAgent — AgentCall.model', () => {
         await callAgent(ctx, { step: 'product-debug', access: 'read', ...(model !== undefined ? { model } : {}), schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
         assert.equal(agents.calls[0]!.model, expected);
       }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+});
+
+describe('mcpWorkflowOf and callAgent workflow (FAC-37)', () => {
+  it('resolves the workflow of a call', () => {
+    assert.equal(mcpWorkflowOf({ task: { ...TASK, flow: 'one-shot' } }), 'one-shot');
+    assert.equal(mcpWorkflowOf({ task: TASK }), 'solution');
+    assert.equal(mcpWorkflowOf({ requestType: 'session' }), 'session');
+    assert.equal(mcpWorkflowOf({ requestType: 'change' }), undefined);
+    assert.equal(mcpWorkflowOf({ requestType: 'controller' }), undefined);
+    assert.equal(mcpWorkflowOf({}), undefined);
+  });
+
+  it('callAgent forwards the workflow', async () => {
+    const fx = await makeFixture('call-workflow');
+    try {
+      const { task: _task, ...base } = await newRun(fx);
+      void _task;
+      const ctx = { ...base, factory: factoryConfig(fx), requestType: 'session' as const };
+      const agents = scriptedAgents().queue('product-debug', okResult({ ok: true }));
+      ctx.agents = agents;
+      await callAgent(ctx, { step: 'product-debug', access: 'read', schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
+      assert.equal((agents.calls[0] as { workflow?: string }).workflow, 'session');
     } finally {
       await fx.cleanup();
     }

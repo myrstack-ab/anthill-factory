@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { CRITERION_METHODS, FLOW_NAMES, SKETCH_PLANS, TASK_STATUSES, TASK_TYPES } from '../types.js';
-import type { Criterion, CriterionMethod, Task, TaskStatus, TaskType } from '../types.js';
+import type { Criterion, CriterionMethod, FlowName, Task, TaskStatus, TaskType } from '../types.js';
 
 export interface NewTask {
   title: string;
@@ -17,6 +17,8 @@ export interface NewTask {
   after?: string[];
   /** Default `new`. */
   status?: TaskStatus;
+  /** The flow the task runs, when decided at filing (config-change). */
+  flow?: FlowName;
 }
 
 /** The fields `update` can change; a key set to undefined is left as it is. */
@@ -256,6 +258,7 @@ export function createTaskStore(home: string, prefix: string, now: () => Date = 
         project: input.project,
         source: input.source,
         ...(input.issue === undefined ? {} : { issue: input.issue }),
+        ...(input.flow === undefined ? {} : { flow: input.flow }),
         description: input.description.trim(),
         ...(input.after !== undefined && input.after.length > 0 ? { after: input.after } : {}),
         acceptance: [],

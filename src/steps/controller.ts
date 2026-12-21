@@ -6,17 +6,19 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
 import type { AgentCall } from '../agents/prompt.js';
-import { createPullRequestStatusReader } from '../git/github.js';
+import { createPrReviewGitHub, createPullRequestStatusReader } from '../git/github.js';
+import { reviewPullRequest } from '../pr-review/gate.js';
+import type { PrReviewGitHub } from '../pr-review/gate.js';
 import { getIssue } from '../git/issues.js';
 import type { GithubIssue } from '../git/issues.js';
-import { isFactoryProject, requestTypesFor } from '../factory-project.js';
+import { FACTORY_PROJECT, flowsFor, isFactoryProject, requestTypesFor } from '../factory-project.js';
 import { openRunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { ImportOneResult } from '../intake/github-issues.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf, runNumbers } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
-import { CRITERION_METHODS, DEFAULT_FLOW, DEFAULT_REQUEST_TYPE, FLOW_NAMES, FLOWS, SKETCH_PLANS, TASK_TYPES, flowLimits } from '../types.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, DEFAULT_REQUEST_TYPE, FLOW_NAMES, FLOWS, SKETCH_PLANS, TASK_TYPES, flowLimits, implementerOf } from '../types.js';
 import type { CriterionMethod, FlowName, RequestType, RunContext, SdkTool, Step, StepResult, Task, TaskStatus, TaskType } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
@@ -28,6 +30,7 @@ import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './mention.js';
 import { existingTasksOf } from './extract.js';
 import { parseTaskSource, taskSource } from './file.js';
+import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '../feedback/report.js';
 import type { StatusReaction } from '../channel/status.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -106,6 +109,8 @@ export interface FileRequest {
   description: string;
   /** 0-based indexes of earlier requests of this mention that must be finished first. */
   after?: number[];
+  /** The flow the task runs, set for a config-change request. */
+  flow?: FlowName;
 }
 
 /** A task the controller filed. */
@@ -206,20 +211,22 @@ function decided(task: Task, decision: ControllerDecision | undefined): Task {
  * judge would have decided is missing or contradicts itself, or the run would pass over a plan or a
  * sign-off that does not exist. Empty when it can start.
  */
-export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean): Promise<string[]> {
+export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean, project: string | { name: string } = FACTORY_PROJECT): Promise<string[]> {
   if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${FLOW_NAMES.join(', ')})`];
   const flow = task.flow;
   const steps = FLOWS[flow];
+  if (flow === 'config-change' && !isFactoryProject(project)) return ['config-change exists only in anthill-factory'];
   if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
   if (flow === 'investigate' || flow === 'revision') return [];
 
   const problems: string[] = [];
-  if (task.sketch === undefined) problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
+  if (task.sketch === undefined && flow !== 'config-change') problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
   if (task.acceptance.length === 0) problems.push('decision.criteria is missing: the task has no acceptance criteria');
   else {
     const refused = autoOverride(task.acceptance, hasTestCommand);
     if (refused !== undefined) problems.push(`the acceptance criteria cannot be used: ${refused}`);
   }
+  if (flow === 'config-change') return problems;
 
   if (flow === 'one-shot') {
     if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`one-shot makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
@@ -253,6 +260,16 @@ export interface ControllerOptions {
   importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   /** Reads one GitHub issue of the project's repository for `read_github_issue`; default `getIssue`. Tests pass a fake. */
   readIssue?: (repo: string, number: number) => Promise<GithubIssue>;
+  /** The PR review gate's GitHub port (FAC-32); default the GitHub CLI. Tests pass a fake. */
+  prReview?: PrReviewGitHub;
+}
+
+/** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
+export function parsePullRequestRef(raw: string, repo: string): string | { error: string } {
+  const m = /^(?:https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/|#?)(\d+)\/?$/i.exec(raw.trim());
+  if (m === null) return { error: `not a pull request: ${raw} (expected 7, #7 or a pull request URL)` };
+  if (m[1] !== undefined && m[1].toLowerCase() !== repo.toLowerCase()) return { error: `${m[1]} is not this project's repository (${repo})` };
+  return m[2] ?? '';
 }
 
 /** The issue number `raw` names in `repo` (`7`, `#7`, `owner/repo#7` or an issue URL), or the error text. Pure. */
@@ -285,7 +302,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The nine tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `shutdown_factory`. */
+/** The thirteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -458,18 +475,19 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
           problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
         }
         if (validating && result.flow !== 'revision') problems.push(`${task.id} is validation: only the revision flow can run on it; give decision.flow revision`);
-        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
+        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined, ctx.project)));
       }
 
       const earlier: EarlierCode | undefined = validating ? undefined : await earlierCode(home, ctx.project, task);
       const steps = FLOWS[flowOf(result)];
-      const needsCode = steps.includes('implement') && steps.indexOf(step) > steps.indexOf('implement');
+      const implementer = implementerOf(flowOf(result));
+      const needsCode = steps.includes(implementer) && steps.indexOf(step) > steps.indexOf(implementer);
       if (validating) {
         if (code !== undefined) problems.push('code does not apply to a task in validation: the revision starts from the pull request branch');
       } else if (earlier === undefined) {
         if (code === 'continue') problems.push('there is no earlier code to continue from');
         else if (needsCode) problems.push(`there is no earlier code to run ${step} on: start at prepare`);
-      } else if (code === undefined && steps.includes('implement')) {
+      } else if (code === undefined && steps.includes(implementer)) {
         problems.push(`code is missing: run ${earlier.run} left ${earlier.commits} commit(s); say fresh or continue`);
       } else if (code === 'fresh' && needsCode) {
         problems.push(`${step} needs code to work on: use code continue, or start at prepare`);
@@ -617,6 +635,24 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const reviewPullRequestTool = tool(
+    'review_pull_request',
+    "Runs the deterministic PR review gate on one pull request of this project's repository: if the project's auto-merge rules allow it, it is approved and squash-merged; otherwise it is left untouched. No judgement is involved. Input: the pull request number, #number or the pull request URL. Call it only when a person asks to review, auto-merge or merge a pull request.",
+    { pr: z.string() },
+    async (args: { pr: string }) => {
+      const ref = parsePullRequestRef(args.pr, ctx.project.repo);
+      if (typeof ref !== 'string') return fail(ref.error);
+      let result;
+      try {
+        result = await reviewPullRequest(options.prReview ?? createPrReviewGitHub(), ctx.project, ref);
+      } catch (err) {
+        return fail(`could not review ${ref}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      session.updates.push(`pull request ${result.url ?? ref}: ${result.outcome}${result.reasons.length > 0 ? ` — ${result.reasons.join('; ')}` : ''}`);
+      return ok(JSON.stringify(result));
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -725,7 +761,40 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, shutdownFactory] as unknown as SdkTool[];
+  const listFeedback = tool(
+    'list_feedback',
+    'Lists the feedback reports (/feedback) waiting in the factory home, newest first: name, creation time, project, user and a message summary. Archived reports are left out. Read-only.',
+    {},
+    async () => {
+      const all = await listFeedbackReports(ctx.factory.home);
+      return ok(JSON.stringify({ total: all.length, reports: all.slice(0, 50) }, null, 2));
+    },
+  );
+
+  const readFeedback = tool(
+    'read_feedback',
+    'Reads one feedback report by name (from list_feedback), archived ones too: its message, the Slack thread and the report details. To file it as a task, call file_task afterwards. Read-only.',
+    { name: z.string().describe('The report folder name from list_feedback.') },
+    async (args: { name: string }) => {
+      const read = await readFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in read) return fail(read.error);
+      return ok(JSON.stringify({ ...read, message: cut(read.message, 4000), thread: cut(read.thread, 8000) }, null, 2));
+    },
+  );
+
+  const archiveFeedback = tool(
+    'archive_feedback',
+    'Marks a feedback report handled and moves it to feedback/archive/. It takes effect at once and stands; it files nothing (use file_task for that).',
+    { name: z.string().describe('The report folder name from list_feedback.'), reason: z.string().optional().describe('Why it is handled, for example the task it was filed as.') },
+    async (args: { name: string; reason?: string }) => {
+      const moved = await archiveFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in moved) return fail(moved.error);
+      session.updates.push(`feedback ${args.name}: archived`);
+      return ok(`${args.name}: archived as feedback/archive/${moved.archivedAs}`);
+    },
+  );
+
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory] as unknown as SdkTool[];
 }
 
 /**
@@ -741,8 +810,12 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
       type: z.enum(TASK_TYPES),
       description: z.string().describe('What is wanted, complete and in the person\'s terms.'),
       after: z.array(z.number().int().nonnegative()).optional().describe('Indexes of earlier file_task calls to wait for.'),
+      ...(isFactoryProject(ctx.project)
+        ? { flow: z.enum(['config-change']).optional().describe('Only for a request to reconfigure a project (its projects/<name>.yml): config-change.') }
+        : {}),
     },
-    async (args) => {
+    async (input) => {
+      const args = input as typeof input & { flow?: 'config-change' };
       const title = args.title.trim();
       if (title === '') return fail('nothing recorded: the title is empty');
       if (args.description.trim() === '') return fail('nothing recorded: the description is empty');
@@ -751,7 +824,7 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
       const source = taskSource(ctx.thread, sourceTs);
       const existing = await ctx.tasks.findBySource(source);
       if (existing !== undefined) return fail(`nothing recorded: this message already has the task ${existing.id}`);
-      session.files.push({ title, type: args.type, description: args.description, ...(args.after !== undefined && args.after.length > 0 ? { after: args.after } : {}) });
+      session.files.push({ title, type: args.type, description: args.description, ...(args.flow !== undefined && isFactoryProject(ctx.project) ? { flow: args.flow } : {}), ...(args.after !== undefined && args.after.length > 0 ? { after: args.after } : {}) });
       return ok(`recorded as request #${session.files.length - 1}; filed when you finish with done`);
     },
   ) as unknown as SdkTool;
@@ -782,15 +855,23 @@ export async function buildControllerCall(
       tasks: dataBlock('tasks', JSON.stringify(existing, null, 2)),
       question: input.question === undefined ? 'None.' : dataBlock('question', input.question),
       keys: input.keys.join(', '),
-      flows: flowsText(),
+      flows: flowsText(isFactory),
+      configRule: configRuleText(isFactory),
       projectTypes: projectTypesText(isFactory),
     },
   };
 }
 
+/** The controller prompt's rule for a request to reconfigure a project. */
+export function configRuleText(isFactory: boolean): string {
+  return isFactory
+    ? 'A request to reconfigure a project (a setting of its `projects/<name>.yml`: commands, limits, protected paths, tests, pr-watch, github-issues, debug) is new work: `file_task` with `flow: config-change`, and name the project in the description.'
+    : "A request to change this project's factory configuration is filed in the anthill-factory channel: say so in `reply`, file nothing.";
+}
+
 /** The flows and their steps, one line each, for the prompt. */
-function flowsText(): string {
-  return FLOW_NAMES.map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
+export function flowsText(isFactory: boolean): string {
+  return flowsFor(isFactory).map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
 }
 
 /** Carries out one recorded run request: the decision on the task, then the order for its next run. */
@@ -869,6 +950,7 @@ export async function applyFile(ctx: RunContext, requests: readonly FileRequest[
       project: ctx.project.name,
       source,
       description: request.description,
+      ...(request.flow !== undefined ? { flow: request.flow } : {}),
       ...(after.length > 0 ? { after } : {}),
     });
     await ctx.tasks.appendLog(task.id, `filed by controller, asked by ${requestedBy}${after.length > 0 ? `; after ${after.join(', ')}` : ''}`);

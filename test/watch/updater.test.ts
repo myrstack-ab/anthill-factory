@@ -234,6 +234,20 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.notEqual(h.head(), later);
   });
 
+  it('verification runs the config check, and a failing check refuses the sha (FAC-33)', async () => {
+    assert.equal(VERIFY_COMMANDS[VERIFY_COMMANDS.length - 1], 'npm run check-config');
+    const h = await makeHarness('watch-config-check');
+    const before = h.head();
+    const bad = await commitToOrigin(h.fx, { write: { 'README.md': '# broken config\n' } }, 'Break the config');
+    h.script = (command, at) => (at === 'verify' && command === 'npm run check-config' ? failed('projects/x.yml: name: wrong\n') : undefined);
+    const result = await h.cycle(h.newUpdater());
+    assert.equal(result.kind, 'refused');
+    assert.equal(result.kind === 'refused' && result.command, 'npm run check-config');
+    assert.equal(h.head(), before);
+    assert.ok(!h.events.some((e) => e.endsWith('drain') || e.endsWith('start')));
+    assert.ok(h.notices[0]!.includes(`refused ${shortSha(bad)}`));
+  });
+
   it('a sha that fails verification is refused: logged to <home>/watch/refused/<sha>.log, notified, never retried, never drained', async () => {
     const h = await makeHarness('watch-refused');
     const before = h.head();

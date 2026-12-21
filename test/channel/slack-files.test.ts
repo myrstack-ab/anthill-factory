@@ -272,3 +272,27 @@ describe('Slack channel — postFiles resolves with the ts of the message the up
     await assert.rejects(createSlackChannel(slack.client, { shareLookup: FAST }).postFiles(THREAD, 's', FILES), /UPLOAD-FAILURE-MARKER/);
   });
 });
+
+describe('feedback files (FAC-16)', () => {
+  const withFiles: FakeMessage = {
+    ts: '1734251000.001200', user: 'U1', text: 'x',
+    files: [{ id: 'F9', name: 'a.png', mimetype: 'image/png', size: 3, url_private: 'https://p', url_private_download: 'https://d' } as never],
+  };
+
+  it('readThread maps files only when asked', async () => {
+    const slack = fakeSlack({ threadAt: () => [[withFiles]] });
+    const channel = createSlackChannel(slack.client);
+    const [plain] = await channel.readThread(THREAD);
+    assert.equal(plain?.files, undefined);
+    const [with_] = await channel.readThread(THREAD, { includeFiles: true });
+    assert.deepEqual(with_?.files, [{ id: 'F9', name: 'a.png', mimetype: 'image/png', size: 3, url: 'https://d' }]);
+  });
+
+  it('downloadFile uses the stubbed download and rejects without a url', async () => {
+    const urls: string[] = [];
+    const channel = createSlackChannel(fakeSlack().client, { download: async (u) => (urls.push(u), new Uint8Array([7])) });
+    assert.deepEqual(await channel.downloadFile!({ id: 'F', name: 'n', url: 'https://d' }), new Uint8Array([7]));
+    assert.deepEqual(urls, ['https://d']);
+    await assert.rejects(channel.downloadFile!({ id: 'F', name: 'n' }), /no download url/);
+  });
+});

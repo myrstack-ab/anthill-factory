@@ -1,3 +1,4 @@
+import { processLog } from './log.js';
 import type { RunContext, RunEnding } from './types.js';
 
 // The per-run metrics facade (spec §4.4): the one place run metrics are recorded. It writes a file
@@ -158,7 +159,7 @@ export async function writeMetrics(ctx: RunContext, metrics: RunMetrics, ending:
     const about = { taskId: ctx.task?.id ?? null, type: ctx.task?.type ?? null, project: ctx.project.name, ending };
     await ctx.run.write('metrics', { ...about, ...metrics.snapshot() });
   } catch (err) {
-    console.error(`metrics not written: ${err instanceof Error ? err.message : String(err)}`);
+    processLog().error(`metrics not written: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

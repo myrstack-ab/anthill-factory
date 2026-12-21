@@ -22,13 +22,15 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **A plain re-run starts over.** A later mention or `factory retry` of a
   `blocked` task judges it again, also when it was forced, and builds from the
   base branch. To continue from the last run's code, ask the Controller again.
-- **`done` is not set on merge.** Nothing tracks a merge, so a task held by `after` (§4.6)
+- **`done` is not set on merge.** Nothing tracks a merge (a merge by the PR review gate, §16, included: the task stays `validation`), so a task held by `after` (§4.6)
   starts when a person names it (*go FAC-32*), unless its prerequisites were set `done` by hand.
 - **A stop reaches a run in another process at its next step.** A controller stop interrupts an agent call at once only when the run is in the listener process; a run started by `factory retry` or `factory run` ends at its next step boundary.
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records
-  them in the deferred-mentions file instead.
+  them in the deferred-mentions file instead. Mentions posted while no
+  listener was connected are read back from channel history on the next
+  start, at most 24 hours back (WATCH_SPEC §3a).
 - **Dispatcher state.** Queued and waiting jobs are in memory only: a restart
   forgets the waiting set (a resumed waiting task counts as a new job), and a
   crash loses the queue (task files remain; mention again). If every ongoing

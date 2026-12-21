@@ -18,3 +18,11 @@ limits:
   lines: 400
   rewinds: 2
   step-timeout-minutes: 20
+pr-watch:
+  conflict:
+    enabled: true
+  checks-failed:
+    enabled: true
+  green:
+    enabled: true
+    workflow: pr-review
