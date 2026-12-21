@@ -9,6 +9,7 @@ import type { TriggerRule } from '../config.js';
 import type { SessionManager } from '../session/manager.js';
 import type { Channel, ChannelFile, PostOptions, ReadThreadOptions, ThreadFile, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
+import { catchUpMissed, JOURNAL_HEARTBEAT_MS, type HistoryApi, type SlackJournal } from './slack-catchup.js';
 
 /** The environment variables holding the Slack secrets. */
 export const SLACK_BOT_TOKEN = 'SLACK_BOT_TOKEN';
@@ -697,6 +698,12 @@ export interface MentionIntake {
   click(body: unknown): Promise<void>;
   /** Queues mentions (already acknowledged earlier) in order, without `onReceived`. */
   replay(mentions: readonly Mention[]): void;
+  /**
+   * One message read back from history after downtime (WATCH_SPEC.md §3a): a mention of the bot
+   * goes the `receive` way, any other top-level message the trigger way. A message already taken
+   * in, from a bot, an edit or the bot's own is ignored. True when the message was taken in.
+   */
+  catchUp(event: MessageEvent): Promise<boolean>;
   /** Drains the queue: the job in flight finishes, the rest go to `onDeferred`; resolves when the queue is idle. */
   drain(): Promise<void>;
 }
@@ -712,6 +719,10 @@ export interface MentionIntakeOptions {
   selfUserId?: () => string | undefined;
   /** Interactive sessions: a thread they own takes every human message, outside the queue. */
   sessions?: Pick<SessionManager, 'owns' | 'relay' | 'reaction'>;
+  /** Keys taken in by earlier processes (the journal), oldest first: dropped as already seen. */
+  seen?: Iterable<string>;
+  /** Called with each key the intake takes in for the first time (to journal it). */
+  onRemember?: (key: string) => void;
 }
 
 /** Builds the intake over a queue and the handlers. Effects: only the handlers and `log`. */
@@ -719,10 +730,15 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
   const { queue, handlers, log } = options;
   const channels = new Set(options.channels);
   const delivered = new Set<string>();
+  for (const key of options.seen ?? []) {
+    delivered.add(key);
+    if (delivered.size > DEDUPE_LIMIT) delivered.delete(delivered.values().next().value!);
+  }
 
   const remember = (key: string): boolean => {
     if (delivered.has(key)) return false;
     delivered.add(key);
+    options.onRemember?.(key);
     if (delivered.size > DEDUPE_LIMIT) {
       const oldest = delivered.values().next().value;
       if (oldest !== undefined) delivered.delete(oldest);
@@ -751,7 +767,7 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
   };
   const triggers = options.triggers ?? [];
 
-  return {
+  const intake: MentionIntake = {
     async receive(event) {
       const mention = mentionFrom(event, channels);
       if (mention === undefined) return;
@@ -805,11 +821,28 @@ export function createMentionIntake(options: MentionIntakeOptions): MentionIntak
       }
     },
 
+    async catchUp(event) {
+      if (!channels.has(event.channel) || delivered.has(`${event.channel}/${event.ts}`)) return false;
+      if (event.bot_id !== undefined || event.user === undefined) return false;
+      if (event.subtype !== undefined && event.subtype !== 'thread_broadcast') return false;
+      const self = options.selfUserId?.();
+      if (self === undefined || event.user === self) return false;
+      if ((event.text ?? '').includes(`<@${self}`)) {
+        await intake.receive(event);
+        return true;
+      }
+      const mention = triggers.length === 0 ? undefined : triggerFrom({ ...event, subtype: undefined }, triggers, self);
+      if (mention === undefined) return false;
+      await accept(mention);
+      return true;
+    },
+
     async drain() {
       queue.drain();
       await queue.idle();
     },
   };
+  return intake;
 }
 
 // ---- deferred mentions (WATCH_SPEC.md §3) ----
@@ -911,6 +944,8 @@ export interface SlackListenerOptions {
   sessions?: Pick<SessionManager, 'owns' | 'relay' | 'reaction'>;
   /** Receives one line per logged event. Default `console.error`. */
   log?: (line: string) => void;
+  /** The intake journal (WATCH_SPEC.md §3a): seen messages and the last connection, for `catchUp`. */
+  journal?: SlackJournal;
 }
 
 export interface SlackListener {
@@ -923,13 +958,22 @@ export interface SlackListener {
    * connection.
    */
   start(handlers: MentionHandlers, replay?: readonly Mention[]): Promise<void>;
+  /**
+   * Reads back the messages posted while no listener was connected, since the journal's last
+   * connection, and takes them in like live events; then keeps the journal's connection time
+   * current. Call it once, after `start` and after interactive sessions are restored.
+   */
+  catchUp(): Promise<void>;
   /** Closes the connection. A run in flight carries on; queued mentions still run. */
   stop(): Promise<void>;
   /**
-   * Stops starting runs: the run in flight finishes; queued mentions and mentions arriving
-   * meanwhile go to `onDeferred`. Then closes the connection and resolves.
+   * Stops starting runs: the mention run in flight finishes; queued mentions and mentions
+   * arriving meanwhile go to `onDeferred`. The connection stays open, so mentions posted while
+   * task runs finish are still recorded; `disconnect` closes it.
    */
   drain(): Promise<void>;
+  /** Closes the connection after `drain`, once every run has ended. */
+  disconnect(): Promise<void>;
 }
 
 /**
@@ -951,6 +995,17 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
   let intake: MentionIntake | undefined;
   let selfUserId: string | undefined;
   const triggers = options.triggers ?? [];
+  const journal = options.journal;
+  let heartbeat: NodeJS.Timeout | undefined;
+  const closeJournal = async (): Promise<void> => {
+    if (heartbeat !== undefined) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      // Connected until now: the next start reads back from here.
+      journal?.touch();
+    }
+    await journal?.flush();
+  };
 
   app.error(async (error) => {
     log(`slack: listener error — ${describe(error)}`);
@@ -962,7 +1017,16 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
 
     async start(handlers: MentionHandlers, replay: readonly Mention[] = []): Promise<void> {
       if (intake !== undefined) throw new Error('the Slack listener is already started');
-      const started = createMentionIntake({ channels, queue, handlers, log, triggers, selfUserId: () => selfUserId, ...(options.sessions !== undefined ? { sessions: options.sessions } : {}) });
+      const started = createMentionIntake({
+        channels,
+        queue,
+        handlers,
+        log,
+        triggers,
+        selfUserId: () => selfUserId,
+        ...(options.sessions !== undefined ? { sessions: options.sessions } : {}),
+        ...(journal !== undefined ? { seen: journal.seen, onRemember: (key: string) => journal.remember(key) } : {}),
+      });
       intake = started;
       app.event('app_mention', async ({ event }) => {
         await started.receive(event);
@@ -979,31 +1043,56 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
         await started.click(body);
       });
       await app.init();
-      if (triggers.length > 0) {
-        try {
-          selfUserId = (await app.client.auth.test()).user_id;
-        } catch (err) {
-          log(`slack: could not look up the bot user id; messages with a mention are skipped by trigger rules — ${describe(err)}`);
-        }
+      try {
+        selfUserId = (await app.client.auth.test()).user_id;
+      } catch (err) {
+        log(`slack: could not look up the bot user id; no catch-up, and messages with a mention are skipped by trigger rules — ${describe(err)}`);
       }
       // Initialised: the Web API client works. No event arrives before `app.start`.
       started.replay(replay);
       await app.start();
     },
 
+    async catchUp(): Promise<void> {
+      if (intake === undefined) throw new Error('the Slack listener is not started');
+      if (journal === undefined || heartbeat !== undefined) return;
+      if (selfUserId === undefined) {
+        log('slack: no catch-up — the bot user id is unknown');
+      } else {
+        try {
+          await catchUpMissed({
+            client: app.client as unknown as HistoryApi,
+            intake,
+            channels,
+            lastConnectedAt: journal.lastConnectedAt,
+            now: Date.now(),
+            log,
+          });
+        } catch (err) {
+          log(`slack: catch-up failed — ${describe(err)}`);
+        }
+      }
+      // Only from here on: a crash during the catch-up leaves the old connection time, so the next start reads back again.
+      journal.touch();
+      heartbeat = setInterval(() => journal.touch(), JOURNAL_HEARTBEAT_MS);
+      heartbeat.unref();
+    },
+
     async stop(): Promise<void> {
+      await closeJournal();
       await app.stop();
     },
 
     async drain(): Promise<void> {
-      if (intake === undefined) {
-        queue.drain();
-        await queue.idle();
-        return;
-      }
-      await intake.drain();
+      if (intake === undefined) queue.drain();
+      else await intake.drain();
+      await queue.idle();
+    },
+
+    async disconnect(): Promise<void> {
+      await closeJournal();
       await app.stop();
-      // A mention that arrived between the queue going idle and the connection closing.
+      // A mention that arrived while the connection was closing: deferred like the others.
       await queue.idle();
     },
   };
