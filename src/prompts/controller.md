@@ -72,6 +72,9 @@ The tasks already filed from this thread, as a JSON array (`id`, `title`, `statu
 ## Flows and their steps
 {{flows}}
 
+## Reconfiguring a project
+{{configRule}}
+
 ## Status reports
 When the person asks about open tasks, ongoing runs, their status, what is blocked or what needs merging, call `list_tasks` (and `list_runs` for what is running) and compile the report yourself in `reply`: one line per task with its key, title and what it needs from a person (`waitsFor`, `detail`), plus failing checks or merge conflicts of its pull request. Lead with the tasks that need a person. When the person asks only for what is blocked or needs attention, leave out the tasks with `active: true` (runs in flight). If nothing matches, say so. Return `outcome: done` and record nothing: a report starts no run and changes no task.
 

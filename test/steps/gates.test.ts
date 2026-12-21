@@ -587,3 +587,46 @@ describe('structuralGates — the gates that need no command (spec §7.2)', () =
     assert.ok(results.every((gate) => gate.passed));
   });
 });
+
+describe('gates — the config-change flow (FAC-33)', () => {
+  const PROTECTED = ['.github/**', '**/.env*', 'factory.yml', 'projects/**'];
+  const CONFIG = { write: { 'projects/portal.yml': 'name: portal\n' } };
+
+  async function runIn(flow: 'config-change' | 'solution' | 'one-shot', change: Change): Promise<StepResult> {
+    const ctx = await newRun(fx, { criteria: INSPECT_CRITERION, project: fakeProject({ protected: PROTECTED }) });
+    ctx.task = await fx.tasks.update(ctx.task.id, { flow });
+    const workspace = await addWorkspace(fx, ctx);
+    await applyChange(workspace.path, change);
+    return gatesStep.run(ctx);
+  }
+
+  it('a projects/*.yml change passes `protected` in config-change and fails in the other flows', async () => {
+    assert.deepEqual(await runIn('config-change', CONFIG), { kind: 'continue' });
+    for (const flow of ['solution', 'one-shot'] as const) {
+      const result = await runIn(flow, CONFIG);
+      assert.equal(result.kind, 'rewind');
+      assert.ok(result.kind === 'rewind' && result.findings.includes('projects/portal.yml'));
+    }
+  });
+
+  it('factory.yml and nested project paths still fail in config-change, and the rewind goes to configure', async () => {
+    for (const path of ['factory.yml', 'projects/sub/x.yml']) {
+      const result = await runIn('config-change', { write: { [path]: 'x: 1\n' } });
+      assert.equal(result.kind, 'rewind');
+      assert.ok(result.kind === 'rewind' && result.to === 'configure' && result.findings.includes(path));
+    }
+  });
+
+  it('other flows still rewind to implement', async () => {
+    const result = await runIn('solution', { write: { 'factory.yml': 'x: 1\n' } });
+    assert.ok(result.kind === 'rewind' && result.to === 'implement');
+  });
+
+  it('config-change needs no added test', async () => {
+    const ctx = await newRun(fx, { criteria: TEST_CRITERION, project: fakeProject({ protected: PROTECTED }) });
+    ctx.task = await fx.tasks.update(ctx.task.id, { flow: 'config-change' });
+    const workspace = await addWorkspace(fx, ctx);
+    await applyChange(workspace.path, CONFIG);
+    assert.deepEqual(await gatesStep.run(ctx), { kind: 'continue' });
+  });
+});

@@ -88,7 +88,7 @@ export function createSurveyStep(options: SurveyOptions = {}): Step {
         readers: { model: readerModel(ctx.factory) },
         schema: surveySchema,
         vars: {
-          ...projectVars(ctx.project),
+          ...projectVars(ctx.project, ctx.task?.flow),
           clone,
           workDir: work.path,
           task: taskBlock(task),

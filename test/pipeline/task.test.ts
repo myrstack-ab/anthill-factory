@@ -178,7 +178,7 @@ describe('task pipeline — its steps (spec §4.2)', () => {
   it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'configure', 'config-check', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -204,10 +204,22 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
       'judge survey ideation intent-sign-off plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
-    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && !(FLOWS.revision.includes(name) && name !== 'judge')));
+    assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && name !== 'configure' && name !== 'config-check' && !(FLOWS.revision.includes(name) && name !== 'judge')));
+    assert.equal(names('config-change'), 'judge survey prepare configure config-check gates review open-pr report');
     assert.equal(names('revision'), 'judge pr-checkout revise revision-checks push-revision');
     assert.equal(names('investigate'), 'judge investigate');
     assert.deepEqual(all.filter((name) => FLOWS['one-shot'].includes(name)), [...FLOWS['one-shot']]);
+  });
+
+  it('config-change: the configurer and the config check run in that flow only', () => {
+    assert.ok(taskSteps().map((step) => step.name).includes('configure'));
+    assert.ok(taskSteps().map((step) => step.name).includes('config-check'));
+    for (const step of ['configure', 'config-check']) {
+      assert.equal(inFlow('config-change', step), true);
+      for (const flow of ['one-shot', 'solution', 'investigate', 'revision'] as const) assert.equal(inFlow(flow, step), false, `${flow} ${step}`);
+    }
+    assert.equal(inFlow('config-change', 'implement'), false);
+    assert.equal(inFlow('config-change', 'prove'), false);
   });
 
   it('inFlow: investigate runs only judge and investigate', () => {

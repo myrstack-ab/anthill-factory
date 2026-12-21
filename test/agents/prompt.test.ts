@@ -79,7 +79,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -174,8 +174,9 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         subject: dataBlock('subject', 'FAC-7: sketches'),
         messages: dataBlock('messages', '[]'),
       },
-      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', projectTypes: '' },
+      controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', configRule: '', projectTypes: '' },
       session: { messages: dataBlock('messages', '[]') },
+      configure: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
       revise: {
         task: taskBlock(TASK),
@@ -304,6 +305,21 @@ describe('projectVars — what every agent step is told about the project (spec 
     assert.ok(withTest.includes('node run-tests.js'));
     assert.notEqual(withTest, withoutTest);
     assert.match(withoutTest, /no test command/i);
+  });
+});
+
+describe('configure prompt and the config-change protected text (FAC-33)', () => {
+  it('configure.md has both sections and restricts the agent to projects/*.yml', async () => {
+    const template = await loadPrompt('configure');
+    assert.match(template.system, /projects\/\*\.yml/);
+    assert.match(template.prompt, /npm run check-config/);
+    assert.match(template.prompt, /\{\{brief\}\}/);
+  });
+
+  it('the protected text has the config-change suffix only for that flow', () => {
+    assert.ok(projectVars(fakeProject(), 'config-change')['protected']?.includes('except `projects/*.yml`'));
+    assert.ok(!projectVars(fakeProject(), 'solution')['protected']?.includes('projects/*.yml'));
+    assert.ok(!projectVars(fakeProject())['protected']?.includes('projects/*.yml'));
   });
 });
 

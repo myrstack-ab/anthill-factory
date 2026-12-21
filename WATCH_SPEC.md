@@ -110,7 +110,7 @@ after each check ends; checks never overlap:
    `<home>/watch/refused/<sha>.log` exists) â†’ skip.
 5. **Verify** the new sha before touching the running factory: a temporary detached worktree
    of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
-   `npm run typecheck` and `npm test`, without the GitHub App, Slack and model credentials the
+   `npm run typecheck`, `npm test` and `npm run check-config`, without the GitHub App, Slack and model credentials the
    watch holds (`VERIFY_ENV_REMOVED`), so they run as in a fresh checkout. Any failure â†’ the sha is refused: log the command and the
    tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (Â§6), remove the
    worktree. Success â†’ remove the worktree, continue.
@@ -133,6 +133,13 @@ listener drain and is down only for the merge and `npm ci`. It restarts on every
 whether or not the update touched `src/web/`. A skipped or refused sha touches neither child.
 
 ## 5. Listener lifecycle
+
+- **Configuration.** Every listener start, a restart after a crash or an update included, is a new
+  process (`node --import tsx src/cli.ts slack --config <file>`) that loads `factory.yml` and the
+  `projects/<name>.yml` of its channels; the watch holds no config values. A config change on disk
+  (for instance a merged `config-change` pull request, FACTORY_SPEC §4.2) therefore applies at the
+  next listener start, and a sha whose config fails `npm run check-config` is refused in step 5 of §4
+  instead of ending in a listener that exits 2.
 
 - An exit that the watch did not request (crash, non-zero code, or zero without a drain) â†’
   restart after a backoff of 5 s, doubling per consecutive crash, at most 5 min; a listener

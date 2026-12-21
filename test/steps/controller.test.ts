@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { buildControllerCall, CONTROLLER_MAX_TURNS, controllerMessage, controllerSchemaFor, controllerStep, createControllerTools, fileTaskTool, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
+import { applyFile, buildControllerCall, configRuleText, decisionProblems, flowsText, CONTROLLER_MAX_TURNS, controllerMessage, controllerSchemaFor, controllerStep, createControllerTools, fileTaskTool, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
 import { toolsFor } from '../../src/agents/runner.js';
 import { writeFile } from 'node:fs/promises';
 import type { ControllerOptions, ControllerSession } from '../../src/steps/controller.js';
@@ -19,7 +19,7 @@ import { controllableKeys } from '../../src/steps/mention.js';
 import { createDispatcher } from '../../src/dispatch/dispatcher.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import { stepModel } from '../../src/config.js';
-import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { fakeProject, openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 
 const fixtures: Fixture[] = [];
@@ -1103,6 +1103,71 @@ describe('controller — new tools (FAC-14)', () => {
     const refused = await t.call('file_task', { title: 'C', type: 'bug', description: 'd' });
     assert.equal(refused.isError, true);
     assert.match(refused.text, /already has the task FAC-\d+/);
+  });
+});
+
+describe('the config-change flow in the controller (FAC-33)', () => {
+  const emptySession = (): ControllerSession => ({ keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] });
+
+  async function factoryRun(label: string): Promise<TaskRunContext> {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    return newRun(fx, { project: fakeProject({ name: 'anthill-factory' }) });
+  }
+
+  it('file_task has a flow argument only in the factory project', async () => {
+    const inFactory = fileTaskTool(await factoryRun('ctl-flow-arg'), emptySession(), TS1) as unknown as { inputSchema: Record<string, unknown> };
+    assert.ok('flow' in inFactory.inputSchema);
+    const fx = await makeFixture('ctl-flow-arg-other');
+    fixtures.push(fx);
+    const other = fileTaskTool(await newRun(fx), emptySession(), TS1) as unknown as { inputSchema: Record<string, unknown> };
+    assert.ok(!('flow' in other.inputSchema));
+  });
+
+  it('file_task records the flow and applyFile creates the task with it', async () => {
+    const ctx = await factoryRun('ctl-flow-file');
+    const session = emptySession();
+    const tool = fileTaskTool(ctx, session, TS1);
+    await tool.handler({ title: 'Reconfigure portal', type: 'tweak', description: 'lint with npm run lint', flow: 'config-change' }, {});
+    assert.equal(session.files[0]!.flow, 'config-change');
+    const [filed] = await applyFile(ctx, session.files, 'U9', TS1);
+    assert.equal((await ctx.tasks.read(filed!.taskId)).flow, 'config-change');
+  });
+
+  it('file_task ignores a flow outside the factory project', async () => {
+    const fx = await makeFixture('ctl-flow-ignored');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session = emptySession();
+    await fileTaskTool(ctx, session, TS1).handler({ title: 'T', type: 'tweak', description: 'd', flow: 'config-change' }, {});
+    assert.equal(session.files[0]!.flow, undefined);
+  });
+
+  it('decisionProblems accepts config-change at configure in anthill-factory and refuses it elsewhere', async () => {
+    const fx = await makeFixture('ctl-flow-decision');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const task = await fx.tasks.update(ctx.task.id, { flow: 'config-change' });
+    const work = createWorkDir(fx.home, task.id);
+    assert.deepEqual(await decisionProblems(task, 'configure', work, true, 'anthill-factory'), []);
+    assert.deepEqual(await decisionProblems(task, 'configure', work, true, 'portal'), ['config-change exists only in anthill-factory']);
+    assert.match((await decisionProblems(task, 'implement', work, true, 'anthill-factory'))[0]!, /not a step of the config-change flow/);
+  });
+
+  it('the controller prompt vars list config-change and the config rule only for anthill-factory', async () => {
+    assert.match(flowsText(true), /- config-change: judge, survey, prepare, configure, config-check/);
+    assert.doesNotMatch(flowsText(false), /config-change/);
+    assert.match(configRuleText(true), /flow: config-change/);
+    assert.doesNotMatch(configRuleText(false), /flow: config-change/);
+    const ctx = await factoryRun('ctl-flow-vars');
+    const call = await buildControllerCall(ctx, emptySession(), { message: {}, thread: [], question: undefined, keys: [], sourceTs: TS1 });
+    assert.match(call.vars['flows']!, /config-change/);
+    assert.match(call.vars['configRule']!, /config-change/);
+    const fx = await makeFixture('ctl-flow-vars-other');
+    fixtures.push(fx);
+    const other = await buildControllerCall(await newRun(fx), emptySession(), { message: {}, thread: [], question: undefined, keys: [], sourceTs: TS1 });
+    assert.doesNotMatch(other.vars['flows']!, /config-change/);
+    assert.doesNotMatch(other.vars['configRule']!, /flow: config-change/);
   });
 });
 

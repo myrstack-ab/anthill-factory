@@ -9,14 +9,14 @@ import type { AgentCall } from '../agents/prompt.js';
 import { createPullRequestStatusReader } from '../git/github.js';
 import { getIssue } from '../git/issues.js';
 import type { GithubIssue } from '../git/issues.js';
-import { isFactoryProject, requestTypesFor } from '../factory-project.js';
+import { FACTORY_PROJECT, flowsFor, isFactoryProject, requestTypesFor } from '../factory-project.js';
 import { openRunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { ImportOneResult } from '../intake/github-issues.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf, runNumbers } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
-import { CRITERION_METHODS, DEFAULT_FLOW, DEFAULT_REQUEST_TYPE, FLOW_NAMES, FLOWS, SKETCH_PLANS, TASK_TYPES, flowLimits } from '../types.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, DEFAULT_REQUEST_TYPE, FLOW_NAMES, FLOWS, SKETCH_PLANS, TASK_TYPES, flowLimits, implementerOf } from '../types.js';
 import type { CriterionMethod, FlowName, RequestType, RunContext, SdkTool, Step, StepResult, Task, TaskStatus, TaskType } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
@@ -107,6 +107,8 @@ export interface FileRequest {
   description: string;
   /** 0-based indexes of earlier requests of this mention that must be finished first. */
   after?: number[];
+  /** The flow the task runs, set for a config-change request. */
+  flow?: FlowName;
 }
 
 /** A task the controller filed. */
@@ -207,20 +209,22 @@ function decided(task: Task, decision: ControllerDecision | undefined): Task {
  * judge would have decided is missing or contradicts itself, or the run would pass over a plan or a
  * sign-off that does not exist. Empty when it can start.
  */
-export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean): Promise<string[]> {
+export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean, project: string | { name: string } = FACTORY_PROJECT): Promise<string[]> {
   if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${FLOW_NAMES.join(', ')})`];
   const flow = task.flow;
   const steps = FLOWS[flow];
+  if (flow === 'config-change' && !isFactoryProject(project)) return ['config-change exists only in anthill-factory'];
   if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
   if (flow === 'investigate' || flow === 'revision') return [];
 
   const problems: string[] = [];
-  if (task.sketch === undefined) problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
+  if (task.sketch === undefined && flow !== 'config-change') problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
   if (task.acceptance.length === 0) problems.push('decision.criteria is missing: the task has no acceptance criteria');
   else {
     const refused = autoOverride(task.acceptance, hasTestCommand);
     if (refused !== undefined) problems.push(`the acceptance criteria cannot be used: ${refused}`);
   }
+  if (flow === 'config-change') return problems;
 
   if (flow === 'one-shot') {
     if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`one-shot makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
@@ -459,18 +463,19 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
           problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
         }
         if (validating && result.flow !== 'revision') problems.push(`${task.id} is validation: only the revision flow can run on it; give decision.flow revision`);
-        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
+        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined, ctx.project)));
       }
 
       const earlier: EarlierCode | undefined = validating ? undefined : await earlierCode(home, ctx.project, task);
       const steps = FLOWS[flowOf(result)];
-      const needsCode = steps.includes('implement') && steps.indexOf(step) > steps.indexOf('implement');
+      const implementer = implementerOf(flowOf(result));
+      const needsCode = steps.includes(implementer) && steps.indexOf(step) > steps.indexOf(implementer);
       if (validating) {
         if (code !== undefined) problems.push('code does not apply to a task in validation: the revision starts from the pull request branch');
       } else if (earlier === undefined) {
         if (code === 'continue') problems.push('there is no earlier code to continue from');
         else if (needsCode) problems.push(`there is no earlier code to run ${step} on: start at prepare`);
-      } else if (code === undefined && steps.includes('implement')) {
+      } else if (code === undefined && steps.includes(implementer)) {
         problems.push(`code is missing: run ${earlier.run} left ${earlier.commits} commit(s); say fresh or continue`);
       } else if (code === 'fresh' && needsCode) {
         problems.push(`${step} needs code to work on: use code continue, or start at prepare`);
@@ -775,8 +780,12 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
       type: z.enum(TASK_TYPES),
       description: z.string().describe('What is wanted, complete and in the person\'s terms.'),
       after: z.array(z.number().int().nonnegative()).optional().describe('Indexes of earlier file_task calls to wait for.'),
+      ...(isFactoryProject(ctx.project)
+        ? { flow: z.enum(['config-change']).optional().describe('Only for a request to reconfigure a project (its projects/<name>.yml): config-change.') }
+        : {}),
     },
-    async (args) => {
+    async (input) => {
+      const args = input as typeof input & { flow?: 'config-change' };
       const title = args.title.trim();
       if (title === '') return fail('nothing recorded: the title is empty');
       if (args.description.trim() === '') return fail('nothing recorded: the description is empty');
@@ -785,7 +794,7 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
       const source = taskSource(ctx.thread, sourceTs);
       const existing = await ctx.tasks.findBySource(source);
       if (existing !== undefined) return fail(`nothing recorded: this message already has the task ${existing.id}`);
-      session.files.push({ title, type: args.type, description: args.description, ...(args.after !== undefined && args.after.length > 0 ? { after: args.after } : {}) });
+      session.files.push({ title, type: args.type, description: args.description, ...(args.flow !== undefined && isFactoryProject(ctx.project) ? { flow: args.flow } : {}), ...(args.after !== undefined && args.after.length > 0 ? { after: args.after } : {}) });
       return ok(`recorded as request #${session.files.length - 1}; filed when you finish with done`);
     },
   ) as unknown as SdkTool;
@@ -816,15 +825,23 @@ export async function buildControllerCall(
       tasks: dataBlock('tasks', JSON.stringify(existing, null, 2)),
       question: input.question === undefined ? 'None.' : dataBlock('question', input.question),
       keys: input.keys.join(', '),
-      flows: flowsText(),
+      flows: flowsText(isFactory),
+      configRule: configRuleText(isFactory),
       projectTypes: projectTypesText(isFactory),
     },
   };
 }
 
+/** The controller prompt's rule for a request to reconfigure a project. */
+export function configRuleText(isFactory: boolean): string {
+  return isFactory
+    ? 'A request to reconfigure a project (a setting of its `projects/<name>.yml`: commands, limits, protected paths, tests, pr-watch, github-issues, debug) is new work: `file_task` with `flow: config-change`, and name the project in the description.'
+    : "A request to change this project's factory configuration is filed in the anthill-factory channel: say so in `reply`, file nothing.";
+}
+
 /** The flows and their steps, one line each, for the prompt. */
-function flowsText(): string {
-  return FLOW_NAMES.map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
+export function flowsText(isFactory: boolean): string {
+  return flowsFor(isFactory).map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
 }
 
 /** Carries out one recorded run request: the decision on the task, then the order for its next run. */
@@ -903,6 +920,7 @@ export async function applyFile(ctx: RunContext, requests: readonly FileRequest[
       project: ctx.project.name,
       source,
       description: request.description,
+      ...(request.flow !== undefined ? { flow: request.flow } : {}),
       ...(after.length > 0 ? { after } : {}),
     });
     await ctx.tasks.appendLog(task.id, `filed by controller, asked by ${requestedBy}${after.length > 0 ? `; after ${after.join(', ')}` : ''}`);

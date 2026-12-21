@@ -125,6 +125,7 @@ repositories of other owners use the machine's authentication. Details:
 | `slack.channels` | Channel id → project name. |
 | `slack.triggers` | Optional rules that start a workflow from a top-level message matching a regex, with no mention. Keys: `project` (from `slack.channels`), `channel` (optional), `match` (JavaScript regex source, so `\[Error report`), `workflow`. Example: `- {project: portal, match: '\[Error report', workflow: product-debug}`. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
+| `models.configure` | The model of the `configure` step of the `config-change` flow; optional, default `sonnet`. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.controller` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the controller; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `sonnet`. |
 | `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
 | `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
@@ -140,6 +141,13 @@ repositories of other owners use the machine's authentication. Details:
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
+
+To check the configuration without starting anything, run `npm run check-config` (or
+`factory check-config [--config <factory.yml>] [--project <name>]`). It validates `factory.yml` and every
+`projects/*.yml`: well-formed YAML, no unknown key, no misspelled value, and that what is named exists
+(models, the project file of each channel, trigger workflows, a project's `name` matching its file name). It
+prints one `<file>: <key>: <message>` line per problem and exits 2, or prints `ok <file>` and exits 0.
+The watch runs it when it verifies an update.
 
 ## GitHub issues
 
@@ -300,6 +308,14 @@ Sonnet agent, whose git is read-only, edits the files; the harness commits, runs
 and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
 without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
+
+A fifth flow, `config-change`, exists in `anthill-factory` only: mention the bot there with a request to
+reconfigure a project ("reconfigure portal: lint with `npm run lint`") and the controller files a task
+with that flow. After the survey, a Sonnet agent (`models.configure`) changes the project's
+`projects/<name>.yml` and nothing else; the harness then runs the config check above and sends the run
+back to the agent with the problems (at most `limits.rewinds` times). The usual gates, review and pull
+request follow; this is the only flow that may change `projects/*.yml`. In another project's channel the
+controller tells you to ask in the factory channel.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
@@ -482,13 +498,16 @@ What it does, once at start and then every `watch.interval-minutes` (default 5):
 1. `git fetch`; nothing to do when the checkout is up to date, ahead or diverged, has
    uncommitted changes to tracked files, or the upstream sha was refused before.
 2. Verifies the new upstream sha in a temporary worktree under `<home>/watch/verify/`:
-   `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
+   `npm ci`, `npm run typecheck`, `npm test`, `npm run check-config`. A failure refuses the sha for good and writes
    `<home>/watch/refused/<sha>.log`.
 3. Drains the listener: the run in flight finishes, and the Slack connection stays open until
    every task run has ended; queued mentions and mentions arriving meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
    `<home>/deferred-tasks.jsonl`; both run first after the restart.
 4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
    again.
+
+Every listener start is a new process that reads `factory.yml` and the project files, so a merged change
+to the configuration applies at the update restart that follows it.
 
 A listener that exits on its own is restarted after a backoff (5 s, doubling, at most 5 min);
 five configuration-error exits in a row stop the watch with exit code 2. With `watch.notify`
