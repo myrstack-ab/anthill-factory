@@ -297,7 +297,7 @@ A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judg
 implement, then the checks and the pull request) for very straightforward changes with no product
 ambiguity, or `solution` (adds the survey, plan, sign-offs and mock-ups below) for new abstractions, core
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
-larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
+larger changes (50 files, 5000 lines); `one-shot` allows at least 20 files and 400 lines. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 The flows differ in the **intent** too (below): `solution` may add an ideation stage and an intent sign-off before the plan; `one-shot` never does, and its intent is a paraphrase or verbatim copy of the request that `judge` writes.
