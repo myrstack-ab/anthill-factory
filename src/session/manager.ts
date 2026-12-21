@@ -224,7 +224,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       return;
     }
     const run = await createSessionRunDir(home, thread);
-    const ctx: RunContext = { factory: deps.factory, project: context.project, channel: deps.channel, thread, tasks: context.tasks, agents: context.agents, run, rewinds: 0 };
+    const ctx: RunContext = { factory: deps.factory, project: context.project, channel: deps.channel, thread, tasks: context.tasks, agents: context.agents, run, rewinds: 0, requestType: 'session' };
     for (const m of batch) if (m.name === m.user) m.name = await nameOf(m.user);
     const last = batch[batch.length - 1]!;
     const keys = (await context.tasks.list()).filter((t) => t.project === context.project.name).map((t) => t.id);

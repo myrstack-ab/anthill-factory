@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { orderSection } from '../../src/agents/prompt.js';
 import type { PrWatchTrigger, PrWatchTriggerSettings } from '../../src/config.js';
 import type { TaskJob } from '../../src/dispatch/dispatcher.js';
+import type { PrReviewResult } from '../../src/pr-review/gate.js';
 import type { WatchedPullRequest } from '../../src/git/github.js';
 import { classifyPullRequest, createPrWatcher, factoryTaskOf } from '../../src/pr-watch/watcher.js';
 import { createTaskStore } from '../../src/tasks/store.js';
@@ -77,6 +78,8 @@ describe('createPrWatcher (FAC-8)', () => {
     return task.id;
   }
 
+  let reviews: string[] = [];
+  let reviewResult: PrReviewResult = { outcome: 'merged', reasons: ['passed docs-only'] };
   function watcher(triggers: Partial<Record<PrWatchTrigger, PrWatchTriggerSettings>>) {
     return createPrWatcher({
       project: fakeProject({ prWatch: { intervalMinutes: 5, triggers } }),
@@ -85,6 +88,7 @@ describe('createPrWatcher (FAC-8)', () => {
       tasks,
       channel: { post: async (_thread, text) => (posts.push(text), { ts: '2' }) },
       listPullRequests: async () => prs,
+      review: async (p) => (reviews.push(p.url), reviewResult),
       dispatch: (job) => (jobs.push(job), 'queued'),
       log: () => undefined,
     });
@@ -93,6 +97,8 @@ describe('createPrWatcher (FAC-8)', () => {
   beforeEach(async () => {
     home = await makeTmpDir('pr-watch-case');
     tasks = createTaskStore(home, 'FAC');
+    reviews = [];
+    reviewResult = { outcome: 'merged', reasons: ['passed docs-only'] };
     jobs = [];
     posts = [];
     prs = [];
@@ -184,5 +190,43 @@ describe('createPrWatcher (FAC-8)', () => {
     prs = [pr({ conflicts: true, headSha: 'sha2' })];
     await watcher({ conflict: revision() }).poll();
     assert.equal('guidance' in ((await readOrder(createWorkDir(home, id))) ?? {}), false);
+  });
+
+  describe('pr-review workflow (FAC-32)', () => {
+    const review = (): PrWatchTriggerSettings => ({ workflow: 'pr-review', maxInvocations: 3 });
+
+    it('is not run by the default notify workflow', async () => {
+      await makeTask();
+      prs = [pr()];
+      await watcher({ green: { workflow: 'notify', maxInvocations: 3 } }).poll();
+      assert.deepEqual(reviews, []);
+      assert.ok(posts.some((p) => p.includes('is green')));
+    });
+
+    it('reviews a green factory PR once per head and posts the merge', async () => {
+      const id = await makeTask();
+      prs = [pr()];
+      const w = watcher({ green: review() });
+      await w.poll();
+      assert.deepEqual(reviews, [URL]);
+      assert.ok(posts.some((p) => p.includes('was merged')));
+      await w.poll();
+      assert.equal(reviews.length, 1);
+    });
+
+    it('posts the reasons when the PR is ineligible', async () => {
+      await makeTask();
+      reviewResult = { outcome: 'ineligible', reasons: ['docs-only: src/a.ts is a code file'] };
+      prs = [pr()];
+      await watcher({ green: review() }).poll();
+      assert.ok(posts.some((p) => p.includes('is green') && p.includes('Not auto-merged: docs-only: src/a.ts is a code file')));
+    });
+
+    it('never reviews a non-factory PR', async () => {
+      await makeTask();
+      prs = [pr({ branch: 'feature/x' })];
+      await watcher({ green: review() }).poll();
+      assert.deepEqual(reviews, []);
+    });
   });
 });

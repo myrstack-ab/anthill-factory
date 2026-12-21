@@ -1,6 +1,7 @@
 import { exec } from '../exec.js';
 import { changedFiles, changedLines, commitAll } from '../git/workspace.js';
 import type { ChangedFile } from '../git/workspace.js';
+import { CONFIG_CHANGE_PATHS, implementerOf } from '../types.js';
 import type { RunContext, Step, StepResult, Task } from '../types.js';
 
 /** Lines of command output kept in artifacts and findings. */
@@ -113,6 +114,8 @@ export interface StructuralGateInput {
   protected: readonly string[];
   /** True when any acceptance criterion has method `test`. */
   hasTestCriterion: boolean;
+  /** Globs of protected paths this run may change anyway (the config-change flow). */
+  allowed?: readonly string[];
 }
 
 /**
@@ -137,7 +140,7 @@ export function structuralGates(input: StructuralGateInput): GateResult[] {
     return results;
   }
 
-  const protectedHits = files.filter((file) => matchesAny(input.protected, file.path)).map((file) => file.path);
+  const protectedHits = files.filter((file) => matchesAny(input.protected, file.path) && !matchesAny(input.allowed ?? [], file.path)).map((file) => file.path);
   if (!add('protected', protectedHits.length === 0, protectedHits.length === 0 ? 'no protected path changed' : protectedHits.join('\n'))) {
     return results;
   }
@@ -173,7 +176,7 @@ export function gateFindings(gate: GateResult): string {
 }
 
 function failed(ctx: RunContext, results: GateResult[]): StepResult {
-  return { kind: 'rewind', to: 'implement', findings: gateFindings(results[results.length - 1]!) };
+  return { kind: 'rewind', to: implementerOf(ctx.task?.flow), findings: gateFindings(results[results.length - 1]!) };
 }
 
 export const gatesStep: Step = {
@@ -183,13 +186,15 @@ export const gatesStep: Step = {
 
     await commitAll(workspace.path, `${task.id}: ${task.title}`);
     const files = await changedFiles(workspace.path, workspace.baseSha);
+    const configChange = task.flow === 'config-change';
 
     const results: GateResult[] = structuralGates({
       files,
       limits: ctx.project.limits,
       tests: ctx.project.tests,
       protected: ctx.project.protected,
-      hasTestCriterion: task.acceptance.some((criterion) => criterion.method === 'test'),
+      hasTestCriterion: configChange ? false : task.acceptance.some((criterion) => criterion.method === 'test'),
+      ...(configChange ? { allowed: CONFIG_CHANGE_PATHS } : {}),
     });
     if (!results[results.length - 1]!.passed) {
       await ctx.run.write('gates', results);

@@ -13,6 +13,8 @@ import { createTaskRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import { gatesStep } from '../steps/gates.js';
 import { implementStep } from '../steps/implement.js';
+import { configureStep } from '../steps/configure.js';
+import { configCheckStep } from '../steps/config-check.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createJudgeStep } from '../steps/judge.js';
 import type { PullRequestReader, PullRequestStatusReader } from '../git/github.js';
@@ -30,7 +32,7 @@ import { createSurveyStep } from '../steps/survey.js';
 import { createTaskStore } from '../tasks/store.js';
 import type { TaskStore } from '../tasks/store.js';
 import { createPrCheckoutStep, createReviseStep, pushRevisionStep, revisionChecksStep } from '../steps/revision.js';
-import { DEFAULT_FLOW, FLOWS, REVISION_ROUNDS, flowLimits } from '../types.js';
+import { DEFAULT_FLOW, FLOWS, REVISION_ROUNDS, flowLimits, implementerOf } from '../types.js';
 import type { AgentRunner, FlowName, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
 import type { SlotName, WorkDir } from '../work/workdir.js';
@@ -90,6 +92,9 @@ export function taskSteps(options: { remote?: string; pullRequests?: PullRequest
     sketchSignOffStep,
     createPrepareStep(remote),
     implementStep,
+    // The config-change flow: the configurer, then the config check.
+    configureStep,
+    configCheckStep,
     gatesStep,
     proveStep,
     reviewStep,
@@ -115,7 +120,7 @@ export function inFlow(flow: FlowName, step: string): boolean {
 function codeStands(ctx: RunContext): boolean {
   if (ctx.continued === undefined || ctx.findings !== undefined || ctx.rewinds > 0 || ctx.order === undefined) return false;
   const steps = FLOWS[ctx.task?.flow ?? DEFAULT_FLOW];
-  return steps.indexOf(ctx.order.from) > steps.indexOf('implement');
+  return steps.indexOf(ctx.order.from) > steps.indexOf(implementerOf(ctx.task?.flow));
 }
 
 /** The work slot each step produces; a run that starts at the step sets the slot aside. */
@@ -453,7 +458,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
             const marker = await readStopMarker(deps.factory.home, taskId);
             return signal.aborted || marker !== undefined ? `stopped by ${marker?.requestedBy ?? 'a controller request'}` : undefined;
           },
-          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === 'implement' && codeStands(context)),
+          includes: (step) => inFlow(context.task?.flow ?? DEFAULT_FLOW, step.name) && !(step.name === implementerOf(context.task?.flow) && codeStands(context)),
         });
       } catch (err) {
         ending = {

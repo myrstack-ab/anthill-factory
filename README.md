@@ -3,7 +3,7 @@
 The factory turns product feedback posted in a Slack thread into pull requests against an existing
 codebase: mention the bot in a thread and it files a task per change request, implements the ones
 it can without a human, verifies the result, opens a pull request and posts the link in the thread.
-It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
+It never merges, except a pull request the deterministic auto-merge gate allows (see [PR review and auto-merge](#pr-review-and-auto-merge)); the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
 
 ## Bootstrapping
 
@@ -106,7 +106,7 @@ commits as its bot user (`<app-slug>[bot]`), without anyone's personal credentia
    ```
 
    A relative key path is resolved against this directory. On start the factory logs
-   `GitHub access as the GitHub App`.
+   `GitHub access as the GitHub App` (to stderr for `run` and `retry`, to the log file under `slack`).
 
 The factory mints hour-long installation tokens itself and passes them only to its own clone,
 fetch and push commands and `gh` calls; project commands and agents never see them. SSH remotes
@@ -125,6 +125,7 @@ repositories of other owners use the machine's authentication. Details:
 | `slack.channels` | Channel id → project name. |
 | `slack.triggers` | Optional rules that start a workflow from a top-level message matching a regex, with no mention. Keys: `project` (from `slack.channels`), `channel` (optional), `match` (JavaScript regex source, so `\[Error report`), `workflow`. Example: `- {project: portal, match: '\[Error report', workflow: product-debug}`. |
 | `models.extract`, `.judge`, `.review` | The model of each agent step. |
+| `models.configure` | The model of the `configure` step of the `config-change` flow; optional, default `sonnet`. |
 | `models.implement`, `.plan`, `.sketch`, `.investigate`, `.sign-off`, `.controller` | The model of the `implement`, `plan`, `sketch` and `investigate` steps, of the agent that reads sign-off answers and of the controller; optional, default `sonnet`, `opus`, `sonnet`, `sonnet`, `haiku` and `sonnet`. |
 | `models.product-debug` | The model of the `product-debug` step and of its reader agents (projects other than `anthill-factory`); optional, default `sonnet`. A project's `debug.model` overrides it. |
 | `models.factory-debug` | The model of the `factory-debug` step and of its reader agents (`anthill-factory` only); optional, default `opus`. |
@@ -140,6 +141,13 @@ repositories of other owners use the machine's authentication. Details:
 | `watch.interval-minutes` | How often `npm run watch` checks the upstream branch (default 5). |
 | `watch.notify` | Slack channel id for the watch's update notices; omit for none. |
 | `web.host`, `web.port` | Where the watch's web server listens (default `127.0.0.1` and `4280`; port 1–65535). |
+
+To check the configuration without starting anything, run `npm run check-config` (or
+`factory check-config [--config <factory.yml>] [--project <name>]`). It validates `factory.yml` and every
+`projects/*.yml`: well-formed YAML, no unknown key, no misspelled value, and that what is named exists
+(models, the project file of each channel, trigger workflows, a project's `name` matching its file name). It
+prints one `<file>: <key>: <message>` line per problem and exits 2, or prints `ok <file>` and exits 0.
+The watch runs it when it verifies an update.
 
 ## GitHub issues
 
@@ -178,31 +186,53 @@ pr-watch:
 
 Every `interval-minutes` `factory slack` lists the open pull requests. A conflicting one or one with failing
 checks starts a revision from `pr-checkout` (workflow `revision`); a green one (checks pass, no conflicts) posts
-in the task's thread (workflow `notify`). `workflow` can be set per trigger. A trigger starts at most
+in the task's thread (workflow `notify`). `workflow` can be set per trigger; on `green` it can also be `pr-review` (see [PR review and auto-merge](#pr-review-and-auto-merge)). A trigger starts at most
 `max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
 same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
+
+## PR review and auto-merge
+
+A deterministic gate (no model) approves and squash-merges a pull request when hard-coded rules allow it. For now
+there is one rule, `docs-only`: it passes when every changed file is documentation (`.md`, `.txt`, `.rst`, `.adoc`,
+`LICENSE`, …), and fails on an empty changelist and on any code extension. The rule reads file names only, so a
+code file with only comment changes is not docs. A pull request that is not eligible is left untouched. Optional
+settings, per project (defaults shown):
+
+```yaml
+pull-requests:
+  auto-merge:
+    mode: explicit_approve   # explicit_approve: merge only when a rule passes; explicit_deny: merge unless a rule fails
+    rules: [docs-only]
+```
+
+Two ways to start it:
+
+- **On request:** ask the controller, for example "auto-merge PR #12" (its `review_pull_request` tool).
+- **Automatically:** enable the PR listener (`pr-watch`) for the project and pick the gate as the `green` workflow:
+
+  ```yaml
+  pr-watch:
+    green: { enabled: true, workflow: pr-review }
+  ```
+
+  It is off by default; only the factory's own green pull requests are reviewed this way. Note that prompt files
+  (`src/prompts/*.md`) count as docs in the anthill-factory project.
+
+A merge by the gate does not set the task to `done`. See FACTORY_SPEC §16.
 
 ## Adding a project
 
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
 `slack.channels`. [projects/spark.yml](projects/spark.yml) is a complete example.
 
-| Key | Meaning |
-|---|---|
-| `name` | The project name. |
-| `repo` | The GitHub repository, `owner/name`. |
-| `base` | The branch pull requests target. |
-| `stack` | Free text describing the codebase, handed to every agent step. |
-| `commands.install`, `.build`, `.lint`, `.test` | Shell commands run in the repository; each is optional and an absent one is skipped. |
-| `tests` | Globs identifying test files. |
-| `protected` | Globs of files a change must not touch. |
-| `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. The `solution` flow raises them to at least 50 files and 5000 lines. |
-| `limits.rewinds` | How many times a rejected change goes back to the implementer. |
-| `limits.step-timeout-minutes` | The time limit of one agent step. |
-| `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
-| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision` or `notify`), `instructions`, `max-invocations`. Absent means off. |
-| `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
-| `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
+To let agents use a remote MCP server (defined under `mcp` in `factory.yml`) in a project, list it per workflow, for
+example `mcp: { solution: [paper], one-shot: [paper], session: [paper] }`. A workflow with no entry gets no MCP
+server (the default).
+
+Every key, its allowed values and default are in the generated
+[project config reference](docs/spec/08.1-project-config-reference.md). It is built from the schema that validates
+the file, so it is always current; print it with `npm run config-reference`. See also
+[PR watching](#pr-watching), [PR review and auto-merge](#pr-review-and-auto-merge) and [GitHub issues](#github-issues).
 
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
 matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
@@ -229,9 +259,9 @@ waiting for input (sign-off, go/no-go) stops counting against the running limit,
 task starts; the answer in the same thread puts it back in the queue. If every ongoing job waits for
 input nothing new starts (an accepted deadlock) until someone answers or discards one. Each task run
 and each read-only step works in its own git worktree. One line per mention and per finished task run
-goes to stdout. Ctrl+C stops listening.
+goes to the log file `<home>/logs/factory.log`, as do error lines and crashes (not stdout or stderr); the terminal shows only `factory: logging to <path>`. At each start the previous log is moved to `<home>/logs/archive/factory-<timestamp>.log` and archives older than 7 days are deleted. Ctrl+C stops listening.
 
-When the listener has started it posts `Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `Anthill factory offline. Was running on <user>@<host>` after the work in flight has finished. A failed post is logged and does not stop anything.
+When the listener has started it posts `Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `Anthill factory offline. Was running on <user>@<host>` after the work in flight has finished. A failed post is logged to the log file and does not stop anything.
 
 ```
 npm run factory -- run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
@@ -267,7 +297,7 @@ A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judg
 implement, then the checks and the pull request) for very straightforward changes with no product
 ambiguity, or `solution` (adds the survey, plan, sign-offs and mock-ups below) for new abstractions, core
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
-larger changes (50 files, 5000 lines); `one-shot` keeps the project's limits. To choose yourself, add
+larger changes (50 files, 5000 lines); `one-shot` allows at least 20 files and 400 lines. To choose yourself, add
 `flow: one-shot` or `flow: solution` to the task file before the run; it stands.
 
 The flows differ in the **intent** too (below): `solution` may add an ideation stage and an intent sign-off before the plan; `one-shot` never does, and its intent is a paraphrase or verbatim copy of the request that `judge` writes.
@@ -277,7 +307,7 @@ the control plane of the factory. It kicks work into action (it files new work w
 starts, resumes, stops and closes filed tasks), resolves stuck work, and helps you when you cannot work out
 how to move work along. It does no work itself and it does not answer questions about the application's
 code. It answers questions about factory and task state from its tools (tasks, ongoing runs, run
-outputs, task logs, GitHub issues), and reads files only for what no tool shows. It runs as a loop of at
+outputs, task logs, GitHub issues, feedback reports), and reads files only for what no tool shows. It runs as a loop of at
 most 30 turns, so a composite request ("file these two, stop FAC-3, rerun FAC-5 and tell me what is
 running") is handled in one mention and answered in one reply. It only records the work: the factory
 picks the tasks up from its regular work queue. Work then runs as before: filed tasks go through filing,
@@ -300,6 +330,14 @@ Sonnet agent, whose git is read-only, edits the files; the harness commits, runs
 and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
 without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
+
+A fifth flow, `config-change`, exists in `anthill-factory` only: mention the bot there with a request to
+reconfigure a project ("reconfigure portal: lint with `npm run lint`") and the controller files a task
+with that flow. After the survey, a Sonnet agent (`models.configure`) changes the project's
+`projects/<name>.yml` and nothing else, working from the generated project config reference in its prompt (it must not invent keys or values); the harness then runs the config check above and sends the run
+back to the agent with the problems (at most `limits.rewinds` times). The usual gates, review and pull
+request follow (review receives the `config-check` result as its evidence that the config validates); this is the only flow that may change `projects/*.yml`. In another project's channel the
+controller tells you to ask in the factory channel.
 
 In the factory's own project, `anthill-factory`, the controller can hand a request on as **debug**; other
 projects never see it. Mention the bot there with a request to debug a Slack thread where something went
@@ -348,7 +386,7 @@ Attach screenshots to the same message. The factory stores one report folder,
 or pull request, and posts no reply. The folder holds `report.json` (index), `feedback.md`, the whole
 Slack thread (`thread.json`, `thread.md`), your attachments in `attachments/`, and copies of the
 tasks, runs, work directories, sessions and controller files of the thread under `data/`. A failed
-download is recorded in `report.json` and does not lose the rest. Nothing reads the reports yet.
+download is recorded in `report.json` and does not lose the rest. The controller can list, read and archive reports (`list_feedback`, `read_feedback`, `archive_feedback`); to file a point as a task it reads the report and calls `file_task`. An archived report moves to `feedback/archive/`.
 
 ## Controlling a filed task
 
@@ -482,13 +520,16 @@ What it does, once at start and then every `watch.interval-minutes` (default 5):
 1. `git fetch`; nothing to do when the checkout is up to date, ahead or diverged, has
    uncommitted changes to tracked files, or the upstream sha was refused before.
 2. Verifies the new upstream sha in a temporary worktree under `<home>/watch/verify/`:
-   `npm ci`, `npm run typecheck`, `npm test`. A failure refuses the sha for good and writes
+   `npm ci`, `npm run typecheck`, `npm test`, `npm run check-config`. A failure refuses the sha for good and writes
    `<home>/watch/refused/<sha>.log`.
-3. Drains the listener: the run in flight finishes; queued mentions and mentions arriving
-   meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
+3. Drains the listener: the run in flight finishes, and the Slack connection stays open until
+   every task run has ended; queued mentions and mentions arriving meanwhile are recorded in `<home>/deferred-mentions.jsonl`, and queued task jobs in
    `<home>/deferred-tasks.jsonl`; both run first after the restart.
 4. `git merge --ff-only`, `npm ci` when `package-lock.json` changed, and starts the listener
    again.
+
+Every listener start is a new process that reads `factory.yml` and the project files, so a merged change
+to the configuration applies at the update restart that follows it.
 
 A listener that exits on its own is restarted after a backoff (5 s, doubling, at most 5 min);
 five configuration-error exits in a row stop the watch with exit code 2. With `watch.notify`
@@ -527,8 +568,12 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
   work/<ID>/             brief, plan, mock-ups, sign-offs and the standing order of a task, kept across runs
   feedback/<channel>-<ts>/  one report per `/feedback` message (see "Giving feedback")
+  feedback/archive/<name>/  reports marked handled by the controller
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
+  slack-intake.json      when the listener was last connected and the messages it took in, for the catch-up after downtime
+  logs/factory.log       the listener's log (info and error lines, crashes), rotated at start
+  logs/archive/          earlier logs as factory-<timestamp>.log, deleted after 7 days
   watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```
 

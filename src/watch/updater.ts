@@ -12,7 +12,7 @@ import type { ExecOptions, ExecResult } from '../exec.js';
 export type ExecFn = (command: string, options: ExecOptions) => Promise<ExecResult>;
 
 /** The commands that verify a new sha, run in order in its worktree. */
-export const VERIFY_COMMANDS = ['npm ci', 'npm run typecheck', 'npm test'] as const;
+export const VERIFY_COMMANDS = ['npm ci', 'npm run typecheck', 'npm test', 'npm run check-config'] as const;
 
 /**
  * Credentials the watch holds (from the environment or `./.env`) that the verify commands must not

@@ -336,6 +336,16 @@ describe('open-pr — missing inputs (spec §4.1: a throwing step is a harness e
     });
   }
 
+  it('config-change flow: runs without a prove artifact and reports the proof as not applicable', async () => {
+    const ctx = await newRun(fx, { flow: 'config-change' });
+    await addWorkspace(fx, ctx);
+    await ctx.run.write('gates', GATES);
+    await ctx.run.write('review', REVIEW);
+    assert.deepEqual(await openPrStep.run(ctx), { kind: 'continue' });
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.ok(report.includes('this flow (config-change) has no prove step'), report);
+  });
+
   it('throws when prepare has not set a workspace', async () => {
     const ctx = await newRun(fx);
     await ctx.run.write('gates', GATES);
