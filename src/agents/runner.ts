@@ -7,7 +7,7 @@ import type { CacheTtl, RemoteMcpServer } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
 import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
 import { loadSystemPrompt } from './prompt.js';
-import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, SdkTool } from '../types.js';
+import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, McpWorkflow, SdkTool } from '../types.js';
 
 export { AGENT_TOOL, bashReadPaths, collectActivity, emptyActivity } from './activity.js';
 
@@ -261,6 +261,8 @@ export interface SdkAgentRunnerOptions {
   cacheTtl?: CacheTtl;
   /** Remote MCP servers (`mcp` in factory.yml); a call gets those whose `steps` list its step. Default none. */
   mcp?: readonly RemoteMcpServer[];
+  /** The project's `mcp`: server names of `mcp` per workflow; default none. */
+  workflowMcp?: Readonly<Partial<Record<McpWorkflow, readonly string[]>>>;
 }
 
 /** The SDK permission rule that allows every tool of MCP server `name`. */
@@ -458,7 +460,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
 
     let stderrTail = '';
     const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
-    const remote = (options.mcp ?? []).filter((server) => (server.steps as readonly string[]).includes(req.step));
+    const enabled = req.workflow === undefined ? [] : (options.workflowMcp?.[req.workflow] ?? []);
+    const remote = (options.mcp ?? []).filter((server) => (server.steps as readonly string[]).includes(req.step) || enabled.includes(server.name));
     const sdkOptions: Options = {
       abortController: controller,
       tools,

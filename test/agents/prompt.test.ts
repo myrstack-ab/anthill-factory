@@ -9,6 +9,7 @@ import {
   dataBlock,
   FOLLOWUP_PROMPTS,
   loadPrompt,
+  mcpWorkflowOf,
   loadSystemPrompt,
   parsePromptFile,
   parseSystemPromptFile,
@@ -364,6 +365,32 @@ describe('callAgent — AgentCall.model', () => {
         await callAgent(ctx, { step: 'product-debug', access: 'read', ...(model !== undefined ? { model } : {}), schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
         assert.equal(agents.calls[0]!.model, expected);
       }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+});
+
+describe('mcpWorkflowOf and callAgent workflow (FAC-37)', () => {
+  it('resolves the workflow of a call', () => {
+    assert.equal(mcpWorkflowOf({ task: { ...TASK, flow: 'one-shot' } }), 'one-shot');
+    assert.equal(mcpWorkflowOf({ task: TASK }), 'solution');
+    assert.equal(mcpWorkflowOf({ requestType: 'session' }), 'session');
+    assert.equal(mcpWorkflowOf({ requestType: 'change' }), undefined);
+    assert.equal(mcpWorkflowOf({ requestType: 'controller' }), undefined);
+    assert.equal(mcpWorkflowOf({}), undefined);
+  });
+
+  it('callAgent forwards the workflow', async () => {
+    const fx = await makeFixture('call-workflow');
+    try {
+      const { task: _task, ...base } = await newRun(fx);
+      void _task;
+      const ctx = { ...base, factory: factoryConfig(fx), requestType: 'session' as const };
+      const agents = scriptedAgents().queue('product-debug', okResult({ ok: true }));
+      ctx.agents = agents;
+      await callAgent(ctx, { step: 'product-debug', access: 'read', schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
+      assert.equal((agents.calls[0] as { workflow?: string }).workflow, 'session');
     } finally {
       await fx.cleanup();
     }

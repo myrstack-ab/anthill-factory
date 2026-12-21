@@ -225,6 +225,10 @@ A merge by the gate does not set the task to `done`. See FACTORY_SPEC §16.
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
 `slack.channels`. [projects/spark.yml](projects/spark.yml) is a complete example.
 
+To let agents use a remote MCP server (defined under `mcp` in `factory.yml`) in a project, list it per workflow, for
+example `mcp: { solution: [paper], one-shot: [paper], session: [paper] }`. A workflow with no entry gets no MCP
+server (the default).
+
 Every key, its allowed values and default are in the generated
 [project config reference](docs/spec/08.1-project-config-reference.md). It is built from the schema that validates
 the file, so it is always current; print it with `npm run config-reference`. See also

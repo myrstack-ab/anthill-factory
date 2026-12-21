@@ -73,6 +73,13 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
  * The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`.
  * Here rather than in `agents/prompt.ts` so that `config.ts` can validate `mcp.<name>.steps`.
  */
+/** The workflows a project may enable MCP servers for: the task flows and the thread request types that run a work agent. */
+export const MCP_WORKFLOWS = [...FLOW_NAMES, 'question', 'debug', 'product-debug', 'session'] as const;
+export type McpWorkflow = (typeof MCP_WORKFLOWS)[number];
+export function isMcpWorkflow(value: string): value is McpWorkflow {
+  return (MCP_WORKFLOWS as readonly string[]).includes(value);
+}
+
 export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
@@ -233,6 +240,8 @@ export type SdkTool = Omit<SdkMcpToolDefinition, 'handler'> & {
 
 export interface AgentRequest<T> {
   step: string;
+  /** The workflow the call runs in; selects the project's per-workflow MCP servers. */
+  workflow?: McpWorkflow;
   system: string;
   prompt: string;
   access: AgentAccess;

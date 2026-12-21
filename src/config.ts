@@ -2,8 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { AGENT_STEPS, REQUEST_TYPES } from './types.js';
-import type { AgentStepName } from './types.js';
+import { AGENT_STEPS, MCP_WORKFLOWS, REQUEST_TYPES } from './types.js';
+import type { AgentStepName, McpWorkflow } from './types.js';
 import { PR_REVIEW_RULES } from './pr-review/rules.js';
 import type { PrReviewRule } from './pr-review/rules.js';
 
@@ -173,8 +173,8 @@ export const factoryConfigSchema = z
         z.strictObject({
           /** The server's streamable HTTP endpoint; https only. */
           url: z.url({ protocol: /^https$/, error: 'must be an https URL' }),
-          /** The agent steps whose calls get the server and all its tools. */
-          steps: z.array(z.enum(AGENT_STEPS)).min(1),
+          /** The agent steps whose calls get the server and all its tools. Omit to enable it only per project and workflow. */
+          steps: z.array(z.enum(AGENT_STEPS)).min(1).optional(),
         }),
       )
       .default({}),
@@ -219,7 +219,7 @@ export const factoryConfigSchema = z
       };
     }
     if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
-    const mcp = Object.entries(c.mcp).map(([name, server]) => ({ name, url: server.url, steps: server.steps }));
+    const mcp = Object.entries(c.mcp).map(([name, server]) => ({ name, url: server.url, steps: server.steps ?? [] }));
     if (mcp.length > 0) config.mcp = mcp;
     return config;
   });
@@ -433,6 +433,14 @@ function prWatchSettings(block: {
   return { intervalMinutes: block['interval-minutes'], triggers };
 }
 
+function projectMcpBlock() {
+  const names = z.array(z.string().regex(/^[a-z][a-z0-9-]*$/, 'must be lowercase letters, digits and -, starting with a letter'));
+  const shape = Object.fromEntries(
+    MCP_WORKFLOWS.map((w) => [w, names.optional().describe(`Names of the factory.yml \`mcp\` servers enabled for the ${w} workflow. Default none.`)]),
+  ) as Record<McpWorkflow, z.ZodOptional<typeof names>>;
+  return z.strictObject(shape).optional().describe('MCP servers per workflow, by name from factory.yml `mcp`; a workflow with no entry gets none. Optional block.');
+}
+
 export const projectConfigSchema = z
   .strictObject({
     name: z.string().min(1).describe('Project name; the file is projects/<name>.yml.'),
@@ -511,6 +519,7 @@ export const projectConfigSchema = z
       })
       .optional()
       .describe('PR review settings; optional block, absent means the defaults. PR watching is configured under `pr-watch`, not here.'),
+    mcp: projectMcpBlock(),
     debug: z
       .strictObject({
         context: z.string().optional().describe('Free-form project-specific instructions for the debugger agent.'),
@@ -534,6 +543,7 @@ export const projectConfigSchema = z
       stepTimeoutMinutes: c.limits['step-timeout-minutes'],
       revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
+    ...(c.mcp === undefined ? {} : { mcp: c.mcp as Partial<Record<McpWorkflow, string[]>> }),
     ...(c.debug === undefined
       ? {}
       : {
@@ -647,9 +657,25 @@ export async function loadFactoryConfig(file: string): Promise<FactoryConfig> {
 }
 
 /** Loads and validates one projects/<name>.yml. */
-export async function loadProjectConfig(file: string): Promise<ProjectConfig> {
+export async function loadProjectConfig(file: string, factory?: Pick<FactoryConfig, 'mcp'>): Promise<ProjectConfig> {
   const path = resolve(file);
-  return parseConfig(projectConfigSchema, await readConfigYaml(path), path);
+  const project = parseConfig(projectConfigSchema, await readConfigYaml(path), path);
+  if (factory !== undefined) {
+    const problem = projectMcpProblems(project, remoteMcpOf(factory))[0];
+    if (problem !== undefined) throw new ConfigError(path, `${path}: ${problem.key}: ${problem.message}`, problem.key);
+  }
+  return project;
+}
+
+/** The server names in a project's `mcp` that factory.yml does not define. */
+export function projectMcpProblems(project: Pick<ProjectConfig, 'mcp'>, servers: readonly RemoteMcpServer[]): { key: string; message: string }[] {
+  const problems: { key: string; message: string }[] = [];
+  for (const [workflow, names] of Object.entries(project.mcp ?? {})) {
+    for (const name of names ?? []) {
+      if (!servers.some((s) => s.name === name)) problems.push({ key: `mcp.${workflow}`, message: `unknown server ${name} (not in factory.yml mcp)` });
+    }
+  }
+  return problems;
 }
 
 /** The path of a project's config: `projects/<name>.yml` beside factory.yml. */

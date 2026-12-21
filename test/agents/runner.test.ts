@@ -790,3 +790,41 @@ describe('SDK runner — reader accounting (SURVEY_SPEC.md §2.3)', () => {
     assert.equal(readerCost({ 'claude-opus-5-5': { costUSD: 1 }, 'claude-haiku-5-5': { costUSD: 0.25 } }, 'opus'), 0.25);
   });
 });
+
+describe('SDK runner — per-workflow MCP servers (FAC-37)', () => {
+  const paper = { name: 'paper', url: 'https://mcp.paper.design', steps: [] as never[] };
+  const workflowMcp = { solution: ['paper'], 'one-shot': ['paper'] };
+
+  async function run(overrides: Partial<AgentRequest<{ ok: boolean }>>, withMap = true) {
+    const fake = fakeQuery();
+    await createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {}, mcp: [paper], ...(withMap ? { workflowMcp } : {}) }).run(request(overrides));
+    return fake.calls[0]?.options;
+  }
+
+  it('a call of an enabled workflow gets the server and its rule', async () => {
+    const options = await run({ workflow: 'solution' });
+    assert.deepEqual(options?.mcpServers?.paper, { type: 'http', url: 'https://mcp.paper.design' });
+    assert.ok(options?.mcpServers?.[FACTORY_SERVER]);
+    assert.ok(options?.allowedTools?.includes(mcpServerRule('paper')));
+  });
+
+  it('a call with no workflow, or a runner with no setting, gets none', async () => {
+    for (const options of [await run({}), await run({ workflow: 'solution' }, false)]) {
+      assert.deepEqual(Object.keys(options?.mcpServers ?? {}), [FACTORY_SERVER]);
+      assert.deepEqual(options?.allowedTools, ['Read', 'Glob', 'Grep', 'Write', 'Edit', ABORT_TOOL]);
+    }
+  });
+
+  it('workflows resolve independently', async () => {
+    for (const [workflow, has] of [['solution', true], ['one-shot', true], ['investigate', false]] as const) {
+      const options = await run({ workflow });
+      assert.equal(options?.mcpServers?.paper !== undefined, has, workflow);
+    }
+  });
+
+  it('a step-based server is still given once when the workflow also enables it', async () => {
+    const fake = fakeQuery();
+    await createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: {}, mcp: [{ ...paper, steps: ['sketch'] }], workflowMcp }).run(request({ workflow: 'solution' }));
+    assert.equal(fake.calls[0]?.options?.allowedTools?.filter((t) => t === 'mcp__paper').length, 1);
+  });
+});
