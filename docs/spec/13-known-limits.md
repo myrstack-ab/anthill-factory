@@ -30,7 +30,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   process stops on a signal. A drain requested by the watch (§14) records
   them in the deferred-mentions file instead. Mentions posted while no
   listener was connected are read back from channel history on the next
-  start, at most 24 hours back (WATCH_SPEC §3a).
+  start, at most 24 hours back (docs/specs/watch.md §3).
 - **Dispatcher state.** Queued and waiting jobs are in memory only: a restart
   forgets the waiting set (a resumed waiting task counts as a new job), and a
   crash loses the queue (task files remain; mention again). If every ongoing
