@@ -17,7 +17,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 4.6 | Several tasks in one thread | [04.6-several-tasks-in-a-thread.md](docs/spec/04.6-several-tasks-in-a-thread.md) | Which task a mention starts (task id or message link), the "which one" reply, `after` ordering and holds, the options chosen and why |
 | 4.7 | Interactive sessions | [04.7-interactive-sessions.md](docs/spec/04.7-interactive-sessions.md) | `session` request type: an agent bound to a Slack thread that gets every message of the thread with the sender's name, with shell, file and factory tools; closes on request, after 30 idle minutes or on a stop-sign reaction; saved across restarts and updates (`request_update`) |
 | 5 | Task model | [05-task-model.md](docs/spec/05-task-model.md) | The `tasks/<ID>.md` file: frontmatter fields and body sections |
-| 6 | Factory home | [06-factory-home.md](docs/spec/06-factory-home.md) | Runtime state layout under `home`: tasks, runs, work directories, slots, feedback reports (`feedback/`) |
+| 6 | Factory home | [06-factory-home.md](docs/spec/06-factory-home.md) | Runtime state layout under `home`: tasks, runs, work directories, slots, feedback reports (`feedback/`, handled ones in `feedback/archive/`) |
 | 7 | Verification | [07-verification.md](docs/spec/07-verification.md) | The three verification questions and their mechanisms |
 | 7.1 | Acceptance criteria | [07-verification.md](docs/spec/07-verification.md) | Criteria written by `judge` and their methods (`test`, `inspect`, `human`, ...) |
 | 7.2 | Gates (harness) | [07-verification.md](docs/spec/07-verification.md) | Baseline and gate runs of install/build/lint/test |

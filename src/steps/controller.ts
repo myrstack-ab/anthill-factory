@@ -28,6 +28,7 @@ import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './mention.js';
 import { existingTasksOf } from './extract.js';
 import { parseTaskSource, taskSource } from './file.js';
+import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '../feedback/report.js';
 import type { StatusReaction } from '../channel/status.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -285,7 +286,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The nine tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `shutdown_factory`. */
+/** The thirteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `shutdown_factory`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -725,7 +726,40 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, shutdownFactory] as unknown as SdkTool[];
+  const listFeedback = tool(
+    'list_feedback',
+    'Lists the feedback reports (/feedback) waiting in the factory home, newest first: name, creation time, project, user and a message summary. Archived reports are left out. Read-only.',
+    {},
+    async () => {
+      const all = await listFeedbackReports(ctx.factory.home);
+      return ok(JSON.stringify({ total: all.length, reports: all.slice(0, 50) }, null, 2));
+    },
+  );
+
+  const readFeedback = tool(
+    'read_feedback',
+    'Reads one feedback report by name (from list_feedback), archived ones too: its message, the Slack thread and the report details. To file it as a task, call file_task afterwards. Read-only.',
+    { name: z.string().describe('The report folder name from list_feedback.') },
+    async (args: { name: string }) => {
+      const read = await readFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in read) return fail(read.error);
+      return ok(JSON.stringify({ ...read, message: cut(read.message, 4000), thread: cut(read.thread, 8000) }, null, 2));
+    },
+  );
+
+  const archiveFeedback = tool(
+    'archive_feedback',
+    'Marks a feedback report handled and moves it to feedback/archive/. It takes effect at once and stands; it files nothing (use file_task for that).',
+    { name: z.string().describe('The report folder name from list_feedback.'), reason: z.string().optional().describe('Why it is handled, for example the task it was filed as.') },
+    async (args: { name: string; reason?: string }) => {
+      const moved = await archiveFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in moved) return fail(moved.error);
+      session.updates.push(`feedback ${args.name}: archived`);
+      return ok(`${args.name}: archived as feedback/archive/${moved.archivedAs}`);
+    },
+  );
+
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, shutdownFactory] as unknown as SdkTool[];
 }
 
 /**

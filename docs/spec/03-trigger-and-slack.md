@@ -141,7 +141,7 @@ to an interactive session (`message` events skip the relay for it too). Handling
 thread, copies of the linked tasks, runs, work directories, sessions and controller files, and the
 files attached to the message, downloaded with the bot token (scope `files:read`; files over 50 MB
 and HTML login pages are refused). A failed download or thread read is recorded in `report.json` and
-the rest is kept. Layout: §6. The bot then reacts to the message with `:memo:`; it posts no reply,
+the rest is kept. Layout: §6. The controller can list, read and archive reports (§4.2). The bot then reacts to the message with `:memo:`; it posts no reply,
 sets no status reaction and starts no task, run or pull request. A deferred feedback mention keeps
 its `feedback` text in `deferred-mentions.jsonl`.
 

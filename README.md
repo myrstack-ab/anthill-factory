@@ -277,7 +277,7 @@ the control plane of the factory. It kicks work into action (it files new work w
 starts, resumes, stops and closes filed tasks), resolves stuck work, and helps you when you cannot work out
 how to move work along. It does no work itself and it does not answer questions about the application's
 code. It answers questions about factory and task state from its tools (tasks, ongoing runs, run
-outputs, task logs, GitHub issues), and reads files only for what no tool shows. It runs as a loop of at
+outputs, task logs, GitHub issues, feedback reports), and reads files only for what no tool shows. It runs as a loop of at
 most 30 turns, so a composite request ("file these two, stop FAC-3, rerun FAC-5 and tell me what is
 running") is handled in one mention and answered in one reply. It only records the work: the factory
 picks the tasks up from its regular work queue. Work then runs as before: filed tasks go through filing,
@@ -348,7 +348,7 @@ Attach screenshots to the same message. The factory stores one report folder,
 or pull request, and posts no reply. The folder holds `report.json` (index), `feedback.md`, the whole
 Slack thread (`thread.json`, `thread.md`), your attachments in `attachments/`, and copies of the
 tasks, runs, work directories, sessions and controller files of the thread under `data/`. A failed
-download is recorded in `report.json` and does not lose the rest. Nothing reads the reports yet.
+download is recorded in `report.json` and does not lose the rest. The controller can list, read and archive reports (`list_feedback`, `read_feedback`, `archive_feedback`); to file a point as a task it reads the report and calls `file_task`. An archived report moves to `feedback/archive/`.
 
 ## Controlling a filed task
 
@@ -527,6 +527,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
   work/<ID>/             brief, plan, mock-ups, sign-offs and the standing order of a task, kept across runs
   feedback/<channel>-<ts>/  one report per `/feedback` message (see "Giving feedback")
+  feedback/archive/<name>/  reports marked handled by the controller
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   watch/                 the watch's lock, verify worktrees and refused-sha logs

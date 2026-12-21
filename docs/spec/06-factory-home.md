@@ -16,13 +16,17 @@ default `./data`, ignored by the code repo's git):
   work/<ID>/               the task's work directory, kept across runs
   controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
   feedback/<channel>-<messageTs>/  one feedback report per `/feedback` message (below)
+  feedback/archive/<name>/ reports the controller marked handled (below)
 ```
 
 ### Feedback reports
 
 `feedback/<channel>-<messageTs>/` (unsafe characters become `_`; a name clash gets `-2`, `-3`, …). The
 report is built in `feedback/.partial-…` and renamed, so a folder is always complete. Nothing prunes
-or reads it yet.
+reports. The controller's tools `list_feedback`, `read_feedback` and `archive_feedback` (§4.2) read them
+(`report.json`, `feedback.md`, `thread.md`; `data/` and `attachments/` are listed by path only) and
+move a handled report to `feedback/archive/<name>/` (a name clash gets `-2`, `-3`, …). The listing
+leaves out `archive` and `.partial-…` folders; an archived report can still be read by name.
 
 ```
 report.json     index: version, createdAt, project, thread, messageTs, user, message,
