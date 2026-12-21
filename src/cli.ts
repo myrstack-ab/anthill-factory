@@ -43,7 +43,7 @@ import { createTaskStore } from './tasks/store.js';
 import { storeFeedbackReport } from './feedback/report.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { ImportOneResult, IssueImporter, IssuePoller } from './intake/github-issues.js';
-import { createPrReviewGitHub, listOpenPullRequests } from './git/github.js';
+import { createPrReviewGitHub, listMergedPullRequests, listOpenPullRequests } from './git/github.js';
 import { reviewPullRequest } from './pr-review/gate.js';
 import { createPrWatcher, startPrWatching } from './pr-watch/watcher.js';
 import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabelledIssues } from './git/issues.js';
@@ -538,6 +538,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       tasks: createTaskStore(factory.home, factory.taskPrefix),
       channel: listener.channel,
       listPullRequests: (repo) => listOpenPullRequests(repo),
+      listMergedPullRequests: (repo) => listMergedPullRequests(repo),
       review: (pr) => reviewPullRequest(createPrReviewGitHub(), project, pr.url),
       dispatch: submit,
       dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),

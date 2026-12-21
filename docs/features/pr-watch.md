@@ -12,6 +12,9 @@ leaves comments. Instead of a person re-prompting, the factory follows up itself
 - **Review comments:** the same revision flow reads the comments and addresses them.
 - **Green:** a note is posted in the task's Slack thread (no run).
 
+- **Merged:** the task in `validation` whose own pull request was merged is set to `done` at the next poll,
+  with a task-log line and a note in the thread (FAC-50).
+
 Only pull requests the factory opened for its own Slack tasks are watched; all others are ignored. Each trigger
 runs at most `max-invocations` times per pull request and never twice for the same head commit.
 

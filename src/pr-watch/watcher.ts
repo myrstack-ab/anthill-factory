@@ -27,6 +27,11 @@ export function classifyPullRequest(pr: PullRequestStatus): PrState {
   return 'none';
 }
 
+/** True for a merged pull request (FAC-50). */
+export function isMergedPullRequest(pr: Pick<PullRequestStatus, 'state'>): boolean {
+  return pr.state.toUpperCase() === 'MERGED';
+}
+
 /** The task id of a factory branch `factory/<PREFIX>-<n>-…`, or undefined. */
 export function factoryTaskOf(pr: Pick<WatchedPullRequest, 'branch' | 'crossRepository'>, prefix: string): string | undefined {
   if (pr.crossRepository) return undefined;
@@ -71,6 +76,8 @@ export interface PrWatcherDeps {
   tasks: TaskStore;
   channel: Pick<Channel, 'post'>;
   listPullRequests: (repo: string) => Promise<WatchedPullRequest[]>;
+  /** Recently merged pull requests (FAC-50). */
+  listMergedPullRequests: (repo: string) => Promise<WatchedPullRequest[]>;
   dispatch: (job: TaskJob) => SubmitOutcome;
   /** The PR review gate (FAC-32), for the `pr-review` workflow. */
   review?: (pr: WatchedPullRequest) => Promise<PrReviewResult>;
@@ -82,6 +89,8 @@ export interface PrWatchResult {
   started: string[];
   skipped: number;
   errors: string[];
+  /** Task ids marked done because their pull request was merged (FAC-50). */
+  done: string[];
 }
 
 export interface PrWatcher {
@@ -99,16 +108,15 @@ export function createPrWatcher(deps: PrWatcherDeps): PrWatcher {
   const { project, tasks, channel, home, log } = deps;
   return {
     async poll() {
-      const result: PrWatchResult = { started: [], skipped: 0, errors: [] };
+      const result: PrWatchResult = { started: [], skipped: 0, errors: [], done: [] };
       const settings = project.prWatch;
       if (settings === undefined) return result;
-      let prs: WatchedPullRequest[];
+      let prs: WatchedPullRequest[] = [];
       try {
         prs = await deps.listPullRequests(project.repo);
       } catch (err) {
         result.errors.push(`list: ${errorText(err)}`);
         log(`PR watch of ${project.repo}: ${errorText(err)}`);
-        return result;
       }
       for (const pr of prs) {
         try {
@@ -119,9 +127,47 @@ export function createPrWatcher(deps: PrWatcherDeps): PrWatcher {
           log(`PR watch ${pr.url}: ${errorText(err)}`);
         }
       }
+      let merged: WatchedPullRequest[] = [];
+      try {
+        merged = await deps.listMergedPullRequests(project.repo);
+      } catch (err) {
+        result.errors.push(`list merged: ${errorText(err)}`);
+        log(`PR watch of ${project.repo} (merged): ${errorText(err)}`);
+      }
+      for (const pr of merged) {
+        try {
+          await handleMerged(pr, result);
+        } catch (err) {
+          result.errors.push(`${pr.url}: ${errorText(err)}`);
+          log(`PR watch ${pr.url}: ${errorText(err)}`);
+        }
+      }
       return result;
     },
   };
+
+  /** FAC-50: a merged pull request closes its own task that is in validation. True when the task was marked done. */
+  async function handleMerged(pr: WatchedPullRequest, result: PrWatchResult): Promise<boolean> {
+    const id = factoryTaskOf(pr, deps.taskPrefix);
+    if (id === undefined) return false;
+    if (!isMergedPullRequest(pr)) return false;
+    let task;
+    try {
+      task = await tasks.read(id);
+    } catch {
+      return false;
+    }
+    if (task.project !== project.name) return false;
+    if (task.status !== 'validation') return false;
+    if ((await openPullRequestUrl(home, id)) !== pr.url) return false;
+    if (await isRunLive(home, id)) return false;
+    await tasks.update(id, { status: 'done' });
+    await tasks.appendLog(id, `pr-watch: pull request ${pr.url} was merged — status done`);
+    result.done.push(id);
+    const thread = parseTaskSource(task.source)?.thread;
+    if (thread !== undefined) await channel.post(thread, `*${id}: pull request ${pr.url} was merged; the task is done.*`);
+    return true;
+  }
 
   /** True when a workflow was started. */
   async function handle(
