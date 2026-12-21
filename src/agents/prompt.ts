@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, AgentActivity, AgentStepName, FlowName, RunContext, SdkTool, StepResult, Task } from '../types.js';
+import { DEFAULT_FLOW, isMcpWorkflow } from '../types.js';
+import type { AgentAccess, AgentActivity, AgentStepName, FlowName, McpWorkflow, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 export { AGENT_STEPS } from '../types.js';
 export type { AgentStepName } from '../types.js';
@@ -195,14 +196,21 @@ export type AgentCallResult<T> =
  * prompt and the follow-up file's prompt), calls `ctx.agents` with the model configured for the
  * step, and maps an agent `abort` or `error` to an `abort` step result.
  */
+export function mcpWorkflowOf(ctx: Pick<RunContext, 'task' | 'requestType'>): McpWorkflow | undefined {
+  if (ctx.task !== undefined) return ctx.task.flow ?? DEFAULT_FLOW;
+  return ctx.requestType !== undefined && isMcpWorkflow(ctx.requestType) ? ctx.requestType : undefined;
+}
+
 export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise<AgentCallResult<T>> {
   const template = await loadPrompt(call.step);
   const promptText = call.followup === undefined ? template.prompt : (await loadPrompt(call.followup)).prompt;
   const overrides = ctx.order?.overrides;
   const rendered = renderTemplate(promptText, call.vars) + (GUIDED_STEPS.includes(call.step) ? orderSection(ctx.order) : '');
   const prompt = call.retry === undefined ? rendered : call.session?.resume === true ? call.retry : `${rendered}\n\n${call.retry}`;
+  const workflow = mcpWorkflowOf(ctx);
   const result = await ctx.agents.run<T>({
     step: call.step,
+    ...(workflow !== undefined ? { workflow } : {}),
     system: renderTemplate(template.system, call.vars),
     prompt,
     access: call.access,

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { configIssues, factoryConfigSchema, projectConfigPath, projectConfigSchema, readConfigYaml } from './config.js';
+import { configIssues, factoryConfigSchema, projectConfigPath, projectConfigSchema, projectMcpProblems, readConfigYaml, remoteMcpOf } from './config.js';
 import type { FactoryConfig } from './config.js';
 import { isFactoryProject, requestTypesFor } from './factory-project.js';
 import { OVERRIDE_MODELS } from './work/order.js';
@@ -67,7 +67,7 @@ export async function checkFactoryConfig(factoryFile: string): Promise<ConfigPro
 }
 
 /** Problems of one projects/<name>.yml: its shape, then (when valid) its name, debug and model. */
-export async function checkProjectConfig(file: string, _factory?: FactoryConfig): Promise<ConfigProblem[]> {
+export async function checkProjectConfig(file: string, factory?: Pick<FactoryConfig, 'mcp'>): Promise<ConfigProblem[]> {
   const path = resolve(file);
   const shape = await shapeOf(path, projectConfigSchema);
   if (shape.data === undefined) return shape.problems;
@@ -76,6 +76,9 @@ export async function checkProjectConfig(file: string, _factory?: FactoryConfig)
   const expected = basename(path).replace(/\.yml$/, '');
   if (config.name !== expected) {
     problems.push({ file: path, key: 'name', message: `${config.name} does not match the file name ${basename(path)} (expected name: ${expected})` });
+  }
+  if (factory !== undefined) {
+    for (const issue of projectMcpProblems(config, remoteMcpOf(factory))) problems.push({ file: path, ...issue });
   }
   if (config.debug !== undefined) {
     if (isFactoryProject(config.name)) {
@@ -104,7 +107,9 @@ async function projectFiles(factoryFile: string, only?: string): Promise<string[
 /** factory.yml, then every projects/*.yml beside it (or only `project` when given). */
 export async function checkConfigTree(factoryFile: string, options: { project?: string } = {}): Promise<ConfigProblem[]> {
   const problems = options.project === undefined ? await checkFactoryConfig(factoryFile) : [];
-  for (const file of await projectFiles(factoryFile, options.project)) problems.push(...(await checkProjectConfig(file)));
+  const parsed = factoryConfigSchema.safeParse(await readConfigYaml(resolve(factoryFile)).catch(() => undefined));
+  const factory = parsed.success ? { mcp: parsed.data.mcp } : undefined;
+  for (const file of await projectFiles(factoryFile, options.project)) problems.push(...(await checkProjectConfig(file, factory)));
   return problems;
 }
 
@@ -132,9 +137,11 @@ export async function checkConfigCommand(
   }
   const factoryFile = resolve(values.config ?? 'factory.yml');
   const files = [...(values.project === undefined ? [factoryFile] : []), ...(await projectFiles(factoryFile, values.project))];
+  const parsed = factoryConfigSchema.safeParse(await readConfigYaml(factoryFile).catch(() => undefined));
+  const factory = parsed.success ? { mcp: parsed.data.mcp } : undefined;
   let failed = false;
   for (const file of files) {
-    const problems = file === factoryFile ? await checkFactoryConfig(file) : await checkProjectConfig(file);
+    const problems = file === factoryFile ? await checkFactoryConfig(file) : await checkProjectConfig(file, factory);
     if (problems.length === 0) out(`ok ${file}`);
     else {
       failed = true;

@@ -144,7 +144,7 @@ async function retryCommand(args: string[]): Promise<number> {
 
   const result = await runRetry(taskId, {
     factory,
-    project: (name) => loadProjectConfig(projectConfigPath(configFile, name)),
+    project: (name) => loadProjectConfig(projectConfigPath(configFile, name), factory),
     channel(thread, project): Channel {
       // A console thread has no file to read here: `runRetry` gives `judge` an empty thread.
       if (thread.channel === CONSOLE_CHANNEL_ID) return createConsoleChannel('');
@@ -158,7 +158,7 @@ async function retryCommand(args: string[]): Promise<number> {
       });
     },
     agents: (project) =>
-      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000), cacheTtl: cacheTtlOf(factory), mcp: remoteMcpOf(factory) }),
+      createSdkAgentRunner({ stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000), cacheTtl: cacheTtlOf(factory), mcp: remoteMcpOf(factory), ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}) }),
   });
   if (result.error !== undefined) throw new UsageError(result.error);
   for (const line of result.lines) console.log(line);
@@ -226,7 +226,7 @@ async function runCommand(args: string[]): Promise<number> {
   const configFile = resolve(values.config ?? 'factory.yml');
   const loaded = await loadFactoryConfig(configFile);
   const factory = values['dry-run'] === true ? { ...loaded, dryRun: true } : loaded;
-  const project = await loadProjectConfig(projectConfigPath(configFile, values.project));
+  const project = await loadProjectConfig(projectConfigPath(configFile, values.project), factory);
 
   const channel = createConsoleChannel(resolve(values.thread));
   const messages = await channel.readThread({ channel: CONSOLE_CHANNEL_ID, threadTs: '' });
@@ -236,6 +236,7 @@ async function runCommand(args: string[]): Promise<number> {
     stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
     cacheTtl: cacheTtlOf(factory),
     mcp: remoteMcpOf(factory),
+    ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
   });
 
   const pipeline = createThreadPipeline({ factory, project, channel, agents });
@@ -281,7 +282,7 @@ async function slackCommand(args: string[]): Promise<number> {
 
   const projects = new Map<string, ProjectConfig>();
   for (const name of new Set(Object.values(factory.slack.channels))) {
-    projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name)));
+    projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name), factory));
   }
 
   const triggerProblem = triggerProblems(factory)[0];
@@ -328,6 +329,7 @@ async function slackCommand(args: string[]): Promise<number> {
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
       cacheTtl: cacheTtlOf(factory),
       mcp: remoteMcpOf(factory),
+      ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
     pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher }));

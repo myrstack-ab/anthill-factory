@@ -605,3 +605,37 @@ describe('slack.triggers (FAC-43)', () => {
     for (const [rule, key] of bad) await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', withRule(rule))), key);
   });
 });
+
+describe('project mcp: servers per workflow (FAC-37)', () => {
+  const MCP_FACTORY = `${FACTORY_YML}mcp:\n  paper:\n    url: https://mcp.paper.design\n`;
+
+  it('a factory server without steps loads with no steps', async () => {
+    const file = await writeConfig('factory.yml', MCP_FACTORY);
+    assert.deepEqual(remoteMcpOf(await loadFactoryConfig(file)), [{ name: 'paper', url: 'https://mcp.paper.design', steps: [] }]);
+  });
+
+  it('a valid block loads into project.mcp', async () => {
+    const file = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [paper]\n  one-shot: [paper]\n  session: [paper]\n`);
+    assert.deepEqual((await loadProjectConfig(file)).mcp, { solution: ['paper'], 'one-shot': ['paper'], session: ['paper'] });
+  });
+
+  it('absent gives no mcp', async () => {
+    assert.equal((await loadProjectConfig(await writeConfig('spark.yml', PROJECT_YML))).mcp, undefined);
+  });
+
+  it('rejects an unknown flow name', async () => {
+    await assertInvalid(loadProjectConfig(await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  debugging: [paper]\n`)), 'debugging');
+  });
+
+  it('rejects an upper-case server name', async () => {
+    await assertInvalid(loadProjectConfig(await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [Paper]\n`)), 'mcp.solution');
+  });
+
+  it('rejects a server missing from factory.yml, accepts a known one', async () => {
+    const factory = await loadFactoryConfig(await writeConfig('factory.yml', MCP_FACTORY));
+    const bad = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [figma]\n`);
+    await assertInvalid(loadProjectConfig(bad, factory), 'mcp.solution');
+    const good = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [paper]\n`);
+    assert.deepEqual((await loadProjectConfig(good, factory)).mcp, { solution: ['paper'] });
+  });
+});

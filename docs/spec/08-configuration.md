@@ -9,7 +9,7 @@ offending key.
 checks `factory.yml` and every `projects/*.yml` beside it, offline, without starting anything. It reports each
 problem as `<file>: <key>: <message>` and exits 2 (0 when clean, printing `ok <file>` per file). Shape: an
 unreadable file, bad YAML, an unknown key or a misspelled enum value (`agents.session`, `pr-watch.*.workflow`,
-`mcp.*.steps`, `slack.triggers.*.workflow`). References, checked only after the shape is valid: every
+`mcp.*.steps`, `slack.triggers.*.workflow`). References, checked only after the shape is valid: every server named in a project's `mcp` is defined in `factory.yml` `mcp`; every
 `models.<step>` and `debug.model` is a known model (`haiku`, `sonnet`, `opus` or a `claude-…` id); every project
 in `slack.channels` has its `projects/<name>.yml`; every trigger workflow exists in its project (the rule
 `factory slack` applies too); a project file's `name` equals its file name; `debug` is set only on projects
@@ -63,7 +63,7 @@ web:                   # optional: the watch's web server (§14)
 mcp:                   # optional: remote MCP servers for agent steps (below, §9.1)
   paper:               # server name: lowercase letters, digits, -; not `factory`
     url: https://mcp.paper.design  # its streamable HTTP endpoint; https only
-    steps: [sketch]    # agent steps whose calls get it (at least one, from §9)
+    steps: [sketch]    # optional: agent steps whose calls get it (at least one, from §9)
 ```
 
 `mcp` hands remote MCP servers to agent calls. A call of a step listed in a
@@ -72,7 +72,8 @@ server's `steps` gets the server and may use all of its tools
 credentials for these servers; a server that needs a sign-in relies on Claude
 Code's own OAuth login for that name and URL, made with an interactive `claude`
 of the OS user the factory runs as (§9.1). Without a login the call runs
-without the server's tools.
+without the server's tools. `steps` may be left out: the server is then given only to the workflows a project enables
+in its own `mcp` key (below).
 
 `agents.session` is the session strategy of a loop-back call of `plan` (a
 revision round) or `implement` (a call with findings from `gates`, `prove`,
@@ -132,6 +133,9 @@ limits:                       # files and lines are raised by the `solution` flo
   rewinds: 2
   step-timeout-minutes: 20
   revision-rounds: 3          # optional, default 3: rounds per sign-off gate
+mcp:                          # optional: MCP servers per workflow; absent or a missing workflow means no MCP
+  solution: [paper]           # names from factory.yml `mcp`; keys: the flows, question, debug, product-debug, session
+  one-shot: [paper]
 debug:                        # optional: the product-debug workflow (§4.2; not in anthill-factory)
   context: |                  # optional free text injected into the debugger's prompt
     Read docs/ARCHITECTURE.md first. Reproduce with the test suite before guessing.
@@ -141,6 +145,12 @@ github-issues:                # optional: absent means GitHub issues sync is off
   label: READY                # optional, default READY: only open issues with this label are imported
   interval-minutes: 5         # optional, default 5: minutes between two polls
 ```
+
+`mcp` enables the remote MCP servers of `factory.yml` per workflow: the flows (`one-shot`, `solution`, `investigate`,
+`revision`, `config-change`) and the thread workflows `question`, `debug`, `product-debug` and `session`. Every agent
+call of a listed workflow gets the named servers and all their tools, next to those given by `steps`. A workflow with
+no entry gets no MCP server (the default). A name not defined in `factory.yml` `mcp` fails the load; an unknown
+workflow key is rejected.
 
 `debug` configures the `product-debug` workflow, which is mutually exclusive with `factory-debug` (it exists only
 in projects other than `anthill-factory`). `context` holds project-specific instructions for the debugger agent

@@ -82,6 +82,14 @@ describe('config check (FAC-33)', () => {
     assert.ok(problems.some((p) => p.key === 'pr-watch.conflict.workflow'), problemLines(problems).join('\n'));
   });
 
+  it('a project server name missing from factory.yml is reported (FAC-37)', async () => {
+    const message = await onlyProblem(
+      await tree({ factory: `${FACTORY_YML}mcp:\n  paper:\n    url: https://mcp.paper.design\n`, projects: { portal: PROJECT_YML('portal', 'mcp:\n  solution: [figma]') } }),
+      'mcp.solution',
+    );
+    assert.match(message, /unknown server figma/);
+  });
+
   it('an unknown model names the key', async () => {
     const message = await onlyProblem(await tree({ factory: FACTORY_YML.replace('judge: sonnet', 'judge: sonet') }), 'models.judge');
     assert.match(message, /sonet/);
