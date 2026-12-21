@@ -7,7 +7,7 @@ const OLD_SPEC = 'FACTORY_DEBUG' + '_SPEC';
 
 const walk = (dir: string, out: string[] = []): string[] => {
   for (const name of readdirSync(dir)) {
-    if (['node_modules', '.git', 'data'].includes(name)) continue;
+    if (['node_modules', '.git', 'data', '.factory-revision'].includes(name)) continue;
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
     else if (/\.(md|ts|yml|json)$/.test(name)) out.push(p);
