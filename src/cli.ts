@@ -28,6 +28,7 @@ import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
 import type { ProjectConfig } from './config.js';
+import { projectConfigReference } from './config-reference.js';
 import { checkConfigCommand, triggerProblems } from './config-check.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
@@ -52,6 +53,7 @@ const USAGE = `Usage:
   factory retry <task-id> [--config <factory.yml>] [--dry-run]
   factory attach <task-id> <slot> <path> [--config <factory.yml>]
   factory check-config [--config <factory.yml>] [--project <name>]
+  factory config-reference
 
   slack    Listen for mentions of the bot in the Slack channels of factory.yml
            and run the full process on each mentioned thread, one at a time.
@@ -66,6 +68,7 @@ const USAGE = `Usage:
            resolved against the current directory. Attachable slots: context, spec
            (an attached spec takes the place of the plan step's).
 
+  config-reference  Print the reference of projects/<name>.yml keys, generated from the config schema.
   check-config  Check factory.yml and every projects/*.yml: shape, unknown keys, and that
            models, project files and workflows exist. Exits 2 and names the key on a problem.
 
@@ -558,6 +561,10 @@ export async function main(argv: string[]): Promise<number> {
 
       case 'attach':
         return await attachCommand(rest);
+
+      case 'config-reference':
+        process.stdout.write(projectConfigReference());
+        return 0;
 
       case 'check-config':
         return await checkConfigCommand(rest);

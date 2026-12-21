@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, projectVars, taskBlock } from '../agents/prompt.js';
 import { readerModel } from '../config.js';
+import { projectConfigReference } from '../config-reference.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { briefBlock } from './brief.js';
 import { requireTaskAndWorkspace } from './gates.js';
@@ -33,6 +34,7 @@ export function createConfigureStep(): Step {
         schema: configureSchema,
         vars: {
           ...projectVars(ctx.project, 'config-change'),
+          configReference: projectConfigReference(),
           task: taskBlock(task),
           criteria: criteriaBlock(task),
           references: references.text,

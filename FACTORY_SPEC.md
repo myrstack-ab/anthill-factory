@@ -25,6 +25,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
 | 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits, `slack.triggers` and remote `mcp` servers) and `projects/<name>.yml` (incl. `pr-watch`): keys, defaults, validation |
+| 8.1 | Project config reference | [08.1-project-config-reference.md](docs/spec/08.1-project-config-reference.md) | Generated key list of `projects/<name>.yml` (keys, allowed values, defaults, descriptions) from `projectConfigSchema`; used by the `configure` agent; a test fails on drift |
 | 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |
 | 9.1 | Claude Agent SDK binding | [09.1-claude-agent-sdk-binding.md](docs/spec/09.1-claude-agent-sdk-binding.md) | `AgentRunner` on the SDK `query()`: tools, permissions, remote MCP servers, sessions, abort |
 | 10 | Planned steps | [10-planned-steps.md](docs/spec/10-planned-steps.md) | Steps the contract is sized for but not built yet |

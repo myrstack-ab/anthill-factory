@@ -388,14 +388,23 @@ export const DEFAULT_AUTO_MERGE: AutoMergeSettings = { mode: 'explicit_approve',
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
 
-const prWatchTrigger = z
-  .strictObject({
-    enabled: z.boolean(),
-    workflow: z.enum(PR_WATCH_WORKFLOWS).optional(),
-    instructions: z.string().min(1).optional(),
-    'max-invocations': positiveInt.optional(),
-  })
-  .optional();
+function prWatchTrigger(name: PrWatchTrigger) {
+  const greenOnly = name === 'green' ? '' : ' `pr-review` is rejected here (allowed only on green).';
+  return z
+    .strictObject({
+      enabled: z.boolean().describe(`Whether the ${name} trigger is on.`),
+      workflow: z
+        .enum(PR_WATCH_WORKFLOWS)
+        .optional()
+        .describe(`Workflow that runs when the PR state is \`${name}\`. Default \`${DEFAULT_PR_WATCH_WORKFLOWS[name]}\`.${greenOnly}`),
+      instructions: z.string().min(1).optional().describe('Extra instructions for the workflow agent.'),
+      'max-invocations': positiveInt
+        .optional()
+        .describe('Most workflow runs per PR for this trigger. Default: the block-level `max-invocations`.'),
+    })
+    .optional()
+    .describe(`Optional ${name} trigger; absent means off.`);
+}
 
 interface PrWatchTriggerBlock {
   enabled: boolean;
@@ -426,39 +435,53 @@ function prWatchSettings(block: {
 
 export const projectConfigSchema = z
   .strictObject({
-    name: z.string().min(1),
-    repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'must be GitHub owner/name'),
-    base: z.string().min(1),
-    stack: z.string().default(''),
+    name: z.string().min(1).describe('Project name; the file is projects/<name>.yml.'),
+    repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'must be GitHub owner/name').describe('GitHub repository, owner/name.'),
+    base: z.string().min(1).describe('Base branch that pull requests target.'),
+    stack: z.string().default('').describe('Free-text description of the stack, given to agents.'),
     commands: z
-      .strictObject({ install: command, build: command, lint: command, test: command })
-      .default({}),
-    tests: z.array(z.string().min(1)).default([]),
-    protected: z.array(z.string().min(1)).default([]),
-    limits: z.strictObject({
-      files: positiveInt,
-      lines: positiveInt,
-      rewinds: z.number().int().min(0),
-      'step-timeout-minutes': z.number().positive(),
-      /** How many rounds a sign-off gate's subject may have before the gate gives up (FACTORY_SPEC §4.5). */
-      'revision-rounds': positiveInt.default(DEFAULT_REVISION_ROUNDS),
-    }),
-    /** GitHub issues sync (FAC-35): off when the block is absent. */
+      .strictObject({
+        install: command.describe('Install command.'),
+        build: command.describe('Build or typecheck command.'),
+        lint: command.describe('Lint command.'),
+        test: command.describe('Test command.'),
+      })
+      .default({})
+      .describe('Shell commands agents and gates run.'),
+    tests: z.array(z.string().min(1)).default([]).describe('Glob patterns of test files.'),
+    protected: z.array(z.string().min(1)).default([]).describe('Glob patterns of paths agents must not change.'),
+    limits: z
+      .strictObject({
+        files: positiveInt.describe('Most files one change may touch.'),
+        lines: positiveInt.describe('Most lines one change may add plus remove.'),
+        rewinds: z.number().int().min(0).describe('Most rewinds of a pipeline run.'),
+        'step-timeout-minutes': z.number().positive().describe('Minutes before a step times out.'),
+        'revision-rounds': positiveInt
+          .default(DEFAULT_REVISION_ROUNDS)
+          .describe("How many rounds a sign-off gate's subject may have before the gate gives up."),
+      })
+      .describe('Size and effort limits.'),
     'github-issues': z
       .strictObject({
-        enabled: z.boolean(),
-        label: z.string().min(1).default(DEFAULT_ISSUE_LABEL),
-        'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES),
+        enabled: z.boolean().describe('Whether the GitHub issues sync is on.'),
+        label: z.string().min(1).default(DEFAULT_ISSUE_LABEL).describe('Issue label that marks an issue ready to pick up.'),
+        'interval-minutes': z.number().positive().default(DEFAULT_ISSUE_INTERVAL_MINUTES).describe('Minutes between polls.'),
       })
-      .optional(),
-    /** PR watching (FAC-8): off when the block is absent. */
+      .optional()
+      .describe('GitHub issues sync; optional block, absent means off.'),
     'pr-watch': z
       .strictObject({
-        'interval-minutes': z.number().positive().default(DEFAULT_PR_WATCH_INTERVAL_MINUTES),
-        'max-invocations': positiveInt.default(DEFAULT_PR_WATCH_MAX_INVOCATIONS),
-        conflict: prWatchTrigger,
-        'checks-failed': prWatchTrigger,
-        green: prWatchTrigger,
+        'interval-minutes': z
+          .number()
+          .positive()
+          .default(DEFAULT_PR_WATCH_INTERVAL_MINUTES)
+          .describe('Minutes between PR checks.'),
+        'max-invocations': positiveInt
+          .default(DEFAULT_PR_WATCH_MAX_INVOCATIONS)
+          .describe('Default most workflow runs per PR and trigger.'),
+        conflict: prWatchTrigger('conflict'),
+        'checks-failed': prWatchTrigger('checks-failed'),
+        green: prWatchTrigger('green'),
       })
       .superRefine((block, ctx) => {
         for (const name of ['conflict', 'checks-failed'] as const) {
@@ -471,24 +494,30 @@ export const projectConfigSchema = z
           }
         }
       })
-      .optional(),
-    /** PR review (FAC-32): the optional auto-merge gate settings. */
+      .optional()
+      .describe('PR watching; optional block, absent means off. All PR-watch settings live here.'),
     'pull-requests': z
       .strictObject({
-        'auto-merge': z.strictObject({
-          mode: z.enum(AUTO_MERGE_MODES).default('explicit_approve'),
-          rules: z.array(z.enum(PR_REVIEW_RULES)).min(1).default(['docs-only']),
-        }),
+        'auto-merge': z
+          .strictObject({
+            mode: z.enum(AUTO_MERGE_MODES).default('explicit_approve').describe('Base posture of the auto-merge gate.'),
+            rules: z
+              .array(z.enum(PR_REVIEW_RULES))
+              .min(1)
+              .default(['docs-only'])
+              .describe('Rules that change the posture.'),
+          })
+          .describe('Auto-merge gate settings.'),
       })
-      .optional(),
-    /** The `product-debug` workflow's settings (non-factory projects). */
+      .optional()
+      .describe('PR review settings; optional block, absent means the defaults. PR watching is configured under `pr-watch`, not here.'),
     debug: z
       .strictObject({
-        /** Free-form project-specific instructions for the debugger agent. */
-        context: z.string().optional(),
-        model: z.string().min(1).optional(),
+        context: z.string().optional().describe('Free-form project-specific instructions for the debugger agent.'),
+        model: z.string().min(1).optional().describe('Model for the debugger agent.'),
       })
-      .optional(),
+      .optional()
+      .describe("The `product-debug` workflow's settings; optional block, absent means the defaults."),
   })
   .transform((c) => ({
     name: c.name,
