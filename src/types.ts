@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'config-change'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -40,7 +40,20 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
+  'config-change': ['judge', 'survey', 'prepare', 'configure', 'config-check', 'gates', 'review', 'open-pr', 'report'],
 };
+/** The flows that exist only in the factory's own project. */
+export const FACTORY_ONLY_FLOWS: readonly FlowName[] = ['config-change'];
+/** The only files the config-change flow may change. */
+export const CONFIG_CHANGE_PATHS = ['projects/*.yml'] as const;
+/** The step that writes the code of a flow, the target of rewinds from gates, prove and review. */
+export function implementerOf(flow: FlowName | undefined): 'implement' | 'configure' {
+  return flow === 'config-change' ? 'configure' : 'implement';
+}
+/** Whether a flow (a task with none recorded runs `solution`) has the named step. */
+export function flowHasStep(flow: FlowName | undefined, step: string): boolean {
+  return FLOWS[flow ?? 'solution'].includes(step);
+}
 /** How often a failed check sends a revision back to `revise` (FAC-24). */
 export const REVISION_ROUNDS = 2;
 /** The flow of a task with none recorded. */
@@ -51,7 +64,7 @@ export interface SizeLimits {
   lines: number;
 }
 /** Size limits a flow raises the project's to; a flow not listed keeps the project's. */
-export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { solution: { files: 50, lines: 5000 } };
+export const FLOW_LIMITS: Partial<Record<FlowName, SizeLimits>> = { 'one-shot': { files: 20, lines: 400 }, solution: { files: 50, lines: 5000 } };
 
 /** The size limits of a flow: the larger of the project's and the flow's, files and lines separately. */
 export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): SizeLimits {
@@ -64,22 +77,29 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
  * The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`.
  * Here rather than in `agents/prompt.ts` so that `config.ts` can validate `mcp.<name>.steps`.
  */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'router', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
+/** The workflows a project may enable MCP servers for: the task flows and the thread request types that run a work agent. */
+export const MCP_WORKFLOWS = [...FLOW_NAMES, 'question', 'debug', 'product-debug', 'session'] as const;
+export type McpWorkflow = (typeof MCP_WORKFLOWS)[number];
+export function isMcpWorkflow(value: string): value is McpWorkflow {
+  return (MCP_WORKFLOWS as readonly string[]).includes(value);
+}
+
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
-/** The request types the router picks between (FACTORY_SPEC §4.2). */
+/** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug', 'session'] as const;
 export type RequestType = (typeof REQUEST_TYPES)[number];
-/** The type of a request the router could not classify. */
+/** The type of a request with no other follow-on. */
 export const DEFAULT_REQUEST_TYPE: RequestType = 'change';
 /** Each request type's thread-pipeline steps. */
 export const SEQUENCES: Readonly<Record<RequestType, readonly string[]>> = {
-  change: ['read-thread', 'router', 'extract', 'file'],
-  question: ['read-thread', 'router', 'investigate'],
-  controller: ['read-thread', 'router', 'controller'],
-  debug: ['read-thread', 'router', 'factory-debug'],
-  'product-debug': ['read-thread', 'router', 'product-debug'],
-  session: ['read-thread', 'router', 'session'],
+  change: ['read-thread', 'controller', 'extract', 'file'],
+  question: ['read-thread', 'controller', 'investigate'],
+  controller: ['read-thread', 'controller'],
+  debug: ['read-thread', 'controller', 'factory-debug'],
+  'product-debug': ['read-thread', 'controller', 'product-debug'],
+  session: ['read-thread', 'controller', 'session'],
 };
 
 export const CRITERION_METHODS = ['test', 'inspect', 'human'] as const;
@@ -181,9 +201,9 @@ export interface RunContext {
   mentionTs?: string;
   /** Thread pipeline only: removes the task's queued or waiting job from the dispatcher; true when one was removed. Absent without a dispatcher. */
   cancelJob?: (taskId: string) => boolean;
-  /** Thread pipeline only: set by a trigger rule; `router` uses it without calling its agent. */
+  /** Thread pipeline only: set by a trigger rule; `controller` uses it without calling its agent. */
   workflow?: RequestType;
-  /** Thread pipeline only: set by `router`. */
+  /** Thread pipeline only: set by `controller`. */
   requestType?: RequestType;
   /** Task pipeline only. */
   task?: Task;
@@ -224,6 +244,8 @@ export type SdkTool = Omit<SdkMcpToolDefinition, 'handler'> & {
 
 export interface AgentRequest<T> {
   step: string;
+  /** The workflow the call runs in; selects the project's per-workflow MCP servers. */
+  workflow?: McpWorkflow;
   system: string;
   prompt: string;
   access: AgentAccess;
@@ -250,6 +272,8 @@ export interface AgentRequest<T> {
   readers?: { model: string };
   /** The shell may run only read-only git commands (FAC-24). */
   gitReadOnly?: boolean;
+  /** Most model turns before the SDK ends the run with `error_max_turns`. */
+  maxTurns?: number;
   /** Ends the call as an error `stopped by request` when it aborts (FAC-28). */
   signal?: AbortSignal;
 }

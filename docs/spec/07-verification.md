@@ -89,7 +89,7 @@ removed in every case. Writes the artifact `prove`:
 
 The reviewer starts with a fresh context and read access to the worktree. Its
 input is the task description, the acceptance criteria, the diff from the base
-commit, the `gates` and `prove` artifacts, and the task's references (§4.5:
+commit, the `gates` and `prove` artifacts (in the `config-change` flow, which has no `prove` step, the `config-check` artifact instead), and the task's references (§4.5:
 the spec, the sign-offs, the approved sketch). It never receives the
 implementer's summary or transcript.
 

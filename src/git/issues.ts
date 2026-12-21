@@ -22,17 +22,19 @@ export interface GithubIssue {
   body: string;
   url: string;
   labels: string[];
+  /** Set by `getIssue` only. */
+  state?: 'open' | 'closed';
 }
 
-const issuesSchema = z.array(
-  z.object({
-    number: z.number().int(),
-    title: z.string(),
-    body: z.string().nullish(),
-    url: z.string(),
-    labels: z.array(z.object({ name: z.string() })).default([]),
-  }),
-);
+const issueShape = {
+  number: z.number().int(),
+  title: z.string(),
+  body: z.string().nullish(),
+  url: z.string(),
+  labels: z.array(z.object({ name: z.string() })).default([]),
+};
+const issuesSchema = z.array(z.object(issueShape));
+const issueSchema = z.object({ ...issueShape, state: z.string() });
 
 async function github(run: Run, command: string): Promise<string> {
   const result = await run(command, { cwd: process.cwd(), timeoutMs: TIMEOUT_MS });
@@ -56,6 +58,20 @@ export async function listLabelledIssues(repo: string, label: string, run: Run =
     url: issue.url,
     labels: issue.labels.map((l) => l.name),
   }));
+}
+
+/** One issue of the repository by number, whatever its labels. Throws on failure. */
+export async function getIssue(repo: string, number: number, run: Run = asApp(repo)): Promise<GithubIssue> {
+  const output = await github(run, `gh issue view ${number} --repo ${quoteArg(repo)} --json number,title,body,url,labels,state`);
+  const issue = issueSchema.parse(JSON.parse(output));
+  return {
+    number: issue.number,
+    title: issue.title,
+    body: issue.body ?? '',
+    url: issue.url,
+    labels: issue.labels.map((l) => l.name),
+    state: issue.state.toLowerCase() === 'closed' ? 'closed' : 'open',
+  };
 }
 
 /** Creates the `SUBMITTED_TO_FACTORY` label in the repository when it is missing. */

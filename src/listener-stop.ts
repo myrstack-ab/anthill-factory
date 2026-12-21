@@ -4,7 +4,7 @@ import type { IssuePoller } from './intake/github-issues.js';
 import type { ListenerMessage, SlackListener } from './channel/slack.js';
 
 export interface ListenerStopDeps {
-  listener: Pick<SlackListener, 'stop' | 'drain'> & { queue: Pick<SlackListener['queue'], 'pending' | 'idle'> };
+  listener: Pick<SlackListener, 'stop' | 'drain' | 'disconnect'> & { queue: Pick<SlackListener['queue'], 'pending' | 'idle'> };
   pollers: readonly Pick<IssuePoller, 'stop'>[];
   dispatcher: Pick<Dispatcher, 'drain' | 'idle'>;
   /** Interactive sessions: waited for and saved once the listener stopped taking messages. */
@@ -19,6 +19,8 @@ export interface ListenerStopDeps {
 /**
  * `signal`: stop, let queued mentions run. `drain`: final stop under the watch, queued work deferred.
  * `restart`: a self-update drain, same steps but no offline message. Offline follows the in-flight work.
+ * A drain keeps the Slack connection open until every task run has ended (WATCH_SPEC.md §2), so a
+ * mention posted meanwhile is deferred instead of lost.
  */
 export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps: ListenerStopDeps): Promise<void> {
   const { listener, pollers, dispatcher, out } = deps;
@@ -49,6 +51,7 @@ export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps:
   for (const job of deferred) await deps.deferTask(job);
   if (deferred.length > 0) out(`deferred ${deferred.length} queued task(s) → ${deps.deferredTasksFile}`);
   await dispatcher.idle();
+  await listener.disconnect();
   if (reason === 'drain') await offline();
   out('drained');
   await deps.sendToParent({ type: 'drained' });

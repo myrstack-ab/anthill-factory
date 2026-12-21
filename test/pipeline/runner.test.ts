@@ -233,6 +233,19 @@ describe('runPipeline — rewind (spec §4.1)', () => {
     assert.equal(ctx.rewinds, 2);
   });
 
+  it('a config-check that always rewinds to configure aborts at limits.rewinds', async () => {
+    const ctx = await makeCtx(2);
+    const calls: string[] = [];
+    const ending = await runPipeline(
+      [step('configure', calls), step('config-check', calls, { kind: 'rewind', to: 'configure', findings: 'models.judge: unknown model' }), step('gates', calls)],
+      ctx,
+    );
+    assert.equal(ending.kind, 'aborted');
+    assert.equal(ending.step, 'config-check');
+    assert.ok(`${ending.reason}\n${ending.detail ?? ''}`.includes('models.judge'));
+    assert.deepEqual(calls, ['configure', 'config-check', 'configure', 'config-check', 'configure', 'config-check']);
+  });
+
   it('with limits.rewinds 0 the first rewind is an abort carrying the findings', async () => {
     const ctx = await makeCtx(0);
     const calls: string[] = [];

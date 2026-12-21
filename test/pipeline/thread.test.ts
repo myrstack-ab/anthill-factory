@@ -39,7 +39,7 @@ import {
   postTexts,
   request,
   reviewed,
-  routed,
+  followOn,
   scriptedAgents,
   THREAD,
   TS1,
@@ -114,10 +114,10 @@ function at<T>(items: readonly T[], index: number): T {
 }
 
 describe('thread pipeline — its steps (spec §4.2)', () => {
-  it('is the ordered array read-thread, router, extract, file, investigate, factory-debug, product-debug, controller', () => {
+  it('is the ordered array read-thread, controller, extract, file, investigate, factory-debug, product-debug, session', () => {
     assert.deepEqual(
       threadSteps().map((step) => step.name),
-      ['read-thread', 'router', 'extract', 'file', 'investigate', 'factory-debug', 'product-debug', 'controller', 'session'],
+      ['read-thread', 'controller', 'extract', 'file', 'investigate', 'factory-debug', 'product-debug', 'session'],
     );
   });
 });
@@ -176,7 +176,7 @@ describe('thread pipeline — nothing to act on (spec §4.2 extract, §4.3)', ()
     assert.deepEqual(await run.read('ending'), result.ending);
     assert.deepEqual(
       (await run.timeline()).map((entry) => entry.step),
-      ['read-thread', 'router', 'extract'],
+      ['read-thread', 'controller', 'extract'],
     );
   });
 });
@@ -856,7 +856,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const timeline = await run.timeline();
     assert.deepEqual(
       timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['read-thread:continue', 'router:continue', 'extract:stop'],
+      ['read-thread:continue', 'controller:continue', 'extract:stop'],
     );
     assert.equal(existsSync(join(second.runDir ?? '', 'filed.json')), false);
     assert.equal((await fx.tasks.list()).length, 2);
@@ -1567,22 +1567,41 @@ describe('both pipelines end to end — a later mention resumes a waiting task a
   });
 });
 
-describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
-  it('a change runs read-thread, router, extract, file and then the tasks', async () => {
+describe('thread pipeline — controller follow-on sequences (FACTORY_SPEC §4.2)', () => {
+  it('a change runs read-thread, controller, extract, file and then the tasks', async () => {
     const { fx, agents, taskPipeline, pipeline } = await filingRig('thread-route-change');
-    agents.queue('router', routed('change')).queue('extract', extracted(request(TS1)));
+    agents.queue('controller', followOn('change')).queue('extract', extracted(request(TS1)));
     const result = await pipeline.run(THREAD);
     assert.equal(result.ending.kind, 'completed');
-    assert.deepEqual(agents.order(), ['router', 'extract']);
-    assert.equal(agents.callsTo('router').length, 1);
-    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'extract', 'file']);
+    assert.deepEqual(agents.order(), ['controller', 'extract']);
+    assert.equal(agents.callsTo('controller').length, 1);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'controller', 'extract', 'file']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1']);
     assert.equal((await fx.tasks.list()).length, 1);
   });
 
+  it('a status request answered by the controller makes no investigate call; a code question follows with then: question', async () => {
+    const status = await filingRig('thread-ctl-status', [{ ts: TS1, user: 'U1', text: 'what is running?' }]);
+    status.agents.queue('controller', okResultOf({ outcome: 'done', reply: 'Nothing is running.' }));
+    const first = await status.pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(first.ending.kind, 'completed', JSON.stringify(first.ending));
+    assert.deepEqual(status.agents.order(), ['controller']);
+    assert.equal(status.agents.callsTo('investigate').length, 0);
+    assert.equal(at(postTexts(status.fx), 0), 'Nothing is running.');
+
+    const code = await filingRig('thread-ctl-code', [{ ts: TS1, user: 'U1', text: 'How big is the button?' }]);
+    code.agents.queue('controller', okResultOf({ outcome: 'done', reply: 'Passing it on.', then: 'question' })).queue('investigate', okResultOf({ answer: 'It is 40px.', sources: [] }));
+    const pipeline = createThreadPipeline(pipelineDeps(code.fx, code.agents), threadSteps({ remote: code.fx.origin }), code.taskPipeline);
+    const second = await pipeline.run(THREAD, { runTs: TS1 });
+    assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
+    assert.deepEqual(code.agents.order(), ['controller', 'investigate']);
+    assert.deepEqual(postTexts(code.fx).length, 1, 'a pure follow-on posts nothing for the controller');
+    assert.match(at(postTexts(code.fx), 0), /^It is 40px\./);
+  });
+
   async function questionRig(label: string, answer: AgentScript) {
     const rig = await filingRig(label, [{ ts: TS1, user: 'U1', text: 'How big is the button? QUESTION-MARKER-9' }]);
-    rig.agents.queue('router', routed('question')).queue('investigate', answer);
+    rig.agents.queue('controller', followOn('question')).queue('investigate', answer);
     const pipeline = createThreadPipeline(pipelineDeps(rig.fx, rig.agents), threadSteps({ remote: rig.fx.origin }), rig.taskPipeline);
     return { ...rig, pipeline };
   }
@@ -1591,8 +1610,8 @@ describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
     const { fx, agents, taskPipeline, pipeline } = await questionRig('thread-route-question', okResultOf({ answer: 'It is 40px.', sources: ['a.css:3'] }));
     const result = await pipeline.run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
-    assert.deepEqual(agents.order(), ['router', 'investigate']);
-    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'investigate']);
+    assert.deepEqual(agents.order(), ['controller', 'investigate']);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'controller', 'investigate']);
     assert.deepEqual(await fx.tasks.list(), []);
     assert.deepEqual(result.filed, []);
     assert.deepEqual(result.tasks, []);
@@ -1612,7 +1631,7 @@ describe('thread pipeline — router sequences (FACTORY_SPEC §4.2)', () => {
     assert.equal(result.ending.kind, 'completed');
     assert.deepEqual(taskPipeline.ran, []);
     assert.equal((await fx.tasks.read(waiting.id)).status, 'waiting');
-    assert.deepEqual(agents.order(), ['router', 'investigate']);
+    assert.deepEqual(agents.order(), ['controller', 'investigate']);
   });
 
   it('an investigate abort posts its reason', async () => {
@@ -1629,7 +1648,7 @@ describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () =
   async function debugRig(label: string, answer: AgentScript) {
     const fx = await fixture(label);
     await writeThread(fx, [{ ts: TS1, user: 'U1', text: '@bot debug this thread' }]);
-    const agents = scriptedAgents().queue('router', routed('debug')).queue('factory-debug', answer);
+    const agents = scriptedAgents().queue('controller', followOn('debug')).queue('factory-debug', answer);
     const taskPipeline = recordingTaskPipeline();
     const project = fakeProject({ name: 'anthill-factory' });
     const pipeline = createThreadPipeline(pipelineDeps(fx, agents, project), threadSteps({ remote: fx.origin }), taskPipeline);
@@ -1641,8 +1660,8 @@ describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () =
     const { fx, agents, taskPipeline, pipeline } = await debugRig('thread-debug-fix', okResultOf({ ...DIAGNOSIS, fix }));
     const result = await pipeline.run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
-    assert.deepEqual(agents.order(), ['router', 'factory-debug']);
-    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'router', 'factory-debug']);
+    assert.deepEqual(agents.order(), ['controller', 'factory-debug']);
+    assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'controller', 'factory-debug']);
     assert.deepEqual(result.filed, ['FAC-1']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1']);
     const posts = postTexts(fx);
@@ -1838,17 +1857,17 @@ describe('threadReaction (FAC-36)', () => {
 });
 
 describe('thread pipeline — a product-debug request (FAC-40)', () => {
-  it('in a non-factory project runs read-thread, router, product-debug and files nothing', async () => {
+  it('in a non-factory project runs read-thread, controller, product-debug and files nothing', async () => {
     const fx = await fixture('thread-product-debug');
     await writeThread(fx, [{ ts: TS1, user: 'U1', text: '@bot why does the export crash?' }]);
     const agents = scriptedAgents()
-      .queue('router', routed('product-debug'))
+      .queue('controller', followOn('product-debug'))
       .queue('product-debug', okResultOf({ diagnosis: 'PRODUCT-DIAGNOSIS-1', evidence: ['a.ts:1'], nextSteps: [] }));
     const taskPipeline = recordingTaskPipeline();
     const pipeline = createThreadPipeline(pipelineDeps(fx, agents, fakeProject()), threadSteps({ remote: fx.origin }), taskPipeline);
     const result = await pipeline.run(THREAD, { runTs: TS1 });
     assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
-    assert.deepEqual(agents.order(), ['router', 'product-debug']);
+    assert.deepEqual(agents.order(), ['controller', 'product-debug']);
     assert.deepEqual(result.filed, []);
     assert.deepEqual(taskPipeline.ran, []);
     const posts = postTexts(fx);
@@ -1856,7 +1875,7 @@ describe('thread pipeline — a product-debug request (FAC-40)', () => {
     assert.match(at(posts, 0), /PRODUCT-DIAGNOSIS-1/);
   });
 
-  it('with a trigger-rule workflow runs product-debug and no router agent (FAC-43)', async () => {
+  it('with a trigger-rule workflow runs product-debug and no controller agent call (FAC-43)', async () => {
     const fx = await fixture('thread-trigger-workflow');
     await writeThread(fx, [{ ts: TS1, user: 'U1', text: '[Error report] export crashes' }]);
     const agents = scriptedAgents().queue('product-debug', okResultOf({ diagnosis: 'TRIGGER-DIAGNOSIS', evidence: [], nextSteps: [] }));

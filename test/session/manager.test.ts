@@ -8,6 +8,7 @@ import type { SessionManager } from '../../src/session/manager.js';
 import { readSessionRecords, writeSessionRecord } from '../../src/session/store.js';
 import { clearShutdown, readShutdown, writeShutdown } from '../../src/work/order.js';
 import { SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../../src/pipeline/shutdown.js';
+import { STATUS_REACTIONS } from '../../src/channel/status.js';
 import type { Channel } from '../../src/channel/channel.js';
 import { dataBlocks, factoryConfig, fakeProject, makeFixture, okResult, postTexts, scriptedAgents, THREAD, TS2, TS3 } from '../fixture.js';
 import type { AnyAgentRequest, Fixture, ScriptedAgents } from '../fixture.js';
@@ -24,17 +25,34 @@ interface Rig {
   timers: FakeTimers;
   manager: SessionManager;
   shutdowns: number;
+  reactions: { op: 'add' | 'remove'; ts: string; name: string }[];
+  failReactions: { on: boolean };
+  statuses: string[];
 }
 
-async function rig(label: string): Promise<Rig> {
+async function rig(label: string, logs: string[] = []): Promise<Rig> {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   const agents = scriptedAgents();
   const timers = new FakeTimers();
+  const reactions: Rig['reactions'] = [];
+  const failReactions = { on: false };
+  const statuses: string[] = [];
   const channel: Channel = {
+    addReaction: async (_t, ts, name) => {
+      if (failReactions.on) throw new Error('boom add');
+      reactions.push({ op: 'add', ts, name });
+    },
+    removeReaction: async (_t, ts, name) => {
+      if (failReactions.on) throw new Error('boom remove');
+      reactions.push({ op: 'remove', ts, name });
+    },
     readThread: (t) => fx.channel.readThread(t),
     post: (t, text, o) => fx.channel.post(t, text, o),
     postFiles: (t, text, files, o) => fx.channel.postFiles(t, text, files, o),
+    setStatus: async (t, s) => {
+      statuses.push(s);
+    },
     userName: async (id) => ({ U1: 'Ann', U2: 'Bob' })[id] ?? id,
   };
   const state = { shutdowns: 0 };
@@ -47,13 +65,16 @@ async function rig(label: string): Promise<Rig> {
     shutdown: async () => {
       state.shutdowns += 1;
     },
-    log: () => {},
+    log: (line) => logs.push(line),
   });
   return {
     fx,
+    reactions,
+    failReactions,
     agents,
     timers,
     manager,
+    statuses,
     get shutdowns() {
       return state.shutdowns;
     },
@@ -98,7 +119,7 @@ describe('interactive sessions — launch (FAC-3)', () => {
     assert.equal(second.session?.resume, true);
     assert.equal(second.session?.id, first.session?.id);
     const names = (first.tools ?? []).map((t) => t.name);
-    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory', 'list_sessions', 'terminate_session', 'request_update']) {
+    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'list_sessions', 'terminate_session', 'request_update']) {
       assert.ok(names.includes(n), n);
     }
     assert.doesNotMatch(first.system, /slash command(?!s)/i.source === '' ? /x^/ : /\/[a-z]+ command/);
@@ -227,6 +248,19 @@ describe('interactive sessions — closing (FAC-3)', () => {
     r.manager.reaction({ channel: THREAD.channel, itemTs: THREAD.threadTs, user: 'U2', reaction: 'octagonal_sign' });
     await until(() => postTexts(r.fx).includes(closedMessage('stop-sign', 'Bob')));
     await assertClosed(r, closedMessage('stop-sign', 'Bob'));
+    assert.deepEqual(r.statuses, ['conversing', 'done']);
+  });
+
+  it('shows the speech bubble while open and the checkmark once closed (FAC-6)', async () => {
+    const r = await rig('session-status');
+    r.agents.queue('session', answer('a'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.deepEqual(r.statuses, ['conversing']);
+    await r.manager.close(THREAD, 'idle');
+    assert.deepEqual(r.statuses, ['conversing', 'done']);
+    assert.equal(STATUS_REACTIONS.conversing, 'speech_balloon');
+    assert.equal(STATUS_REACTIONS.done, 'white_check_mark');
   });
 });
 
@@ -348,5 +382,117 @@ describe('interactive sessions — list and terminate (FAC-5)', () => {
     const r = await rig('session-terminate-none');
     assert.equal(await r.manager.terminate(THREAD, 'Ann'), false);
     assert.deepEqual(postTexts(r.fx), []);
+  });
+});
+
+describe('interactive sessions — thinking reaction (FAC-7)', () => {
+  const brain = (r: Rig) => r.reactions.map((x) => `${x.op} ${x.name} ${x.ts}`);
+
+  it('adds :brain: to the relayed message, not the top-level one, and removes it after the reply', async () => {
+    const r = await rig('think-basic');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue('session', answer('hello'), async () => {
+      started.resolve();
+      await gate.promise;
+      return answer('second');
+    });
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.deepEqual(brain(r), [`add brain ${THREAD.threadTs}`, `remove brain ${THREAD.threadTs}`]);
+    r.reactions.length = 0;
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'more' });
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U2', text: 'more' });
+    await started.promise;
+    assert.deepEqual(brain(r), [`add brain ${TS2}`]);
+    gate.resolve();
+    await r.manager.idle();
+    assert.deepEqual(brain(r), [`add brain ${TS2}`, `remove brain ${TS2}`]);
+    assert.equal(postTexts(r.fx).at(-1), 'second');
+  });
+
+  it('removes the reaction of every batched message after the single reply', async () => {
+    const r = await rig('think-batch');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue('session', async () => {
+      started.resolve();
+      await gate.promise;
+      return answer('first');
+    }, answer('both'));
+    await r.manager.launch(launchInput());
+    await started.promise;
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'a' });
+    r.manager.relay({ thread: THREAD, ts: TS3, user: 'U2', text: 'b' });
+    gate.resolve();
+    await r.manager.idle();
+    const ops = brain(r);
+    assert.deepEqual(ops.slice(-2).sort(), [`remove brain ${TS2}`, `remove brain ${TS3}`]);
+    assert.equal(ops.filter((o) => o.startsWith('add')).length, 3);
+    assert.equal(ops.filter((o) => o.startsWith('remove')).length, 3);
+  });
+
+  it('removes it when the turn fails', async () => {
+    const r = await rig('think-fail');
+    r.agents.queue('session', { kind: 'abort', reason: 'nope' } as never);
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.deepEqual(brain(r), [`add brain ${THREAD.threadTs}`, `remove brain ${THREAD.threadTs}`]);
+  });
+
+  it('removes it on close: true', async () => {
+    const r = await rig('think-close');
+    r.agents.queue('session', answer('bye', true));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    await until(() => r.reactions.length >= 2);
+    assert.deepEqual(brain(r), [`add brain ${THREAD.threadTs}`, `remove brain ${THREAD.threadTs}`]);
+  });
+
+  it('removes it for a pending message when the session closes', async () => {
+    const r = await rig('think-stop');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue('session', async () => {
+      started.resolve();
+      await gate.promise;
+      return answer('x');
+    });
+    await r.manager.launch(launchInput());
+    await started.promise;
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'later' });
+    const closing = r.manager.close(THREAD, 'stop-sign', 'Bob');
+    gate.resolve();
+    await closing;
+    assert.ok(brain(r).includes(`remove brain ${TS2}`));
+  });
+
+  it('removes it on suspend', async () => {
+    const r = await rig('think-suspend');
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    r.agents.queue('session', async () => {
+      started.resolve();
+      await gate.promise;
+      return answer('x');
+    });
+    await r.manager.launch(launchInput());
+    await started.promise;
+    const suspended = r.manager.suspend();
+    gate.resolve();
+    await suspended;
+    assert.deepEqual(brain(r), [`add brain ${THREAD.threadTs}`, `remove brain ${THREAD.threadTs}`]);
+  });
+
+  it('logs and carries on when adding or removing fails', async () => {
+    const logs: string[] = [];
+    const r = await rig('think-errors', logs);
+    r.failReactions.on = true;
+    r.agents.queue('session', answer('still works'));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.equal(postTexts(r.fx).at(-1), 'still works');
+    assert.ok(logs.some((l) => l.includes('could not add :brain:')));
+    assert.ok(logs.some((l) => l.includes('could not remove :brain:')));
   });
 });

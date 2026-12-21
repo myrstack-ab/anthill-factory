@@ -7,11 +7,11 @@ A self-update drain tells the listener it is a restart (`restart: true`) and the
 `npm run watch [-- --config <factory.yml>]` runs `factory slack` as a child
 process with an IPC channel and keeps it on the newest verified commit of the
 checkout's upstream branch: it fetches every `watch.interval-minutes`,
-verifies a new upstream sha (`npm ci`, `npm run typecheck`, `npm test`) in a
+verifies a new upstream sha (`npm ci`, `npm run typecheck`, `npm test`, `npm run check-config`) in a
 temporary worktree, drains the listener (the run in flight finishes, queued
 mentions go to `<home>/deferred-mentions.jsonl` and queued task jobs to
 `<home>/deferred-tasks.jsonl`; both are replayed on the next start), fast-forwards the checkout and starts the listener again. An interactive session (§4.7) open at the drain is saved and resumes after the restart. The listener may also send the watch `{ type: 'update' }` (the session agent's `request_update`), which starts an update check at once unless one is in flight. A button click (FAC-33) arriving while the listener drains is dropped, not saved; the buttons stay on the message and work after the restart. A sha that
-fails verification is refused and never retried. The watch restarts a crashed
+fails verification (a broken config included, §8) is refused and never retried. Every listener start is a new process that reads `factory.yml` and the project files of its channels, and the watch caches no config, so a merged config change applies at the update restart that follows the merge. The watch restarts a crashed
 listener with backoff, holds a single-instance lock in `<home>/watch/`, and
 posts update notices to `watch.notify`. It also runs a Fastify web server
 (`src/web/`, dependency `fastify`) as a second child process on

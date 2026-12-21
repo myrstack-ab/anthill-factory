@@ -1,3 +1,4 @@
+import type { ImportOneResult } from '../intake/github-issues.js';
 import type { Channel, ThreadRef } from '../channel/channel.js';
 import { taskStatusReaction, type StatusReaction } from '../channel/status.js';
 import type { TaskStore } from '../tasks/store.js';
@@ -10,7 +11,8 @@ import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
-import { controllerMessage, createControllerStep, elsewhere, resumeLines } from '../steps/controller.js';
+import { controllerMessage, createControllerStep, elsewhere, filedMessage, resumeLines } from '../steps/controller.js';
+export { filedMessage };
 import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
 import type { ControllerArtifact } from '../steps/controller.js';
@@ -20,9 +22,8 @@ import type { FactoryDebugArtifact } from '../steps/factory-debug.js';
 import { createInvestigateStep } from '../steps/investigate.js';
 import { createInteractiveStep } from '../steps/interactive.js';
 import type { SessionControl, SessionLauncher } from '../session/manager.js';
-import { routerStep } from '../steps/router.js';
 import { existingTasksOf, extractStep } from '../steps/extract.js';
-import { triggerMessage } from '../steps/router.js';
+import { triggerMessage } from '../steps/mention.js';
 import type { ThreadArtifact } from '../steps/read-thread.js';
 import { awaitingAnswer, heldMessage, namedTasks, unmetAfter, whichTaskMessage } from './targets.js';
 import { isStopped } from '../runs/stop.js';
@@ -36,16 +37,18 @@ import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } fro
 import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from './task.js';
 
 /**
- * The thread pipeline as an ordered array (spec §4.2): read-thread, router, extract, file,
- * investigate, factory-debug, product-debug, controller. `SEQUENCES` picks which of them a request type runs.
+ * The thread pipeline as an ordered array (spec §4.2): read-thread, controller, extract, file,
+ * investigate, factory-debug, product-debug, session. The controller handles every mention first and
+ * sets the request type of the follow-on; `SEQUENCES` picks which of the later steps that type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; sessions?: SessionLauncher; sessionControl?: SessionControl } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher; sessionControl?: SessionControl } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
-  return [readThreadStep, routerStep, extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createControllerStep({
+  return [readThreadStep, createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
     ...(options.sessionControl !== undefined ? { sessions: options.sessionControl } : {}),
-  }), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
+    ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
+  }), extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
 
 /** True when the request type's sequence lists the step, or when no sequence lists it (a step inserted by a test or a caller). */
@@ -57,10 +60,9 @@ export function inSequence(type: RequestType, step: string): boolean {
 export const NOTHING_TO_ACT_ON_MESSAGE = 'Nothing to act on in this thread.';
 export const NO_NEW_REQUESTS_MESSAGE = 'No new requests in this thread: every request here already has a task.';
 
-/** The thread message listing the tasks a thread pipeline filed. */
-export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title' | 'after'>[]): string {
-  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}${task.after !== undefined && task.after.length > 0 ? ` — after ${task.after.join(', ')}` : ''}`);
-  return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
+/** True when the controller recorded or applied any action: a task filed, resumed or stopped, or an update. */
+function controllerActed(artifact: ControllerArtifact): boolean {
+  return (artifact.filed ?? []).length + artifact.resumes.length + (artifact.stops ?? []).length + artifact.updates.length > 0;
 }
 
 /** The thread message listing the tasks a thread run starts again: blocked ones, waiting ones and ones judged `auto: no`. */
@@ -136,7 +138,7 @@ export interface ThreadRunOptions {
    * mention that triggered the run. Default: the thread ts.
    */
   runTs?: string;
-  /** The workflow a trigger rule chose; the router uses it without calling its agent. */
+  /** The workflow a trigger rule chose; the controller uses it as its follow-on without calling its agent. */
   workflow?: RequestType;
   /**
    * Hands a task run to the dispatcher instead of awaiting it. Absent: the tasks run inline
@@ -238,6 +240,7 @@ export function createThreadPipeline(
       let retriedTasks: Task[] = [];
       let controller: ControllerArtifact | undefined;
       let shutDown = false;
+      let type: RequestType = DEFAULT_REQUEST_TYPE;
       let toStart: string[] | undefined;
       const notes: string[] = [];
       try {
@@ -276,12 +279,12 @@ export function createThreadPipeline(
             includes: (step) => inSequence(ctx.requestType ?? DEFAULT_REQUEST_TYPE, step.name),
           });
         }
-        const type = ctx.requestType ?? DEFAULT_REQUEST_TYPE;
+        type = ctx.requestType ?? DEFAULT_REQUEST_TYPE;
+        if (!shutDown && (await run.has('controller'))) controller = await run.read<ControllerArtifact>('controller');
         if (shutDown) {
           // Nothing was filed, resumed or retried.
         } else if (ending.kind === 'completed' && type === 'controller') {
-          controller = await run.read<ControllerArtifact>('controller');
-          retried = controller.resumes.map((r) => r.taskId);
+          // The controller's own actions are dispatched below; there is no follow-on.
         } else if (ending.kind === 'completed' && type === 'change') {
           const artifact = await run.read<FiledArtifact>('filed');
           filed = artifact.taskIds;
@@ -303,6 +306,9 @@ export function createThreadPipeline(
             retried = again;
             retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
             ending = { kind: 'completed', step: ending.step, reason: 'completed' };
+          } else if (controller !== undefined && controllerActed(controller)) {
+            // The controller acted; a follow-on with nothing more to file is not a failure.
+            ending = { kind: 'completed', step: ending.step, reason: 'completed' };
           }
         }
       } catch (err) {
@@ -320,7 +326,9 @@ export function createThreadPipeline(
       }
 
       // Which tasks this mention starts (FAC-30): the named ones, not an ambiguous group, not held dependents.
-      if (run !== undefined && !shutDown && controller === undefined && ending.kind === 'completed' && filed.length + retried.length > 0) {
+      const controllerFiled = controller?.filed ?? [];
+      let controllerStart: string[] = controllerFiled.map((f) => f.taskId);
+      if (run !== undefined && !shutDown && ending.kind === 'completed' && ((type !== 'controller' && filed.length + retried.length > 0) || controllerFiled.length > 0)) {
         try {
           const prefix = deps.factory.taskPrefix;
           const messages = (await run.read<ThreadArtifact>('thread')).messages;
@@ -338,7 +346,20 @@ export function createThreadPipeline(
           const all = await tasks.list();
           const byId = new Map(all.map((t) => [t.id, t]));
           const held = new Set<string>();
-          for (const id of [...filed, ...retried]) {
+          // The controller's own tasks: only the held-dependents check applies (it named them itself).
+          for (const id of controllerStart) {
+            const task = byId.get(id);
+            if (task === undefined) continue;
+            const unmet = unmetAfter(task, byId);
+            if (unmet.length === 0) continue;
+            held.add(id);
+            const state = unmet.map((u) => `${u} (${byId.get(u)?.status ?? 'missing'})`).join(', ');
+            await tasks.update(id, { status: 'blocked' });
+            await tasks.appendLog(id, `waits for ${state}`);
+            notes.push(heldMessage(id, unmet.map((u) => ({ id: u, status: byId.get(u)?.status ?? 'missing' }))));
+          }
+          controllerStart = controllerStart.filter((id) => !held.has(id));
+          for (const id of type === 'controller' ? [] : [...filed, ...retried]) {
             const task = byId.get(id);
             if (task === undefined || named.includes(id)) continue;
             const unmet = unmetAfter(task, byId);
@@ -349,7 +370,7 @@ export function createThreadPipeline(
             await tasks.appendLog(id, `waits for ${state}`);
             notes.push(heldMessage(id, unmet.map((u) => ({ id: u, status: byId.get(u)?.status ?? 'missing' }))));
           }
-          toStart = [...filed, ...retried].filter((id) => !held.has(id));
+          toStart = (type === 'controller' ? [] : [...filed, ...retried]).filter((id) => !held.has(id));
           retried = retried.filter((id) => !held.has(id));
           retriedTasks = retriedTasks.filter((t) => retried.includes(t.id));
         } catch (err) {
@@ -376,10 +397,9 @@ export function createThreadPipeline(
       }
 
       const note = threadEndingMessage(ending);
+      if (controller !== undefined && (controller.then === undefined || controllerActed(controller))) await post(controllerMessage(controller, thread));
       if (note !== undefined) await post(note);
-      else if (controller !== undefined) {
-        await post(controllerMessage(controller, thread));
-      } else {
+      else {
         if (filedTasks.length > 0) await post(filedMessage(filedTasks));
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
         for (const note of notes) await post(note);
@@ -387,9 +407,9 @@ export function createThreadPipeline(
 
       try {
         const startsHere =
-          controller !== undefined
-            ? controller.resumes.some((resume) => !elsewhere(resume, thread))
-            : (toStart ?? [...filed, ...retried]).length > 0;
+          (controller?.resumes ?? []).some((resume) => !elsewhere(resume, thread)) ||
+          controllerStart.length > 0 ||
+          (type === 'controller' ? 0 : (toStart ?? [...filed, ...retried]).length) > 0;
         const own = await existingTasksOf(deps.factory.home, tasks, thread);
         const ownStatus = own.length > 0 ? own[own.length - 1]!.status : undefined;
         await deps.channel.setStatus?.(thread, threadReaction(ending, { startsHere, ...(ownStatus === undefined ? {} : { ownStatus }) }));
@@ -409,9 +429,11 @@ export function createThreadPipeline(
         dispatched.push({ taskId, outcome: started.outcome });
         errors.push(...started.errors);
       };
-      if (controller !== undefined) {
+      {
+        // The tasks the controller filed, in this thread.
+        for (const id of controllerStart) await start(id, thread);
         // Each run starts at the step the controller recorded, in the thread the task was filed from.
-        for (const resume of controller.resumes) {
+        for (const resume of controller?.resumes ?? []) {
           if (elsewhere(resume, thread)) {
             // The task's own thread learns why it runs again.
             await deps.channel.post(resume.thread, resumeLines(resume).join('\n')).catch((err: unknown) => {
@@ -420,7 +442,8 @@ export function createThreadPipeline(
           }
           await start(resume.taskId, resume.thread, { startAt: resume.startAt, keepResults: resume.keepResults });
         }
-      } else {
+      }
+      if (type !== 'controller') {
         for (const taskId of toStart ?? [...filed, ...retried]) {
           await start(taskId, thread);
         }
@@ -429,8 +452,8 @@ export function createThreadPipeline(
       return {
         ending,
         runDir: run?.path,
-        filed,
-        retried,
+        filed: [...controllerFiled.map((f) => f.taskId), ...filed],
+        retried: [...(controller?.resumes ?? []).map((r) => r.taskId), ...retried],
         tasks: results,
         dispatched,
         harnessError: isHarnessError(ending) || errors.length > 0 || results.some((r) => r.harnessError),

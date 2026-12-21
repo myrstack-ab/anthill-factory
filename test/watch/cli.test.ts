@@ -348,6 +348,7 @@ describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, 
     const listeners: FakeChild[] = [];
     const webs: FakeChild[] = [];
     const finished: number[] = [];
+    const notices: string[] = [];
     const queue = [...checks];
     const updater: Updater = {
       refused: new Set(),
@@ -366,13 +367,15 @@ describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, 
         return child;
       },
       updater,
-      notify: async () => {},
+      notify: async (text) => {
+        notices.push(text);
+      },
       timers,
       intervalMs: INTERVAL,
       log: () => {},
       finish: (code) => finished.push(code),
     });
-    return { timers, listeners, webs, finished, stop };
+    return { timers, listeners, webs, finished, notices, stop };
   }
 
   it('starts one listener child and one separate web child at start-up', () => {
@@ -427,14 +430,52 @@ describe('startWatch: the web server next to the listener (WATCH_SPEC §1, §4, 
     assert.deepEqual(w.finished, []);
   });
 
-  it('a fatal listener exit kills the web server before finishing', () => {
+  it('a fatal listener exit kills the web server, notifies, then finishes', async () => {
     const w = setup();
     for (let i = 0; i < 5; i += 1) {
       w.listeners[w.listeners.length - 1]!.exit(2);
       w.timers.advance(5 * 60_000);
     }
+    await flush();
     assert.deepEqual(w.finished, [2]);
     assert.equal(w.webs[0]!.kills, 1);
+    assert.ok(w.notices.some((n) => n.includes('configuration error') && n.includes('stopped')), w.notices.join('\n'));
+  });
+
+  it('a stuck checkout is notified once, then again when updates resume (WATCH_SPEC §6)', async () => {
+    const dirty: CheckResult = { kind: 'skip', reason: 'dirty', detail: 'checkout has uncommitted changes to tracked files' };
+    const w = setup([dirty, dirty, dirty]);
+    await flush();
+    w.timers.advance(INTERVAL);
+    await flush();
+    w.timers.advance(INTERVAL);
+    await flush();
+    assert.equal(w.notices.length, 1, w.notices.join('\n'));
+    assert.ok(w.notices[0]!.includes('not updating') && w.notices[0]!.includes('uncommitted changes'), w.notices[0]);
+    w.timers.advance(INTERVAL);
+    await flush();
+    assert.equal(w.notices.length, 2, w.notices.join('\n'));
+    assert.ok(w.notices[1]!.includes('updating again'), w.notices[1]);
+  });
+
+  it('a listener crash loop is notified once per streak, and its recovery once it stays up', () => {
+    const w = setup();
+    for (let i = 0; i < 4; i += 1) {
+      w.listeners[w.listeners.length - 1]!.exit(1);
+      w.timers.advance(5 * 60_000);
+    }
+    const loops = w.notices.filter((n) => n.includes('the listener crashed'));
+    assert.equal(loops.length, 1, w.notices.join('\n'));
+    assert.ok(loops[0]!.includes('3 times in a row') && loops[0]!.includes('code 1'), loops[0]);
+    w.listeners[w.listeners.length - 1]!.say({ type: 'ready' });
+    w.timers.advance(60_000);
+    w.listeners[w.listeners.length - 1]!.exit(1);
+    w.timers.advance(5 * 60_000);
+    w.listeners[w.listeners.length - 1]!.say({ type: 'ready' });
+    assert.ok(!w.notices.some((n) => n.includes('running again')), 'a short-lived ready is not a recovery');
+    assert.equal(w.notices.filter((n) => n.includes('the listener crashed')).length, 1, 'still one alert for the streak');
+    w.timers.advance(10 * 60_000);
+    assert.equal(w.notices.filter((n) => n.includes('the listener is running again')).length, 1, w.notices.join('\n'));
   });
 
   it('SIGTERM and SIGINT drain the web server and the watch finishes after it exits', async () => {

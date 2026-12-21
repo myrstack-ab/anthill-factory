@@ -12,7 +12,7 @@ import type { ExecOptions, ExecResult } from '../exec.js';
 export type ExecFn = (command: string, options: ExecOptions) => Promise<ExecResult>;
 
 /** The commands that verify a new sha, run in order in its worktree. */
-export const VERIFY_COMMANDS = ['npm ci', 'npm run typecheck', 'npm test'] as const;
+export const VERIFY_COMMANDS = ['npm ci', 'npm run typecheck', 'npm test', 'npm run check-config'] as const;
 
 /**
  * Credentials the watch holds (from the environment or `./.env`) that the verify commands must not
@@ -62,6 +62,8 @@ export function verifyWorktreePath(home: string, sha: string): string {
 
 /** Why a check found nothing to apply. */
 export type SkipReason =
+  /** `git` could not run in the checkout at all (e.g. its directory is gone). */
+  | 'git-failed'
   | 'detached'
   | 'no-upstream'
   | 'fetch-failed'
@@ -71,8 +73,11 @@ export type SkipReason =
   | 'refused-before';
 
 export type CheckResult =
-  /** Nothing to do this cycle. `upstream` is the `@{u}` sha when it was read. */
-  | { kind: 'skip'; reason: SkipReason; head?: string; upstream?: string }
+  /**
+   * Nothing to do this cycle. `upstream` is the `@{u}` sha when it was read; `detail` says why in
+   * one line, for a notification (every reason but `up-to-date` and `refused-before` has one).
+   */
+  | { kind: 'skip'; reason: SkipReason; head?: string; upstream?: string; detail?: string }
   /** The new sha failed verification and is refused for good; `logFile` holds the failing output. */
   | { kind: 'refused'; sha: string; command: string; logFile: string }
   /** The new sha passed verification: drain, then `apply(from, to)`. */
@@ -161,45 +166,56 @@ export function createUpdater(options: UpdaterOptions): Updater {
 
     async check(): Promise<CheckResult> {
       const branch = await git('rev-parse --abbrev-ref HEAD');
-      if (branch.exitCode !== 0 || lastLine(branch.output) === 'HEAD') {
-        log('checkout HEAD is detached; no upstream to follow');
-        return { kind: 'skip', reason: 'detached' };
+      if (branch.exitCode !== 0) {
+        const detail = `git cannot run in the checkout ${root} — ${lastLine(branch.output) || `exit code ${branch.exitCode}`}`;
+        log(detail);
+        return { kind: 'skip', reason: 'git-failed', detail };
+      }
+      if (lastLine(branch.output) === 'HEAD') {
+        const detail = 'checkout HEAD is detached; no upstream to follow';
+        log(detail);
+        return { kind: 'skip', reason: 'detached', detail };
       }
       const upstreamName = await git('rev-parse --abbrev-ref --symbolic-full-name "@{u}"');
       if (upstreamName.exitCode !== 0) {
-        log(`branch ${lastLine(branch.output)} has no upstream`);
-        return { kind: 'skip', reason: 'no-upstream' };
+        const detail = `branch ${lastLine(branch.output)} has no upstream`;
+        log(detail);
+        return { kind: 'skip', reason: 'no-upstream', detail };
       }
       const fetch = await git('fetch');
       if (fetch.exitCode !== 0) {
-        log(`git fetch failed — ${lastLine(fetch.output)}`);
-        return { kind: 'skip', reason: 'fetch-failed' };
+        const detail = `git fetch failed — ${lastLine(fetch.output)}`;
+        log(detail);
+        return { kind: 'skip', reason: 'fetch-failed', detail };
       }
       const head = lastLine((await git('rev-parse HEAD')).output);
       const upstreamRead = await git('rev-parse "@{u}"');
       const upstream = lastLine(upstreamRead.output);
       if (upstreamRead.exitCode !== 0 || upstream === '') {
-        log(`cannot read @{u} — ${upstream}`);
-        return { kind: 'skip', reason: 'no-upstream' };
+        const detail = `cannot read @{u} — ${upstream}`;
+        log(detail);
+        return { kind: 'skip', reason: 'no-upstream', detail };
       }
       if (head === upstream) return { kind: 'skip', reason: 'up-to-date', head, upstream };
 
       const descends = await git(`merge-base --is-ancestor ${head} ${upstream}`);
       if (descends.exitCode !== 0) {
+        const detail = `checkout ${shortSha(head)} is ahead of or diverged from ${lastLine(upstreamName.output)} ${shortSha(upstream)}; not updating`;
         if (loggedDiverged !== upstream) {
           loggedDiverged = upstream;
-          log(`checkout ${shortSha(head)} is ahead of or diverged from ${lastLine(upstreamName.output)} ${shortSha(upstream)}; not updating`);
+          log(detail);
         }
-        return { kind: 'skip', reason: 'diverged', head, upstream };
+        return { kind: 'skip', reason: 'diverged', head, upstream, detail };
       }
 
       const status = await git('status --porcelain --untracked-files=no');
       if (status.exitCode !== 0 || status.output.trim() !== '') {
+        const detail = `checkout has uncommitted changes to tracked files; not updating to ${shortSha(upstream)}`;
         if (loggedDirty !== upstream) {
           loggedDirty = upstream;
-          log(`checkout has uncommitted changes to tracked files; not updating to ${shortSha(upstream)}`);
+          log(detail);
         }
-        return { kind: 'skip', reason: 'dirty', head, upstream };
+        return { kind: 'skip', reason: 'dirty', head, upstream, detail };
       }
 
       if (refused.has(upstream) || existsSync(refusedLogPath(home, upstream))) {
@@ -290,6 +306,9 @@ export async function runUpdateCycle(deps: CycleDeps): Promise<CheckResult | App
   listener.start();
   web.start();
   log(`updated ${shortSha(check.from)} → ${shortSha(check.to)}`);
-  await notify(`factory watch: updated ${shortSha(check.from)} → ${shortSha(check.to)}`);
+  await notify(
+    `factory watch: updated ${shortSha(check.from)} → ${shortSha(check.to)}` +
+      (applied.watchChanged ? '; this changed src/watch/, which runs the old code until the watch is restarted' : ''),
+  );
   return applied;
 }

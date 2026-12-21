@@ -8,6 +8,9 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   thread's top-level message, then reads the whole thread the mention is in (or the single message when
   the mention is not in a thread).
 - All bot replies go to that thread.
+- Apart from the status reactions, an interactive session shows `:brain:` on each user message it has
+  accepted until the reply is posted (per message, not on the top-level message; see 4.7). Only the harness
+  sets it.
 - Status reactions (`Channel.setStatus`): the thread's top-level message always
   carries `:ant:` (the factory is involved) and exactly one status reaction;
   a change adds the new reaction and removes the previous one, and a reaction
@@ -21,7 +24,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   | `:mag:` | pull request submitted, task in verification |
   | `:bug:` | failed or crashed (an abort) |
   | `:x:` | rejected, closed, stopped on request, or concluded without carrying out the request |
-  | `:white_check_mark:` | completed (an investigation concluded, a retry submitted) |
+  | `:white_check_mark:` | completed (an investigation concluded, a retry submitted, an interactive session ended) |
+  | `:speech_balloon:` | an interactive session is open on the thread; the checkmark replaces it when the session ends |
 
   A failing reaction call never fails a run: it is logged or reported in the run's errors.
 
@@ -51,18 +55,18 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   `auto: no` question) files nothing: `extract` sees the thread's tasks and
   does not list answers to them as requests; the answer reaches the task
   through its re-run.
-- Every mention is classified first by the `router` (§4.2). A **Controller**
-  request (implement, run, retry, resume, force or change a task that is already
-  filed) files nothing and does not re-run the thread's other tasks; it goes to
-  the `controller` agent, and the harness starts the runs it records (§4.2). The
-  task may be named by key, e.g. `FAC-12`, from any thread of the channel, or
-  be one of the thread's own ("force it").
-- A status request ("what's blocked?", "which PRs need merging?") is a controller
-  request that starts nothing: the agent reports on the open tasks and files and
-  changes nothing (§4.2).
+- Every mention goes to the `controller` agent first, the single entry point of the factory (§4.2).
+  It files new work, operates tasks that are already filed (implement, run, retry, resume, force
+  or change one) and reports on tasks and runs; a request to operate a task files nothing and does
+  not re-run the thread's other tasks. It only records what is to be done and the harness starts
+  the tasks and runs it recorded (§4.2). The task may be named by key, e.g. `FAC-12`, from any
+  thread of the channel, or be one of the thread's own ("force it"). Sign-off answers, questions
+  about the project's code and the other workflows follow the controller as its `then` (§4.2).
+- A status request ("what's blocked?", "what is running?", "which PRs need merging?") is answered
+  by the controller from its tools; it starts nothing (§4.2).
 - When the `controller` needs an answer it asks in the thread and starts
-  nothing. A later mention in that thread that the router takes as the answer
-  goes back to it; a mention classified as anything else drops the question.
+  nothing. A later mention in that thread is read by the controller with the question in view; once it ends
+  with `done` the question is dropped.
 - **Buttons (FAC-33).** The plan sign-off (a second message after the spec upload, because
   `files.uploadV2` takes no blocks) carries **Go** and **Abandon**; the shutdown question carries
   **Confirm shutdown** and **Cancel**. A click is a Bolt `block_actions` payload delivered over the
@@ -93,6 +97,13 @@ A project can also take its tasks from GitHub issues. The optional `github-issue
   with `github-issues.enabled`. Polls never overlap; a failed poll is logged and tried again at the next one.
 - **Label.** Only open issues with the configured `label` (default `READY`) are imported. An issue that already
   carries `SUBMITTED_TO_FACTORY` is skipped; to submit it again, remove that label.
+- **Import on request.** The controller's `import_github_issue(issue)` tool (§4.2) imports one named issue of the
+  project's repository by number (`7`, `#7`, `owner/repo#7` or the issue URL), for example "import issue #12".
+  It runs the same steps as the poll (own thread, task, dispatch, label and comment) but **bypasses the label
+  check**: the issue need not carry `label`. It still skips a closed issue and one that already carries
+  `SUBMITTED_TO_FACTORY`, and an issue that is already a task is reported, not imported twice. The tool returns
+  the new task id, or an error when the issue cannot be fetched or the project has no enabled `github-issues`
+  block. It works only under `factory slack`, and shares one queue with the poll so they cannot file an issue twice.
 - **Own thread.** For each new issue the factory posts a top-level message in the project's Slack channel. That
   message is the task's thread, so updates, go/no-go requests, buttons and controller commands work as for any
   task. The task is filed with that thread as `source` and `issue: <owner>/<repo>#<number>` (§5), then dispatched
@@ -120,6 +131,20 @@ listener respawned after it (`FACTORY_LISTENER_RESTART=update`) post neither mes
 A failed post is logged (`presence: could not post in <channel> — <reason>`), each post is capped at
 10 s, and start and stop go on normally. A crash or kill posts nothing.
 
+### Feedback reports (`/feedback`)
+
+An `app_mention` whose text, after the leading `<@…>` mentions, starts with `/feedback` (any case,
+followed by whitespace or the end) is a feedback request; the rest of the text is the message (may be
+empty). It goes through the same dedupe and queue as a mention but never to the thread pipeline and never
+to an interactive session (`message` events skip the relay for it too). Handling it calls
+`storeFeedbackReport`: one folder `<home>/feedback/<channel>-<messageTs>/` with the message, the whole
+thread, copies of the linked tasks, runs, work directories, sessions and controller files, and the
+files attached to the message, downloaded with the bot token (scope `files:read`; files over 50 MB
+and HTML login pages are refused). A failed download or thread read is recorded in `report.json` and
+the rest is kept. Layout: §6. The controller can list, read and archive reports (§4.2). The bot then reacts to the message with `:memo:`; it posts no reply,
+sets no status reaction and starts no task, run or pull request. A deferred feedback mention keeps
+its `feedback` text in `deferred-mentions.jsonl`.
+
 ## Trigger rules (`slack.triggers`)
 
 Besides `app_mention`, the listener subscribes to `message` events (bot events `message.channels` and
@@ -128,6 +153,6 @@ starts a run when it is top-level (no `thread_ts`, or `thread_ts` equal to `ts`)
 edits, deletes and joins are ignored), no `bot_id` and has a `user`, is in a channel of the rule, does not
 mention the bot, and its text matches the rule's regex. The first matching rule, in config order, wins.
 The run is queued like a mention (same `${channel}/${ts}` dedupe, reaction and thread, run directory
-`runs/threads/<ts>`), and the `router` step uses the rule's workflow without an agent call. A message that
+`runs/threads/<ts>`), and the `controller` step uses the rule's workflow as its follow-on without an agent call. A message that
 mentions the bot is left to the `app_mention` path, so it starts one run. A deferred trigger mention keeps
 its `workflow` in `deferred-mentions.jsonl`.

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { exec } from '../exec.js';
+import type { PrReviewGitHub } from '../pr-review/gate.js';
+import type { ChangedFile } from '../pr-review/rules.js';
 import type { ExecOptions, ExecResult } from '../exec.js';
 import { githubEnv, repoOwner } from './github-app.js';
 import { DEFAULT_GIT_TIMEOUT_MS, quoteArg } from './workspace.js';
@@ -255,4 +257,107 @@ export function createPullRequestStatusReader(
     if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
     return summarizePullRequestStatus(JSON.parse(view.output));
   };
+}
+
+export const PULL_REQUEST_WATCH_FIELDS = `${PULL_REQUEST_STATUS_FIELDS},isCrossRepository,headRefName,headRefOid`;
+
+/** An open pull request as the PR watcher sees it (FAC-8). */
+export interface WatchedPullRequest extends PullRequestStatus {
+  branch: string;
+  headSha: string;
+  crossRepository: boolean;
+}
+
+const watchItemSchema = z.object({
+  headRefName: z.string(),
+  headRefOid: z.string(),
+  isCrossRepository: z.boolean().nullish(),
+});
+
+/** Lists the open pull requests of `repo` with one read-only call of the GitHub CLI. Throws on failure. */
+export async function listOpenPullRequests(
+  repo: string,
+  run: (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult> = (c, o) => execAsApp(c, o, repoOwner(repo)),
+): Promise<WatchedPullRequest[]> {
+  const list = await run(`gh pr list --repo ${quoteArg(repo)} --state open --limit 100 --json ${PULL_REQUEST_WATCH_FIELDS}`, {
+    cwd: process.cwd(),
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+  if (list.exitCode !== 0) throw new Error(`gh pr list failed (exit ${list.exitCode}): ${list.output.trim().slice(-500)}`);
+  const items = JSON.parse(list.output) as unknown[];
+  return items.map((raw) => {
+    const extra = watchItemSchema.parse(raw);
+    return { ...summarizePullRequestStatus(raw), branch: extra.headRefName, headSha: extra.headRefOid, crossRepository: extra.isCrossRepository ?? false };
+  });
+}
+
+// ---- PR review gate (FAC-32) ----
+
+type GhRun = (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult>;
+const appRun =
+  (repo: string): GhRun =>
+  (c, o) =>
+    execAsApp(c, o, repoOwner(repo));
+
+/** A pull request with its changelist, as the PR review gate reads it. */
+export interface PullRequestChanges {
+  number: number;
+  url: string;
+  state: string;
+  draft: boolean;
+  headSha: string;
+  changedFiles: number;
+  files: ChangedFile[];
+}
+
+const changesViewSchema = z.object({
+  number: z.number(),
+  url: z.string(),
+  state: z.string(),
+  isDraft: z.boolean().nullish(),
+  headRefOid: z.string(),
+  changedFiles: z.number(),
+});
+const changedFileSchema = z.object({ filename: z.string(), previous_filename: z.string().nullish() });
+
+/** Reads a pull request (number, `#n` or URL) and its changed files. Throws on failure. */
+export async function readPullRequestChanges(repo: string, pr: string, run: GhRun = appRun(repo)): Promise<PullRequestChanges> {
+  const options = { cwd: process.cwd(), timeoutMs: DEFAULT_GIT_TIMEOUT_MS };
+  const view = await run(
+    `gh pr view ${quoteArg(pr.replace(/^#/, ''))} --repo ${quoteArg(repo)} --json number,url,state,isDraft,headRefOid,changedFiles`,
+    options,
+  );
+  if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
+  const v = changesViewSchema.parse(JSON.parse(view.output));
+  const list = await run(
+    `gh api --paginate ${quoteArg(`repos/${repo}/pulls/${v.number}/files`)} --jq '.[] | {filename, previous_filename}'`,
+    options,
+  );
+  if (list.exitCode !== 0) throw new Error(`gh api files failed (exit ${list.exitCode}): ${list.output.trim().slice(-500)}`);
+  const files: ChangedFile[] = list.output
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const f = changedFileSchema.parse(JSON.parse(line));
+      return { path: f.filename, ...(f.previous_filename ? { previousPath: f.previous_filename } : {}) };
+    });
+  return { number: v.number, url: v.url, state: v.state, draft: v.isDraft ?? false, headSha: v.headRefOid, changedFiles: v.changedFiles, files };
+}
+
+export function approvePullRequest(repo: string, number: number, body: string, run: GhRun = appRun(repo)): Promise<ExecResult> {
+  return run(`gh pr review ${number} --repo ${quoteArg(repo)} --approve --body ${quoteArg(body)}`, {
+    cwd: process.cwd(),
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+}
+
+export function mergePullRequest(repo: string, number: number, headSha: string, run: GhRun = appRun(repo)): Promise<ExecResult> {
+  return run(`gh pr merge ${number} --repo ${quoteArg(repo)} --squash --match-head-commit ${quoteArg(headSha)}`, {
+    cwd: process.cwd(),
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+}
+
+export function createPrReviewGitHub(): PrReviewGitHub {
+  return { read: readPullRequestChanges, approve: approvePullRequest, merge: mergePullRequest };
 }

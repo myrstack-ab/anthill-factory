@@ -1,11 +1,13 @@
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { controllerMessage, controllerStep, createControllerTools, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
-import type { ControllerSession } from '../../src/steps/controller.js';
+import { applyFile, buildControllerCall, configRuleText, decisionProblems, flowsText, CONTROLLER_MAX_TURNS, controllerMessage, controllerSchemaFor, controllerStep, createControllerTools, fileTaskTool, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
+import { toolsFor } from '../../src/agents/runner.js';
+import { writeFile } from 'node:fs/promises';
+import type { ControllerOptions, ControllerSession } from '../../src/steps/controller.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { FLOWS } from '../../src/types.js';
@@ -13,12 +15,14 @@ import { activeTasks } from '../../src/runs/diagnosis.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { PullRequestStatus, PullRequestStatusReader } from '../../src/git/github.js';
 import { readQuestion, readShutdown, writeOrder } from '../../src/work/order.js';
-import { controllableKeys } from '../../src/steps/router.js';
+import { controllableKeys } from '../../src/steps/mention.js';
 import { createDispatcher } from '../../src/dispatch/dispatcher.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
-import { openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
+import { stepModel } from '../../src/config.js';
+import { fakeProject, openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
 import type { SessionControl, SessionSummary } from '../../src/session/manager.js';
+import { fakeReview } from '../pr-review/fake.js';
 
 const fixtures: Fixture[] = [];
 after(async () => {
@@ -29,14 +33,14 @@ interface Rig {
   fx: Fixture;
   ctx: TaskRunContext;
   session: ControllerSession;
-  call(tool: 'get_task' | 'update_task' | 'resume_task' | 'stop_task' | 'close_task' | 'reopen_task', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  call(tool: 'get_task' | 'update_task' | 'resume_task' | 'stop_task' | 'close_task' | 'reopen_task' | 'list_feedback' | 'read_feedback' | 'archive_feedback', args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
 }
 
 async function rig(label: string, keys = ['FAC-1']): Promise<Rig> {
   const fx = await makeFixture(label);
   fixtures.push(fx);
   const ctx = await newRun(fx);
-  const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map(), stops: new Map() };
+  const session: ControllerSession = { keys, requestedBy: 'U9', request: 'the request', updates: [], resumes: new Map(), stops: new Map(), files: [] };
   const tools = createControllerTools(ctx, session);
   return {
     fx,
@@ -59,6 +63,24 @@ const fileOf = (r: Rig): Promise<string> => readFile(join(r.fx.home, 'tasks', 'F
 
 /** A decision that completes the fixture's task, which has criteria but no flow and no sketch. */
 const WHOLE = { reason: 'The person asked for it.', flow: 'solution', sketch: 'none' };
+
+describe('controller — review_pull_request (FAC-32)', () => {
+  it('merges an eligible PR through the gate and refuses a foreign repository', async () => {
+    const r = await rig('ctl-review-pr');
+    const { gh, calls } = fakeReview();
+    const tools = createControllerTools(r.ctx, r.session, { prReview: gh });
+    const tool = tools.find((t) => t.name === 'review_pull_request')!;
+    const run = async (pr: string) => (await tool.handler({ pr }, {})) as { content: { text: string }[]; isError?: boolean };
+    const merged = await run('#7');
+    assert.equal(merged.isError, undefined);
+    assert.equal(JSON.parse(merged.content[0]!.text).outcome, 'merged');
+    assert.deepEqual(calls, ['read', 'approve', 'merge abc']);
+    assert.ok(r.session.updates.some((u) => u.includes('merged')));
+    const foreign = await run('https://github.com/other/repo/pull/7');
+    assert.equal(foreign.isError, true);
+    assert.deepEqual(calls, ['read', 'approve', 'merge abc']);
+  });
+});
 
 describe('controller — get_task (FAC-14)', () => {
   it('returns the filed task, also for a lower-case key', async () => {
@@ -329,15 +351,90 @@ describe('controller — the agent and its message (FAC-14)', () => {
     return { ctx, agents };
   }
 
-  it('gets access none, no cwd and exactly get_task, list_tasks, update_task, resume_task, stop_task, close_task, reopen_task and shutdown_factory', async () => {
+  it('runs on read access under <home>/runs with the read roots, 30 turns, no readers and no write tools', async () => {
     const { ctx, agents } = await stepRig('ctl-agent');
     agents.queue('controller', okResult({ outcome: 'done', reply: 'Nothing to do.' }));
     assert.deepEqual(await controllerStep.run(ctx), { kind: 'continue' });
     const request = agents.callsTo('controller')[0]!;
-    assert.equal(request.access, 'none');
-    assert.equal(request.cwd, undefined);
-    assert.deepEqual((request.tools as SdkTool[]).map((t) => t.name), ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'shutdown_factory', 'list_sessions', 'terminate_session']);
-    assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', updates: [], resumes: [], stops: [], costUsd: 0.01 });
+    assert.equal(request.access, 'read');
+    assert.equal(request.cwd, join(ctx.factory.home, 'runs'));
+    assert.equal(request.maxTurns, CONTROLLER_MAX_TURNS);
+    assert.equal(CONTROLLER_MAX_TURNS, 30);
+    assert.equal(request.readers, undefined);
+    assert.equal(request.writeRoots, undefined);
+    for (const root of request.readRoots ?? []) assert.ok(existsSync(root) && !/repos|worktrees/.test(root), root);
+    for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
+    assert.deepEqual(
+      (request.tools as SdkTool[]).map((t) => t.name),
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task'],
+    );
+    assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
+  });
+
+  it('the model is sonnet by default, and the call carries the thread tasks', async () => {
+    const { ctx } = await stepRig('ctl-agent-model');
+    const call = await buildControllerCall(ctx, { keys: [], requestedBy: 'U', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] }, { message: {}, thread: [], question: undefined, keys: [], sourceTs: TS1 });
+    assert.ok('tasks' in call.vars);
+    assert.equal(stepModel(ctx.factory, 'controller'), 'sonnet');
+  });
+
+  it('then sets ctx.requestType; without it the type is controller; ask ignores then', async () => {
+    const a = await stepRig('ctl-then');
+    a.agents.queue('controller', okResult({ outcome: 'done', reply: 'On it.', then: 'question' }));
+    await controllerStep.run(a.ctx);
+    assert.equal(a.ctx.requestType, 'question');
+    assert.equal((await a.ctx.run.read<{ then?: string }>('controller')).then, 'question');
+    const b = await stepRig('ctl-then-none');
+    b.agents.queue('controller', okResult({ outcome: 'done', reply: 'Fine.' }));
+    await controllerStep.run(b.ctx);
+    assert.equal(b.ctx.requestType, 'controller');
+    const c = await stepRig('ctl-then-ask');
+    c.agents.queue('controller', okResult({ outcome: 'ask', reply: 'Which?', then: 'question' }));
+    await controllerStep.run(c.ctx);
+    assert.equal(c.ctx.requestType, 'controller');
+    assert.equal((await c.ctx.run.read<{ then?: string }>('controller')).then, undefined);
+  });
+
+  it('the schema accepts the follow-ons of the project kind and not controller', () => {
+    assert.equal(controllerSchemaFor(true).safeParse({ outcome: 'done', reply: 'r', then: 'debug' }).success, true);
+    assert.equal(controllerSchemaFor(false).safeParse({ outcome: 'done', reply: 'r', then: 'debug' }).success, false);
+    assert.equal(controllerSchemaFor(false).safeParse({ outcome: 'done', reply: 'r', then: 'product-debug' }).success, true);
+    assert.equal(controllerSchemaFor(true).safeParse({ outcome: 'done', reply: 'r', then: 'product-debug' }).success, false);
+    assert.equal(controllerSchemaFor(true).safeParse({ outcome: 'done', reply: 'r', then: 'controller' }).success, false);
+  });
+
+  it('a trigger-rule workflow and an empty thread skip the agent', async () => {
+    const a = await stepRig('ctl-skip');
+    a.ctx.workflow = 'product-debug';
+    assert.deepEqual(await controllerStep.run(a.ctx), { kind: 'continue' });
+    assert.equal(a.ctx.requestType, 'product-debug');
+    assert.deepEqual(await a.ctx.run.read('controller'), { outcome: 'done', reply: 'trigger rule', then: 'product-debug', filed: [], updates: [], resumes: [], stops: [], costUsd: 0 });
+    assert.equal(a.agents.calls.length, 0);
+    const b = await stepRig('ctl-skip-empty');
+    await b.ctx.run.write('thread', { channel: THREAD.channel, threadTs: THREAD.threadTs, messages: [] });
+    await controllerStep.run(b.ctx);
+    assert.equal(b.ctx.requestType, 'change');
+    assert.equal((await b.ctx.run.read<{ reply: string }>('controller')).reply, 'empty thread');
+  });
+
+  it('an agent that ends with error_max_turns aborts the step and applies nothing recorded', async () => {
+    const { ctx, agents } = await stepRig('ctl-max-turns');
+    agents.queue('controller', async (req) => {
+      await (req.tools as SdkTool[]).find((t) => t.name === 'file_task')!.handler({ title: 'T', type: 'bug', description: 'd' }, {});
+      return { kind: 'error', message: 'agent run ended with error_max_turns' };
+    });
+    const result = await controllerStep.run(ctx);
+    assert.equal(result.kind, 'abort');
+    assert.equal((await ctx.tasks.list()).length, 1, 'nothing filed');
+    assert.equal(await ctx.run.has('controller'), false);
+  });
+
+  it('the prompt sends application-code questions to then: question and states the entry-point role', async () => {
+    const text = await readFile(join(process.cwd(), 'src', 'prompts', 'controller.md'), 'utf8');
+    assert.match(text, /single entry point and control plane/);
+    assert.match(text, /`then: question`: the request asks about the project's application code/);
+    assert.match(text, /file_task/);
+    assert.doesNotMatch(text, /router/i);
   });
 
   it('an agent abort drops recorded resumes and names the changes already made', async () => {
@@ -489,7 +586,7 @@ describe('controller — list_tasks (FAC-25)', () => {
     const fx = await makeFixture(label);
     fixtures.push(fx);
     const ctx = await newRun(fx);
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map(), files: [] };
     const tool = createControllerTools(ctx, session, { pullRequestStatus: reader }).find((t) => t.name === 'list_tasks')!;
     const mk = (title: string, st: Task['status'], project = 'fake') =>
       fx.tasks.create({ title, type: 'tweak', project, source: 'manual', description: 'd', status: st });
@@ -568,7 +665,7 @@ describe('controller — shutdown_factory (FAC-29)', () => {
     const ctx = await newRun(fx);
     const channel = recordingChannel(fx.channel);
     ctx.channel = channel;
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'shut it down', updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'shut it down', updates: [], resumes: new Map(), stops: new Map(), files: [] };
     let calls = 0;
     const tools = createControllerTools(ctx, session, withShutdown ? { shutdown: async () => void calls++ } : {});
     const tool = tools.find((t) => t.name === 'shutdown_factory')!;
@@ -590,6 +687,68 @@ describe('controller — shutdown_factory (FAC-29)', () => {
     assert.equal(r.result.isError, true);
     assert.deepEqual(postTexts(r.fx), []);
     assert.equal(await readShutdown(r.fx.home, THREAD), undefined);
+  });
+});
+
+describe('controller — import_github_issue (FAC-11)', () => {
+  async function importRig(label: string, importIssue: ControllerOptions['importIssue']) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'import', updates: [], resumes: new Map(), stops: new Map(), files: [] };
+    const tools = createControllerTools(ctx, session, importIssue === undefined ? {} : { importIssue });
+    const tool = tools.find((t) => t.name === 'import_github_issue')!;
+    const call = async (issue: string) => {
+      const r = (await tool.handler({ issue }, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: r.content[0]!.text, isError: r.isError };
+    };
+    return { ctx, call };
+  }
+
+  it('returns the new task id for #7, 7 and the URL form', async () => {
+    const seen: [string, number][] = [];
+    const r = await importRig('ctl-import-ok', async (p, n) => {
+      seen.push([p, n]);
+      return { kind: 'imported', taskId: 'FAC-9', outcome: 'queued', errors: [] };
+    });
+    const repo = r.ctx.project.repo;
+    for (const input of ['#7', '7', `https://github.com/${repo}/issues/7`, `${repo.toUpperCase()}#7`]) {
+      const res = await r.call(input);
+      assert.equal(res.isError, undefined, input);
+      assert.match(res.text, /FAC-9/);
+    }
+    assert.deepEqual(seen, [0, 1, 2, 3].map(() => [r.ctx.project.name, 7]));
+  });
+
+  it('is an error when the issue cannot be fetched or import is not configured', async () => {
+    const failing = await importRig('ctl-import-fail', async () => ({ kind: 'failed', error: 'could not fetch o/r#7: boom' }));
+    const res = await failing.call('7');
+    assert.equal(res.isError, true);
+    assert.match(res.text, /could not fetch/);
+    const none = await importRig('ctl-import-none', undefined);
+    const res2 = await none.call('7');
+    assert.equal(res2.isError, true);
+    assert.match(res2.text, /not configured/);
+  });
+
+  it("rejects another repository's issue without calling the importer", async () => {
+    let called = 0;
+    const r = await importRig('ctl-import-other', async () => (called++, { kind: 'failed', error: 'x' }));
+    const res = await r.call('other/place#7');
+    assert.equal(res.isError, true);
+    assert.match(res.text, /not this project's repository/);
+    assert.equal(called, 0);
+  });
+
+  it('reports an existing task and a skip without an error', async () => {
+    const existing = await importRig('ctl-import-existing', async () => ({ kind: 'existing', taskId: 'FAC-3' }));
+    const a = await existing.call('7');
+    assert.equal(a.isError, undefined);
+    assert.match(a.text, /already task FAC-3/);
+    const skipped = await importRig('ctl-import-skip', async () => ({ kind: 'skipped', reason: 'issue is closed' }));
+    const b = await skipped.call('7');
+    assert.equal(b.isError, undefined);
+    assert.match(b.text, /issue is closed/);
   });
 });
 
@@ -809,7 +968,7 @@ describe('controller — list_tasks includeClosed (FAC-31)', () => {
     const fx = await makeFixture('ctl-list-closed');
     fixtures.push(fx);
     const ctx = await newRun(fx);
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'status', updates: [], resumes: new Map(), stops: new Map(), files: [] };
     const tool = createControllerTools(ctx, session, { pullRequestStatus: async () => { throw new Error('unused'); } }).find((t) => t.name === 'list_tasks')!;
     const mk = (title: string, status: Task['status']) => fx.tasks.create({ title, type: 'tweak', project: 'fake', source: 'manual', description: 'd', status });
     const gone = await mk('gone', 'discarded');
@@ -887,7 +1046,7 @@ describe('session tools (FAC-5)', () => {
     const fx = await makeFixture(label);
     fixtures.push(fx);
     const ctx = await newRun(fx);
-    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] };
     const tools = createControllerTools(ctx, session, sessions !== undefined ? { sessions } : {});
     return async (name: string, args: Record<string, unknown> = {}) => {
       const found = tools.find((t) => t.name === name);
@@ -957,5 +1116,218 @@ describe('session tools (FAC-5)', () => {
       assert.equal(result.isError, true);
       assert.match(result.text, /interactive sessions need the Slack listener/);
     }
+  });
+});
+
+describe('controller — new tools (FAC-14)', () => {
+  async function build(label: string, options: ControllerOptions = {}) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: ['FAC-1'], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] };
+    const tools = [...createControllerTools(ctx, session, options), fileTaskTool(ctx, session, TS1)];
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const found = tools.find((t) => t.name === name);
+      assert.ok(found, name);
+      const result = (await found.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError === true };
+    };
+    return { fx, ctx, session, tools, call };
+  }
+
+  it('the session tools have the read tools but not file_task', async () => {
+    const { ctx, session } = await build('ctl-session-tools');
+    const { createSessionTools } = await import('../../src/session/tools.js');
+    const names = createSessionTools(ctx, session).map((t) => t.name);
+    for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
+    assert.ok(!names.includes('file_task'));
+  });
+
+  it('list_runs shows a live run with its step and a waiting task', async () => {
+    const t = await build('ctl-list-runs');
+    const run = await openRunDir(join(t.fx.home, 'runs', 'FAC-1', '1'));
+    await run.appendTimeline({ step: 'plan', result: { kind: 'continue' }, startedAt: '2026-01-01T00:00:00.000Z', ms: 5 });
+    activeTasks.add('FAC-1');
+    const waiting = await t.fx.tasks.create({ title: 'W', type: 'bug', project: 'fake', source: 'slack:C/1/1', description: 'd' });
+    await t.fx.tasks.update(waiting.id, { status: 'waiting' });
+    await writeSuspended(createWorkDir(t.fx.home, waiting.id), { step: 'plan-sign-off', waitingFor: 'an approval', postedAt: '1.1' } as never);
+    try {
+      const out = JSON.parse((await t.call('list_runs', {})).text) as { running: { key: string; step?: string }[]; waiting: { key: string; waitingFor: string }[] };
+      assert.deepEqual(out.running.map((r) => [r.key, r.step]), [['FAC-1', 'plan']]);
+      assert.deepEqual(out.waiting.map((w) => [w.key, w.waitingFor]), [[waiting.id, 'an approval']]);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+
+  it('read_run gives the timeline, an artifact and a transcript tail, and refuses a path', async () => {
+    const t = await build('ctl-read-run');
+    const run = await openRunDir(join(t.fx.home, 'runs', 'FAC-1', '1'));
+    await run.appendTimeline({ step: 'judge', result: { kind: 'continue' }, startedAt: '2026-01-01T00:00:00.000Z', ms: 5 });
+    await run.write('judge', { auto: true, marker: 'ARTIFACT-MARK' });
+    await writeFile(run.transcriptPath('judge'), Array.from({ length: 60 }, (_, i) => `line-${i}`).join('\n'), 'utf8');
+    const overview = await t.call('read_run', { key: 'FAC-1' });
+    assert.match(overview.text, /"timeline"/);
+    assert.match(overview.text, /"judge"/);
+    assert.match((await t.call('read_run', { key: 'FAC-1', artifact: 'judge' })).text, /ARTIFACT-MARK/);
+    const tail = (await t.call('read_run', { key: 'FAC-1', artifact: 'transcript:judge' })).text.split('\n');
+    assert.equal(tail.length, 40);
+    assert.equal(tail.at(-1), 'line-59');
+    assert.equal((await t.call('read_run', { key: 'FAC-1', artifact: '../x' })).isError, true);
+    assert.equal((await t.call('read_run', { key: 'FAC-1', artifact: 'transcript:../x' })).isError, true);
+  });
+
+  it('read_task_log gives more than the 10 lines get_task shows', async () => {
+    const t = await build('ctl-read-log');
+    for (let i = 0; i < 30; i++) await t.fx.tasks.appendLog('FAC-1', `entry ${i}`);
+    assert.ok((await t.call('read_task_log', { key: 'FAC-1' })).text.split('\n').length > 10);
+    assert.equal((await t.call('read_task_log', { key: 'FAC-1', lines: 5 })).text.split('\n').length, 5);
+  });
+
+  it('read_github_issue reads through the stub and imports nothing', async () => {
+    let imported = false;
+    const t = await build('ctl-read-issue', {
+      readIssue: async (_repo, number) => ({ number, title: 'Bug', body: 'B'.repeat(9000), url: 'u', labels: ['x'], state: 'open' }),
+      importIssue: async () => {
+        imported = true;
+        throw new Error('no');
+      },
+    });
+    const out = await t.call('read_github_issue', { issue: '#7' });
+    assert.equal(out.isError, false);
+    assert.match(out.text, /"title": "Bug"/);
+    assert.ok(out.text.length < 8500);
+    assert.equal(imported, false);
+    assert.equal((await t.call('read_github_issue', { issue: 'nonsense' })).isError, true);
+  });
+
+  it('file_task records without creating, refuses a bad after index and a message that has a task', async () => {
+    const t = await build('ctl-file-task');
+    const before = (await t.ctx.tasks.list()).length;
+    assert.match((await t.call('file_task', { title: 'A', type: 'bug', description: 'd' })).text, /recorded as request #0; filed when you finish with done/);
+    assert.equal((await t.ctx.tasks.list()).length, before);
+    assert.equal((await t.call('file_task', { title: 'B', type: 'bug', description: 'd', after: [1] })).isError, true);
+    assert.equal((await t.call('file_task', { title: '  ', type: 'bug', description: 'd' })).isError, true);
+    assert.equal(t.session.files.length, 1);
+    await t.fx.tasks.create({ title: 'Existing', type: 'bug', project: 'fake', source: `slack:${THREAD.channel}/${THREAD.threadTs}/${TS1}`, description: 'd' });
+    const refused = await t.call('file_task', { title: 'C', type: 'bug', description: 'd' });
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /already has the task FAC-\d+/);
+  });
+});
+
+describe('the config-change flow in the controller (FAC-33)', () => {
+  const emptySession = (): ControllerSession => ({ keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] });
+
+  async function factoryRun(label: string): Promise<TaskRunContext> {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    return newRun(fx, { project: fakeProject({ name: 'anthill-factory' }) });
+  }
+
+  it('file_task has a flow argument only in the factory project', async () => {
+    const inFactory = fileTaskTool(await factoryRun('ctl-flow-arg'), emptySession(), TS1) as unknown as { inputSchema: Record<string, unknown> };
+    assert.ok('flow' in inFactory.inputSchema);
+    const fx = await makeFixture('ctl-flow-arg-other');
+    fixtures.push(fx);
+    const other = fileTaskTool(await newRun(fx), emptySession(), TS1) as unknown as { inputSchema: Record<string, unknown> };
+    assert.ok(!('flow' in other.inputSchema));
+  });
+
+  it('file_task records the flow and applyFile creates the task with it', async () => {
+    const ctx = await factoryRun('ctl-flow-file');
+    const session = emptySession();
+    const tool = fileTaskTool(ctx, session, TS1);
+    await tool.handler({ title: 'Reconfigure portal', type: 'tweak', description: 'lint with npm run lint', flow: 'config-change' }, {});
+    assert.equal(session.files[0]!.flow, 'config-change');
+    const [filed] = await applyFile(ctx, session.files, 'U9', TS1);
+    assert.equal((await ctx.tasks.read(filed!.taskId)).flow, 'config-change');
+  });
+
+  it('file_task ignores a flow outside the factory project', async () => {
+    const fx = await makeFixture('ctl-flow-ignored');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session = emptySession();
+    await fileTaskTool(ctx, session, TS1).handler({ title: 'T', type: 'tweak', description: 'd', flow: 'config-change' }, {});
+    assert.equal(session.files[0]!.flow, undefined);
+  });
+
+  it('decisionProblems accepts config-change at configure in anthill-factory and refuses it elsewhere', async () => {
+    const fx = await makeFixture('ctl-flow-decision');
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const task = await fx.tasks.update(ctx.task.id, { flow: 'config-change' });
+    const work = createWorkDir(fx.home, task.id);
+    assert.deepEqual(await decisionProblems(task, 'configure', work, true, 'anthill-factory'), []);
+    assert.deepEqual(await decisionProblems(task, 'configure', work, true, 'portal'), ['config-change exists only in anthill-factory']);
+    assert.match((await decisionProblems(task, 'implement', work, true, 'anthill-factory'))[0]!, /not a step of the config-change flow/);
+  });
+
+  it('the controller prompt vars list config-change and the config rule only for anthill-factory', async () => {
+    assert.match(flowsText(true), /- config-change: judge, survey, prepare, configure, config-check/);
+    assert.doesNotMatch(flowsText(false), /config-change/);
+    assert.match(configRuleText(true), /flow: config-change/);
+    assert.doesNotMatch(configRuleText(false), /flow: config-change/);
+    const ctx = await factoryRun('ctl-flow-vars');
+    const call = await buildControllerCall(ctx, emptySession(), { message: {}, thread: [], question: undefined, keys: [], sourceTs: TS1 });
+    assert.match(call.vars['flows']!, /config-change/);
+    assert.match(call.vars['configRule']!, /config-change/);
+    const fx = await makeFixture('ctl-flow-vars-other');
+    fixtures.push(fx);
+    const other = await buildControllerCall(await newRun(fx), emptySession(), { message: {}, thread: [], question: undefined, keys: [], sourceTs: TS1 });
+    assert.doesNotMatch(other.vars['flows']!, /config-change/);
+    assert.doesNotMatch(other.vars['configRule']!, /flow: config-change/);
+  });
+});
+
+describe('controller — feedback tools (FAC-31)', () => {
+  async function withReport(label: string): Promise<Rig> {
+    const r = await rig(label);
+    const dir = join(r.fx.home, 'feedback', 'C1-100.3');
+    await mkdir(join(dir, 'data'), { recursive: true });
+    await writeFile(join(dir, 'report.json'), JSON.stringify({ createdAt: '2026-01-01T00:00:00.000Z', project: 'p', user: 'U1', message: 'bad plan' }));
+    await writeFile(join(dir, 'feedback.md'), 'bad plan\n');
+    await writeFile(join(dir, 'thread.md'), '- 100.1 Ann: hello\n');
+    await mkdir(join(r.fx.home, 'feedback', '.partial-x-1'), { recursive: true });
+    return r;
+  }
+
+  it('lists, reads and archives a report', async () => {
+    const r = await withReport('ctl-fb');
+    const listed = JSON.parse((await r.call('list_feedback', {})).text);
+    assert.equal(listed.total, 1);
+    assert.equal(listed.reports[0].name, 'C1-100.3');
+    assert.equal(listed.reports[0].summary, 'bad plan');
+    const read = await r.call('read_feedback', { name: 'C1-100.3' });
+    assert.ok(!read.isError);
+    assert.match(read.text, /bad plan/);
+    assert.match(read.text, /Ann: hello/);
+    const moved = await r.call('archive_feedback', { name: 'C1-100.3', reason: 'filed' });
+    assert.ok(!moved.isError);
+    assert.match(moved.text, /feedback\/archive\/C1-100\.3/);
+    assert.deepEqual(r.session.updates, ['feedback C1-100.3: archived']);
+    assert.equal(JSON.parse((await r.call('list_feedback', {})).text).total, 0);
+    assert.match((await r.call('read_feedback', { name: 'C1-100.3' })).text, /"archived": true/);
+  });
+
+  it('refuses unknown and path-traversing names', async () => {
+    const r = await withReport('ctl-fb-bad');
+    await writeFile(join(r.fx.home, 'secret'), 'topsecret');
+    for (const name of ['nope', '../tasks', 'a/b', '..', '.partial-x-1', 'archive', '../secret']) {
+      for (const tool of ['read_feedback', 'archive_feedback'] as const) {
+        const res = await r.call(tool, { name });
+        assert.ok(res.isError, `${tool} ${name}`);
+        assert.ok(!res.text.includes('topsecret'));
+      }
+    }
+  });
+
+  it('the prompt describes the tools and filing through file_task; no file_feedback tool', async () => {
+    const prompt = await readFile(join(process.cwd(), 'src/prompts/controller.md'), 'utf8');
+    for (const name of ['list_feedback', 'read_feedback', 'archive_feedback']) assert.match(prompt, new RegExp(name));
+    assert.match(prompt, /`read_feedback` and then calling `file_task`/);
+    const r = await rig('ctl-fb-prompt');
+    assert.ok(!createControllerTools(r.ctx, r.session).some((t) => t.name === 'file_feedback'));
   });
 });

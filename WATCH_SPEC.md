@@ -20,7 +20,7 @@ npm run watch [-- --config <factory.yml>]
 
 - The watch starts the listener with `child_process.spawn(process.execPath, ['--import', 'tsx',
   'src/cli.ts', 'slack', '--config', <file>], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })`
-  from the checkout root. The listener's stdout and stderr are the terminal's.
+  from the checkout root. The listener's run and error lines go to its log file `<home>/logs/factory.log`; only its startup line, errors before the log opens and Node's crash print reach the terminal.
 - The two processes talk over the Node IPC channel only. Signals are never used between them:
   on Windows a signal to a child is a hard kill.
 - The watch writes its own lines to stdout as `<ISO time> watch: <text>`.
@@ -51,7 +51,7 @@ one message from its parent:
 
 | Message | Listener does |
 |---|---|
-| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
+| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight and every task run have ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
 
 The listener sends `{ type: 'shutdown' }` to the parent when a person confirmed, in Slack, a
 shutdown of the whole factory (FACTORY_SPEC §4.2, controller tool `shutdown_factory`). The
@@ -79,6 +79,23 @@ mention in file order, so they run ahead of every new arrival. Replayed mentions
 acknowledged again. A line that does not parse is logged and skipped. The file is in the factory
 home, so git ignores it.
 
+## 3a. Catch-up after downtime
+
+Socket Mode delivers an event only to an open connection; Slack does not promise to deliver an
+event posted while no listener is connected (a crash, a reboot, a stopped service). The listener
+keeps `<home>/slack-intake.json`: the last time it was known to be connected (written once its
+catch-up has run, every minute after that, and when it closes the connection) and the newest
+1000 message keys it took in (`<channel>/<ts>`), which seed its duplicate check on the next start.
+
+On start, after interactive sessions are restored, the listener reads each bound channel's history
+from two minutes before that time (at most 24 hours back; an older gap is logged): top-level
+messages, and replies in threads started up to seven days earlier. A human message it never took in
+that mentions the bot is taken in like an `app_mention`, acknowledged and queued; a top-level
+message that matches a trigger rule starts its workflow. Messages from bots, edits, the bot's own
+posts and keys already seen are ignored, so an event Slack also delivers late runs once. Without
+the file (the first start) nothing is read back. A channel whose history cannot be read is logged
+and skipped. Needs the `channels:history` / `groups:history` scopes the app already has.
+
 ## 4. Update cycle
 
 The watch checks for an update once at start and then `watch.interval-minutes` (default 5)
@@ -93,7 +110,7 @@ after each check ends; checks never overlap:
    `<home>/watch/refused/<sha>.log` exists) â†’ skip.
 5. **Verify** the new sha before touching the running factory: a temporary detached worktree
    of the checkout at `@{u}` under `<home>/watch/verify/`, in which the watch runs `npm ci`,
-   `npm run typecheck` and `npm test`, without the GitHub App, Slack and model credentials the
+   `npm run typecheck`, `npm test` and `npm run check-config`, without the GitHub App, Slack and model credentials the
    watch holds (`VERIFY_ENV_REMOVED`), so they run as in a fresh checkout. Any failure â†’ the sha is refused: log the command and the
    tail of its output, write it to `<home>/watch/refused/<sha>.log`, notify (Â§6), remove the
    worktree. Success â†’ remove the worktree, continue.
@@ -117,6 +134,13 @@ whether or not the update touched `src/web/`. A skipped or refused sha touches n
 
 ## 5. Listener lifecycle
 
+- **Configuration.** Every listener start, a restart after a crash or an update included, is a new
+  process (`node --import tsx src/cli.ts slack --config <file>`) that loads `factory.yml` and the
+  `projects/<name>.yml` of its channels; the watch holds no config values. A config change on disk
+  (for instance a merged `config-change` pull request, FACTORY_SPEC §4.2) therefore applies at the
+  next listener start, and a sha whose config fails `npm run check-config` is refused in step 5 of §4
+  instead of ending in a listener that exits 2.
+
 - An exit that the watch did not request (crash, non-zero code, or zero without a drain) â†’
   restart after a backoff of 5 s, doubling per consecutive crash, at most 5 min; a listener
   that stayed up 10 min resets the backoff. The same exit code 2 (configuration error) five
@@ -133,9 +157,22 @@ whether or not the update touched `src/web/`. A skipped or refused sha touches n
 
 When `watch.notify` names a Slack channel id and `SLACK_BOT_TOKEN` is set (environment or
 `.env`), the watch posts its notification lines there with `chat.postMessage` (plain `fetch`
-to `https://slack.com/api/chat.postMessage`, no Bolt): updated, refused (with the refused-log
-path), update failed. A failed post is logged and ignored. Without `watch.notify` nothing is
-posted.
+to `https://slack.com/api/chat.postMessage`, no Bolt): updated (noting when the update changed
+`src/watch/`, which runs only after the watch restarts), refused (with the refused-log path),
+update failed. A failed post is logged and ignored. Without `watch.notify` nothing is posted.
+
+**Stuck alerts** (`src/watch/health.ts`). A skip that keeps every later update out until someone
+acts is *blocking*: `git-failed` (git cannot run in the checkout, e.g. its directory is gone),
+`detached`, `no-upstream`, `diverged` (local commits), `dirty`, and `fetch-failed` once it has
+happened `FETCH_FAILURES_BEFORE_ALERT` (3) cycles in a row. Entering a blocking state, or
+switching to another one, posts `not updating — <detail>. To fix: <remedy>.`; staying in it
+posts `still not updating` every 24 h; the first cycle that is not blocked afterwards (up to
+date, updated, refused) posts `updating again`. A failed apply leaves this state alone. A new
+watch process starts with no state, so it alerts again on a checkout that is still stuck.
+
+**Crash alerts.** A listener or web server that crashes `CRASH_LOOP_ALERT` (3) times in a row
+posts once per streak, and posts again when it next becomes ready. When the listener's
+configuration errors make the watch give up (§5), it posts that before exiting.
 
 ## 7. Single instance
 

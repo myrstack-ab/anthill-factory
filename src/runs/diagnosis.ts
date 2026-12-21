@@ -23,7 +23,7 @@ export interface WorkspaceArtifact {
 }
 
 /** The task's run numbers, newest first. */
-async function runNumbers(home: string, taskId: string): Promise<number[]> {
+export async function runNumbers(home: string, taskId: string): Promise<number[]> {
   const base = join(home, 'runs', taskId);
   if (!existsSync(base)) return [];
   return (await readdir(base))

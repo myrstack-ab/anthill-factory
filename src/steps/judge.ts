@@ -3,8 +3,11 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
-import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, SKETCH_PLANS, flowLimits } from '../types.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, SKETCH_PLANS, flowLimits } from '../types.js';
 import type { CriterionMethod, FlowName, RunContext, SizeLimits, SketchPlan, Step, StepResult, Task } from '../types.js';
+
+/** The flows the judge may choose: every flow but `config-change`, which only the controller files. */
+export const JUDGE_FLOWS = ['one-shot', 'solution', 'investigate', 'revision'] as const satisfies readonly FlowName[];
 import type { TaskUpdate } from '../tasks/store.js';
 import { MAX_INTENT_CHARS, approvedSketchCriterion, readIntentSlot, readSignoffSlot, renderIntentSlot } from '../work/slots.js';
 import type { WorkDir } from '../work/workdir.js';
@@ -23,7 +26,7 @@ export const judgeSchema = z.object({
   /** The route (FACTORY_SPEC §4.5): the `sketch` plan field as the agent decides it. */
   plan: z.object({ sketch: z.enum(SKETCH_PLANS), reason: z.string() }),
   /** The flow (FACTORY_SPEC §4.2): the sequence of steps the task runs. */
-  flow: z.object({ name: z.enum(FLOW_NAMES), reason: z.string() }),
+  flow: z.object({ name: z.enum(JUDGE_FLOWS), reason: z.string() }),
   /** The request as an intent (FAC-39): a non-technical paraphrase or a verbatim copy; used when no ideation runs. */
   intent: z.string().optional(),
   /** Whether an ideation stage must write the intent (FAC-39); never needed for one-shot. */
@@ -228,7 +231,7 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'un
     lines.push(`- The task has an open pull request ${prUrl}. Answer \`revision\` to revise it; any other flow stops the run.`);
   }
   if (limits !== undefined) {
-    const flows = (task.flow === undefined ? FLOW_NAMES : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
+    const flows = (task.flow === undefined ? JUDGE_FLOWS : [task.flow]).filter((f) => f !== 'investigate' && f !== 'revision');
     if (flows.length > 0) lines.push('', 'Size limits for one change:', ...flows.map((f) => `- ${size(f)}`));
   }
   if (task.plan !== undefined && task.plan.length > 0) {
@@ -240,7 +243,7 @@ export function planFieldsText(task: Pick<Task, 'sketch' | 'plan' | 'flow' | 'un
 /** The vars of the judge prompt. */
 export function judgeVars(ctx: RunContext, task: Task, messages: unknown, prUrl?: string): Record<string, string> {
   return {
-    ...projectVars(ctx.project),
+    ...projectVars(ctx.project, ctx.task?.flow),
     task: taskBlock(task),
     thread: dataBlock('thread', JSON.stringify(messages, null, 2)),
     planFields: planFieldsText(task, ctx.project.limits, prUrl),

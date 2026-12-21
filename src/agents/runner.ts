@@ -7,7 +7,7 @@ import type { CacheTtl, RemoteMcpServer } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
 import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
 import { loadSystemPrompt } from './prompt.js';
-import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, SdkTool } from '../types.js';
+import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, McpWorkflow, SdkTool } from '../types.js';
 
 export { AGENT_TOOL, bashReadPaths, collectActivity, emptyActivity } from './activity.js';
 
@@ -21,6 +21,8 @@ export function factoryToolName(name: string): string {
 
 /** The in-process tool an agent calls to give up, as the SDK names it. */
 export const ABORT_TOOL = factoryToolName('abort');
+export const ABORT_REPLY =
+  'Abort recorded. Stop now. If you called abort by mistake and can complete the step, call StructuredOutput with your result instead; a valid result replaces the abort.';
 
 /** The built-in tools that only read files; the guard lets them reach the read roots. */
 export const READ_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
@@ -261,6 +263,8 @@ export interface SdkAgentRunnerOptions {
   cacheTtl?: CacheTtl;
   /** Remote MCP servers (`mcp` in factory.yml); a call gets those whose `steps` list its step. Default none. */
   mcp?: readonly RemoteMcpServer[];
+  /** The project's `mcp`: server names of `mcp` per workflow; default none. */
+  workflowMcp?: Readonly<Partial<Record<McpWorkflow, readonly string[]>>>;
 }
 
 /** The SDK permission rule that allows every tool of MCP server `name`. */
@@ -437,7 +441,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
           { reason: z.string() },
           async (args) => {
             aborted = { reason: args.reason };
-            return { content: [{ type: 'text', text: 'Abort recorded. Stop now.' }] };
+            return { content: [{ type: 'text', text: ABORT_REPLY }] };
           },
         ),
       ],
@@ -458,7 +462,8 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
 
     let stderrTail = '';
     const tools = [...toolsFor(req.access), ...(req.readers !== undefined ? [AGENT_TOOL] : [])];
-    const remote = (options.mcp ?? []).filter((server) => (server.steps as readonly string[]).includes(req.step));
+    const enabled = req.workflow === undefined ? [] : (options.workflowMcp?.[req.workflow] ?? []);
+    const remote = (options.mcp ?? []).filter((server) => (server.steps as readonly string[]).includes(req.step) || enabled.includes(server.name));
     const sdkOptions: Options = {
       abortController: controller,
       tools,
@@ -480,6 +485,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       model: req.model,
       env: agentEnv(options.env),
       outputFormat: { type: 'json_schema', schema: outputJsonSchema(req.schema) },
+      ...(req.maxTurns !== undefined ? { maxTurns: req.maxTurns } : {}),
       stderr: (data: string) => {
         stderrTail = (stderrTail + data).slice(-2000);
       },
@@ -523,7 +529,10 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }
 
     if (stopped) return { kind: 'error', message: STOPPED_MESSAGE };
-    if (aborted !== undefined) return { kind: 'abort', reason: aborted.reason };
+    if (aborted !== undefined) {
+      if (outcome?.kind === 'output' && outcome.value !== undefined && outcome.value !== null) return outcome;
+      return { kind: 'abort', reason: aborted.reason };
+    }
     if (timedOut) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
     return outcome ?? { kind: 'error', message: 'agent run ended without a result message' };
   }

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, listLabelledIssues, SUBMITTED_LABEL } from '../../src/git/issues.js';
+import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabelledIssues, SUBMITTED_LABEL } from '../../src/git/issues.js';
 
 function recorder(output = '[]', exitCode = 0) {
   const commands: string[] = [];
@@ -11,6 +11,19 @@ function recorder(output = '[]', exitCode = 0) {
   };
   return { commands, run };
 }
+
+describe('getIssue (FAC-11)', () => {
+  it('views one issue with its state and normalises it', async () => {
+    const r = recorder(JSON.stringify({ number: 7, title: 'T', body: null, url: 'https://github.com/o/r/issues/7', labels: [{ name: 'docs' }], state: 'CLOSED' }));
+    const issue = await getIssue('o/r', 7, r.run);
+    assert.deepEqual(issue, { number: 7, title: 'T', body: '', url: 'https://github.com/o/r/issues/7', labels: ['docs'], state: 'closed' });
+    assert.match(r.commands[0]!, /^gh issue view 7 --repo \S+ --json number,title,body,url,labels,state$/);
+  });
+
+  it('throws when the command fails', async () => {
+    await assert.rejects(() => getIssue('o/r', 7, recorder('boom', 1).run), /gh issue view failed/);
+  });
+});
 
 describe('GitHub issue helpers (FAC-35)', () => {
   it('lists open issues with the label and parses them', async () => {

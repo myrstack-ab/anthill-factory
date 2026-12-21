@@ -6,18 +6,33 @@ export interface ThreadRef {
   threadTs: string;
 }
 
+/** A file attached to a thread message. */
+export interface ThreadFile {
+  id: string;
+  name: string;
+  title?: string;
+  mimetype?: string;
+  size?: number;
+  /** `url_private_download ?? url_private`. */
+  url?: string;
+}
+
 export interface ThreadMessage {
   ts: string;
   user: string;
   text: string;
   /** True for a message the factory itself posted; set only when a read keeps the bot's own messages. */
   factory?: boolean;
+  /** The files attached to the message; set only when the read asked for `includeFiles`. */
+  files?: ThreadFile[];
 }
 
 /** Options of `readThread`. */
 export interface ReadThreadOptions {
   /** Keep the bot's own messages, marked `factory: true`. Default: they are left out. */
   includeOwn?: boolean;
+  /** Fill `files` of each message. Default: left out. */
+  includeFiles?: boolean;
 }
 
 /** A file to attach to a thread message: a path on disk and the title shown with it. */
@@ -60,6 +75,12 @@ export interface Channel {
    * reaction. Optional: callers skip it when absent.
    */
   setStatus?(thread: ThreadRef, status: StatusReaction): Promise<void>;
+  /** Adds the reaction to the message `ts` of the thread (not `thread.threadTs`). Optional: callers skip it when absent. */
+  addReaction?(thread: ThreadRef, ts: string, name: string): Promise<void>;
+  /** Removes the bot's reaction from the message `ts` of the thread. Optional: callers skip it when absent. */
+  removeReaction?(thread: ThreadRef, ts: string, name: string): Promise<void>;
+  /** Downloads the bytes of a thread file. Optional: only the Slack channel has it. */
+  downloadFile?(file: ThreadFile): Promise<Uint8Array>;
   /** The display name of a user id (Slack); optional, callers fall back to the id. */
   userName?(id: string): Promise<string>;
 }

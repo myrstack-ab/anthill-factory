@@ -16,7 +16,7 @@ import type { TaskStore } from '../src/tasks/store.js';
 import type { PipelineDeps } from '../src/pipeline/task.js';
 import type { ReviewArtifact } from '../src/report.js';
 import type { ExtractedRequest } from '../src/steps/extract.js';
-import type { AgentActivity, AgentRequest, AgentResult, AgentRunner, CriterionMethod, RunContext, SketchPlan, Task } from '../src/types.js';
+import type { AgentActivity, AgentRequest, AgentResult, AgentRunner, CriterionMethod, FlowName, RunContext, SketchPlan, Task } from '../src/types.js';
 import { parseSpecSlot, renderSpecSlot } from '../src/work/slots.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
 
@@ -270,6 +270,8 @@ export interface NewRunOptions {
   criteria?: { method: CriterionMethod; text: string }[];
   /** Start another run of this existing task instead of creating a task. */
   taskId?: string;
+  /** The flow recorded on the created task. */
+  flow?: FlowName;
 }
 
 export type TaskRunContext = RunContext & { task: Task };
@@ -297,6 +299,7 @@ export async function newRun(fx: Fixture, options: NewRunOptions = {}): Promise<
       source: 'slack:C0123ABCD/1734251000.001200/1734251033.004500',
       description: 'The greeting should address the whole world.',
       status: 'triaged',
+      ...(options.flow !== undefined ? { flow: options.flow } : {}),
     });
     task = await fx.tasks.setAcceptance(created.id, options.criteria ?? DEFAULT_CRITERIA);
   }
@@ -416,8 +419,8 @@ export function scriptedAgents(): ScriptedAgents {
     remaining: (step) => queues.get(step)?.length ?? 0,
     async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
       const request = req as unknown as AnyAgentRequest;
-      // An unqueued router call answers `change` and is left out of `calls`: tests that do not care about routing stay as they are.
-      if (req.step === 'router' && !queues.get('router')?.length) return okResult({ type: 'change', reason: 'default' }, 0) as AgentResult<T>;
+      // An unqueued controller call answers `done` with the follow-on `change` and is left out of `calls`: tests that do not care about the controller stay as they are.
+      if (req.step === 'controller' && !queues.get('controller')?.length) return followOn('change', 'default') as AgentResult<T>;
       // Likewise an unqueued survey call writes `SURVEY_BRIEF`: tests that do not care about the brief stay as they are.
       if (req.step === 'survey' && !queues.get('survey')?.length) return surveyed() as AgentResult<T>;
       calls.push(request);
@@ -458,9 +461,9 @@ export function surveyed(brief = SURVEY_BRIEF, note = ''): AnyAgentResult {
   return okResult({ brief, note }, 0);
 }
 
-/** The `router` agent's answer. */
-export function routed(type: string, reason = 'test'): AnyAgentResult {
-  return okResult({ type, reason });
+/** The `controller` agent's answer when it only hands the request on to a follow-on workflow. */
+export function followOn(workflow: string, reply = 'test'): AnyAgentResult {
+  return okResult({ outcome: 'done', reply, then: workflow });
 }
 
 /** An agent `ok` result, with no tool activity and no session id. */

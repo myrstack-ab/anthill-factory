@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import type { ThreadMessage } from '../../src/channel/channel.js';
 import { worktreePath } from '../../src/git/workspace.js';
-import { autoOverride, createJudgeStep } from '../../src/steps/judge.js';
+import { autoOverride, createJudgeStep, flowDecision, JUDGE_FLOWS } from '../../src/steps/judge.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { CriterionMethod, StepResult } from '../../src/types.js';
@@ -502,5 +502,15 @@ describe('judge — its reads seed the survey (SURVEY_SPEC.md §6)', () => {
     assert.deepEqual(record.reads, ['src/greet.js']);
     assert.deepEqual(record.searches, ['Grep greet']);
     assert.equal(normPath(record.cwd), normPath(worktreePath(fx.home, ctx.task.id, 'base')));
+  });
+});
+
+describe('judge and the config-change flow (FAC-33)', () => {
+  it('the judge cannot choose config-change', () => {
+    assert.ok(!(JUDGE_FLOWS as readonly string[]).includes('config-change'));
+  });
+
+  it('a recorded config-change flow stands over the judge answer', () => {
+    assert.equal(flowDecision({ flow: 'config-change' }, { name: 'one-shot', reason: 'r' }, 'none'), undefined);
   });
 });

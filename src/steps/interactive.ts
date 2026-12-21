@@ -5,7 +5,7 @@ import type { SessionLauncher } from '../session/manager.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import type { ThreadArtifact } from './read-thread.js';
 import { NO_SESSIONS } from './controller.js';
-import { triggerMessage } from './router.js';
+import { triggerMessage } from './mention.js';
 
 /** The model named in the launch message (whole word, any case), else the `session` default (sonnet). */
 export function sessionModel(text: string, factory: FactoryConfig): string {

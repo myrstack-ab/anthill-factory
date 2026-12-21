@@ -234,6 +234,20 @@ describe('update check (WATCH_SPEC §4)', () => {
     assert.notEqual(h.head(), later);
   });
 
+  it('verification runs the config check, and a failing check refuses the sha (FAC-33)', async () => {
+    assert.equal(VERIFY_COMMANDS[VERIFY_COMMANDS.length - 1], 'npm run check-config');
+    const h = await makeHarness('watch-config-check');
+    const before = h.head();
+    const bad = await commitToOrigin(h.fx, { write: { 'README.md': '# broken config\n' } }, 'Break the config');
+    h.script = (command, at) => (at === 'verify' && command === 'npm run check-config' ? failed('projects/x.yml: name: wrong\n') : undefined);
+    const result = await h.cycle(h.newUpdater());
+    assert.equal(result.kind, 'refused');
+    assert.equal(result.kind === 'refused' && result.command, 'npm run check-config');
+    assert.equal(h.head(), before);
+    assert.ok(!h.events.some((e) => e.endsWith('drain') || e.endsWith('start')));
+    assert.ok(h.notices[0]!.includes(`refused ${shortSha(bad)}`));
+  });
+
   it('a sha that fails verification is refused: logged to <home>/watch/refused/<sha>.log, notified, never retried, never drained', async () => {
     const h = await makeHarness('watch-refused');
     const before = h.head();
@@ -380,6 +394,7 @@ describe('update check (WATCH_SPEC §4)', () => {
     gitOut(h.checkout, ['checkout', '--quiet', '--detach']);
     const detached = await h.newUpdater().check();
     assert.equal(detached.kind === 'skip' && detached.reason, 'detached');
+    assert.ok(detached.kind === 'skip' && detached.detail?.includes('detached'));
 
     gitOut(h.checkout, ['checkout', '--quiet', '-b', 'local-only']);
     const noUpstream = await h.newUpdater().check();
@@ -390,8 +405,18 @@ describe('update check (WATCH_SPEC §4)', () => {
     const fetchFailed = await h.newUpdater().check();
     assert.equal(fetchFailed.kind === 'skip' && fetchFailed.reason, 'fetch-failed');
     assert.ok(h.logs.some((line) => line.includes('fatal: unable to access the remote')), h.logs.join('\n'));
+    assert.ok(fetchFailed.kind === 'skip' && fetchFailed.detail?.includes('fatal: unable to access the remote'));
 
     assert.deepEqual(h.events.filter(isNpm), []);
+  });
+
+  it('git that cannot run in the checkout (e.g. its directory is gone) is git-failed, not detached', async () => {
+    const h = await makeHarness('watch-git-failed');
+    h.script = (command) => (command.startsWith('git rev-parse') ? { exitCode: -1, output: 'spawn /bin/sh ENOENT\n', timedOut: false } : undefined);
+    const result = await h.newUpdater().check();
+    assert.equal(result.kind === 'skip' && result.reason, 'git-failed');
+    assert.ok(result.kind === 'skip' && result.detail?.includes('spawn /bin/sh ENOENT'), JSON.stringify(result));
+    assert.ok(!h.logs.some((line) => line.includes('detached')), h.logs.join('\n'));
   });
 });
 
@@ -443,5 +468,6 @@ describe('applying an update (WATCH_SPEC §4 step 7)', () => {
     assert.ok(h.logs.some((line) => line.includes('src/watch/')), h.logs.join('\n'));
     assert.ok(h.events.includes('start'), 'the listener still runs the new code');
     assert.ok(h.events.includes('web start'), 'the web server is started anyway');
+    assert.ok(h.notices.some((n) => n.includes('updated') && n.includes('src/watch/')), h.notices.join('\n'));
   });
 });

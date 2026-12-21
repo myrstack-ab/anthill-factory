@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -332,6 +332,11 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     dryRun: true,
   };
 
+  it('the configure step is sonnet by default and configurable (FAC-33)', () => {
+    assert.equal(stepModel(base, 'configure'), 'sonnet');
+    assert.equal(stepModel({ ...base, models: { ...base.models, configure: 'opus' } }, 'configure'), 'opus');
+  });
+
   it('the configured model of a step', () => {
     assert.equal(stepModel(base, 'judge'), 'm-judge');
     const configured = { ...base, models: { ...base.models, implement: 'opus', plan: 'sonnet', sketch: 'opus', 'sign-off': 'sonnet' } };
@@ -341,9 +346,9 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     assert.equal(stepModel(configured, 'sign-off'), 'sonnet');
   });
 
-  it('router defaults to haiku and uses a configured model', () => {
-    assert.equal(stepModel(base, 'router'), 'haiku');
-    assert.equal(stepModel({ ...base, models: { ...base.models, router: 'opus' } }, 'router'), 'opus');
+  it('models.router is no longer accepted and the config names the key (FAC-14)', async () => {
+    const file = await writeConfig('factory.yml', FACTORY_YML.replace('  review: sonnet\n', '  review: sonnet\n  router: haiku\n'));
+    await assertInvalid(loadFactoryConfig(file), 'router');
   });
 
   it('controller defaults to sonnet and uses a configured model', () => {
@@ -369,7 +374,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', router: 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
@@ -455,6 +460,81 @@ describe('agents.cache-ttl — the prompt cache lifetime (EVAL_SPEC.md A1b)', ()
   });
 });
 
+describe('pr-watch (FAC-8)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+
+  it('is off when the block is absent', async () => {
+    assert.equal((await load('')).prWatch, undefined);
+  });
+
+  it('lists only the enabled triggers, with default workflows, interval and cap', async () => {
+    const config = await load('pr-watch:\n  conflict:\n    enabled: true\n  checks-failed:\n    enabled: false\n  green:\n    enabled: true\n');
+    assert.deepEqual(config.prWatch, {
+      intervalMinutes: 5,
+      triggers: {
+        conflict: { workflow: 'revision', maxInvocations: 3 },
+        green: { workflow: 'notify', maxInvocations: 3 },
+      },
+    });
+  });
+
+  it('honours overrides: block cap, trigger cap, workflow, instructions, interval', async () => {
+    const config = await load(
+      'pr-watch:\n  interval-minutes: 1\n  max-invocations: 2\n  checks-failed:\n    enabled: true\n    max-invocations: 1\n    instructions: Run npm test first.\n  green:\n    enabled: true\n    workflow: revision\n',
+    );
+    assert.deepEqual(config.prWatch, {
+      intervalMinutes: 1,
+      triggers: {
+        'checks-failed': { workflow: 'revision', maxInvocations: 1, instructions: 'Run npm test first.' },
+        green: { workflow: 'revision', maxInvocations: 2 },
+      },
+    });
+  });
+
+  it('rejects an unknown key, a zero cap, a bad workflow and a missing enabled', async () => {
+    await assertInvalid(load('pr-watch:\n  merge:\n    enabled: true\n'), 'pr-watch');
+    await assertInvalid(load('pr-watch:\n  max-invocations: 0\n'), 'pr-watch.max-invocations');
+    await assertInvalid(load('pr-watch:\n  green:\n    enabled: true\n    workflow: merge\n'), 'pr-watch.green.workflow');
+    await assertInvalid(load('pr-watch:\n  conflict:\n    instructions: x\n'), 'pr-watch.conflict.enabled');
+  });
+
+  it('allows the pr-review workflow on green only (FAC-32)', async () => {
+    const config = await load('pr-watch:\n  green:\n    enabled: true\n    workflow: pr-review\n');
+    assert.equal(config.prWatch?.triggers.green?.workflow, 'pr-review');
+    assert.equal((await load('pr-watch:\n  green:\n    enabled: true\n')).prWatch?.triggers.green?.workflow, 'notify');
+    await assertInvalid(load('pr-watch:\n  conflict:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.conflict.workflow');
+    await assertInvalid(load('pr-watch:\n  checks-failed:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.checks-failed.workflow');
+  });
+});
+
+describe('pull-requests (FAC-32)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+  const block = (mode: string, rules = '[docs-only]') => `pull-requests:\n  auto-merge:\n    mode: ${mode}\n    rules: ${rules}\n`;
+
+  it('loads unchanged without the block, with the default settings', async () => {
+    const config = await load('');
+    assert.equal('pullRequests' in config, false);
+    assert.deepEqual(autoMergeSettings(config), { mode: 'explicit_approve', rules: ['docs-only'] });
+  });
+
+  it('accepts both modes with valid rules', async () => {
+    for (const mode of ['explicit_approve', 'explicit_deny'] as const) {
+      assert.deepEqual((await load(block(mode))).pullRequests, { autoMerge: { mode, rules: ['docs-only'] } });
+    }
+  });
+
+  it('rejects a bad mode, an unknown rule, an empty rules list and an unknown key', async () => {
+    await assertInvalid(load(block('always')), 'pull-requests.auto-merge.mode');
+    await assertInvalid(load(block('explicit_approve', '[code-only]')), 'pull-requests.auto-merge.rules');
+    await assertInvalid(load(block('explicit_deny', '[]')), 'pull-requests.auto-merge.rules');
+    await assertInvalid(load('pull-requests:\n  listener: true\n'), 'pull-requests');
+  });
+});
+
 describe('github-issues (FAC-35)', () => {
   const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
   const base = 'name: spark\nrepo: o/r\nbase: main\n';
@@ -523,5 +603,39 @@ describe('slack.triggers (FAC-43)', () => {
       ['project: spark\n      match: x\n      workflow: change\n      extra: 1', 'extra'],
     ];
     for (const [rule, key] of bad) await assertInvalid(loadFactoryConfig(await writeConfig('factory.yml', withRule(rule))), key);
+  });
+});
+
+describe('project mcp: servers per workflow (FAC-37)', () => {
+  const MCP_FACTORY = `${FACTORY_YML}mcp:\n  paper:\n    url: https://mcp.paper.design\n`;
+
+  it('a factory server without steps loads with no steps', async () => {
+    const file = await writeConfig('factory.yml', MCP_FACTORY);
+    assert.deepEqual(remoteMcpOf(await loadFactoryConfig(file)), [{ name: 'paper', url: 'https://mcp.paper.design', steps: [] }]);
+  });
+
+  it('a valid block loads into project.mcp', async () => {
+    const file = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [paper]\n  one-shot: [paper]\n  session: [paper]\n`);
+    assert.deepEqual((await loadProjectConfig(file)).mcp, { solution: ['paper'], 'one-shot': ['paper'], session: ['paper'] });
+  });
+
+  it('absent gives no mcp', async () => {
+    assert.equal((await loadProjectConfig(await writeConfig('spark.yml', PROJECT_YML))).mcp, undefined);
+  });
+
+  it('rejects an unknown flow name', async () => {
+    await assertInvalid(loadProjectConfig(await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  debugging: [paper]\n`)), 'debugging');
+  });
+
+  it('rejects an upper-case server name', async () => {
+    await assertInvalid(loadProjectConfig(await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [Paper]\n`)), 'mcp.solution');
+  });
+
+  it('rejects a server missing from factory.yml, accepts a known one', async () => {
+    const factory = await loadFactoryConfig(await writeConfig('factory.yml', MCP_FACTORY));
+    const bad = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [figma]\n`);
+    await assertInvalid(loadProjectConfig(bad, factory), 'mcp.solution');
+    const good = await writeConfig('spark.yml', `${PROJECT_YML}mcp:\n  solution: [paper]\n`);
+    assert.deepEqual((await loadProjectConfig(good, factory)).mcp, { solution: ['paper'] });
   });
 });

@@ -1,0 +1,18 @@
+## 15. PR watching (FAC-8)
+
+A project file may turn on a **PR watcher** with a `pr-watch` block (§8). Without the block nothing is watched. `factory slack` runs one watcher per project that has it, beside the GitHub issues poller (§3).
+
+**Scope: the factory's own tasks only.** The watcher lists the repository's open pull requests (`gh pr list`, read-only, at most 100) every `interval-minutes` and acts on a pull request only when all of these hold: its head branch is `factory/<ID>-…` and it is not from a fork; task `<ID>` exists and belongs to this project; the newest `runs/<ID>/<n>/pr.json` names this pull request's URL; the task's `source` is a Slack thread. Every other pull request is ignored.
+
+**Triggers.** Each open, non-draft pull request is classified in this order: `conflict` (GitHub reports a merge conflict); `checks-failed` (at least one failing check); `green` (no conflict, no failing and no pending check); otherwise `none` (unknown mergeability or pending checks are looked at again on the next poll). Only enabled triggers act.
+
+**Workflows.** `revision` (default of `conflict` and `checks-failed`) writes a run order (`requestedBy: pr-watch`, with a request text naming the pull request and the failing checks, and the trigger's `instructions` as `guidance`), sets the task's flow to `revision` and starts it from `pr-checkout` (§4.2). `notify` (default of `green`) posts in the task's thread, with the `instructions` if any, and starts no run. `pr-review` (allowed on `green` only; a config with it on `conflict` or `checks-failed` is rejected) runs the PR review gate (§16) on the pull request, posts the outcome in the thread (merged, failed, or for an ineligible pull request the `notify` text plus the reasons) and is off unless a project sets it:
+
+```yaml
+pr-watch:
+  green: { enabled: true, workflow: pr-review }
+```
+
+The task must be in `validation`, `auto: yes`, have no live run and no stop marker; otherwise it is left alone.
+
+**Invocation cap.** Each trigger starts at most `max-invocations` workflows per pull request (default 3, per trigger overridable). A pull request is started at most once per head commit, so a run that is queued or that pushed nothing is not repeated on every poll. After the cap the watcher starts nothing for that pull request and trigger; it posts once in the thread and writes once to the task log. The counts are kept in `<home>/work/<ID>/pr-watch.json` (`{ url, triggers: { <trigger>: { count, lastHead, capped? } } }`); a pull request with a new URL starts at zero. The count is written before the workflow starts.

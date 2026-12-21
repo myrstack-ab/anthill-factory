@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, AgentActivity, AgentStepName, RunContext, SdkTool, StepResult, Task } from '../types.js';
+import { DEFAULT_FLOW, isMcpWorkflow } from '../types.js';
+import type { AgentAccess, AgentActivity, AgentStepName, FlowName, McpWorkflow, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 export { AGENT_STEPS } from '../types.js';
 export type { AgentStepName } from '../types.js';
@@ -87,8 +88,11 @@ export function dataBlock(label: string, text: string): string {
   return `=====BEGIN ${label} ${id}=====\n${text}\n=====END ${label} ${id}=====`;
 }
 
+/** Added to the protected paths of a config-change run. */
+export const CONFIG_CHANGE_PROTECTED_SUFFIX = ' — except `projects/*.yml`, which this config-change flow may change';
+
 /** The placeholder values every agent step shares: the project's name, stack, commands, globs and limits. */
-export function projectVars(project: ProjectConfig): Record<string, string> {
+export function projectVars(project: ProjectConfig, flow?: FlowName): Record<string, string> {
   const commands = (['install', 'build', 'lint', 'test'] as const)
     .filter((name) => project.commands[name] !== undefined)
     .map((name) => `- ${name}: \`${project.commands[name]}\``);
@@ -102,7 +106,7 @@ export function projectVars(project: ProjectConfig): Record<string, string> {
         ? `The project has a test command (\`${project.commands.test}\`): the \`test\` method is available.`
         : 'The project has NO test command: the `test` method is not available. Use only `inspect` and `human`.',
     tests: list(project.tests),
-    protected: list(project.protected),
+    protected: list(project.protected) + (flow === 'config-change' ? CONFIG_CHANGE_PROTECTED_SUFFIX : ''),
     limitFiles: String(project.limits.files),
     limitLines: String(project.limits.lines),
   };
@@ -125,7 +129,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'implement', 'configure', 'revise', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the
@@ -167,6 +171,8 @@ export interface AgentCall<T> {
   readers?: { model: string };
   /** Refuse git writes in the agent's shell (`AgentRequest.gitReadOnly`). */
   gitReadOnly?: boolean;
+  /** Most model turns (`AgentRequest.maxTurns`). */
+  maxTurns?: number;
   schema: z.ZodType<T>;
   /** Values for the `{{name}}` placeholders of the step's prompt file (and of `followup`'s prompt). */
   vars: Readonly<Record<string, string>>;
@@ -190,14 +196,21 @@ export type AgentCallResult<T> =
  * prompt and the follow-up file's prompt), calls `ctx.agents` with the model configured for the
  * step, and maps an agent `abort` or `error` to an `abort` step result.
  */
+export function mcpWorkflowOf(ctx: Pick<RunContext, 'task' | 'requestType'>): McpWorkflow | undefined {
+  if (ctx.task !== undefined) return ctx.task.flow ?? DEFAULT_FLOW;
+  return ctx.requestType !== undefined && isMcpWorkflow(ctx.requestType) ? ctx.requestType : undefined;
+}
+
 export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise<AgentCallResult<T>> {
   const template = await loadPrompt(call.step);
   const promptText = call.followup === undefined ? template.prompt : (await loadPrompt(call.followup)).prompt;
   const overrides = ctx.order?.overrides;
   const rendered = renderTemplate(promptText, call.vars) + (GUIDED_STEPS.includes(call.step) ? orderSection(ctx.order) : '');
   const prompt = call.retry === undefined ? rendered : call.session?.resume === true ? call.retry : `${rendered}\n\n${call.retry}`;
+  const workflow = mcpWorkflowOf(ctx);
   const result = await ctx.agents.run<T>({
     step: call.step,
+    ...(workflow !== undefined ? { workflow } : {}),
     system: renderTemplate(template.system, call.vars),
     prompt,
     access: call.access,
@@ -207,6 +220,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     ...(call.tools !== undefined ? { tools: call.tools } : {}),
     ...(call.readers !== undefined ? { readers: call.readers } : {}),
     ...(call.gitReadOnly === true ? { gitReadOnly: true } : {}),
+    ...(call.maxTurns !== undefined ? { maxTurns: call.maxTurns } : {}),
     ...(ctx.signal !== undefined ? { signal: ctx.signal } : {}),
     schema: call.schema,
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? call.model ?? stepModel(ctx.factory, call.step),

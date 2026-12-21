@@ -16,7 +16,7 @@ import type { RunContext, Step, StepResult, TaskStatus } from '../types.js';
 import { taskSource } from './file.js';
 import { cloneAtBase } from './judge.js';
 import type { ThreadArtifact } from './read-thread.js';
-import { triggerMessage } from './router.js';
+import { triggerMessage } from './mention.js';
 
 export const factoryDebugSchema = z.object({
   /** What went wrong and why. */

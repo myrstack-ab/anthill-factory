@@ -1,18 +1,26 @@
 import { shutdownButtons } from '../channel/buttons.js';
 import { existsSync } from 'node:fs';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
 import type { AgentCall } from '../agents/prompt.js';
-import { createPullRequestStatusReader } from '../git/github.js';
+import { createPrReviewGitHub, createPullRequestStatusReader } from '../git/github.js';
+import { reviewPullRequest } from '../pr-review/gate.js';
+import type { PrReviewGitHub } from '../pr-review/gate.js';
+import { getIssue } from '../git/issues.js';
+import type { GithubIssue } from '../git/issues.js';
+import { FACTORY_PROJECT, flowsFor, isFactoryProject, requestTypesFor } from '../factory-project.js';
+import { openRunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { SessionControl } from '../session/manager.js';
-import { earlierCode, isRunLive, lastRefusal, lastRunOf } from '../runs/diagnosis.js';
+import type { ImportOneResult } from '../intake/github-issues.js';
+import { earlierCode, isRunLive, lastRefusal, lastRunOf, runNumbers } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
 import { clearStopMarker, readStopMarker, signalStop, writeStopMarker } from '../runs/stop.js';
-import { CRITERION_METHODS, DEFAULT_FLOW, FLOW_NAMES, FLOWS, SKETCH_PLANS, flowLimits } from '../types.js';
-import type { CriterionMethod, FlowName, RunContext, SdkTool, Step, StepResult, Task, TaskStatus } from '../types.js';
+import { CRITERION_METHODS, DEFAULT_FLOW, DEFAULT_REQUEST_TYPE, FLOW_NAMES, FLOWS, SKETCH_PLANS, TASK_TYPES, flowLimits, implementerOf } from '../types.js';
+import type { CriterionMethod, FlowName, RequestType, RunContext, SdkTool, Step, StepResult, Task, TaskStatus, TaskType } from '../types.js';
 import { clearQuestion, overridesSchema, overridesText, readOrder, readQuestion, writeOrder, writeQuestion, writeShutdown } from '../work/order.js';
 import type { RunOrder } from '../work/order.js';
 import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js';
@@ -20,8 +28,10 @@ import type { WorkDir } from '../work/workdir.js';
 import { autoOverride, keepApprovedSketch } from './judge.js';
 import { listOpenTasks } from './open-tasks.js';
 import { openPullRequestUrl } from './revision.js';
-import { controllableKeys, triggerMessage } from './router.js';
-import { parseTaskSource } from './file.js';
+import { controllableKeys, triggerMessage } from './mention.js';
+import { existingTasksOf } from './extract.js';
+import { parseTaskSource, taskSource } from './file.js';
+import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '../feedback/report.js';
 import type { StatusReaction } from '../channel/status.js';
 import type { ThreadArtifact } from './read-thread.js';
 
@@ -93,6 +103,28 @@ export interface StopRequest {
   request: string;
 }
 
+/** A task the controller asked to file; created when the agent finishes with outcome done. */
+export interface FileRequest {
+  title: string;
+  type: TaskType;
+  description: string;
+  /** 0-based indexes of earlier requests of this mention that must be finished first. */
+  after?: number[];
+  /** The flow the task runs, set for a config-change request. */
+  flow?: FlowName;
+}
+
+/** A task the controller filed. */
+export interface FiledByController {
+  taskId: string;
+  title: string;
+  type: TaskType;
+  after?: string[];
+}
+
+/** The most model turns one controller run may take; the SDK ends the run with `error_max_turns` after that. */
+export const CONTROLLER_MAX_TURNS = 30;
+
 export interface ControllerSession {
   keys: string[];
   requestedBy: string;
@@ -101,6 +133,8 @@ export interface ControllerSession {
   updates: string[];
   resumes: Map<string, ResumeRequest>;
   stops: Map<string, StopRequest>;
+  /** Tasks to file, in call order (`file_task`). */
+  files: FileRequest[];
 }
 
 /** The `controller` artifact. */
@@ -108,6 +142,10 @@ export interface ControllerArtifact {
   /** `ask`: the agent needs an answer; nothing it recorded was carried out. */
   outcome: 'done' | 'ask';
   reply: string;
+  /** The workflow that runs in this thread after the recorded actions; optional so that older artifacts still read. */
+  then?: RequestType;
+  /** The tasks `file_task` created (empty on ask); optional so that older artifacts still read. */
+  filed?: FiledByController[];
   updates: string[];
   resumes: ResumeRequest[];
   /** Runs stopped (FAC-28); optional so that older artifacts still read. */
@@ -115,11 +153,32 @@ export interface ControllerArtifact {
   costUsd: number;
 }
 
-export const controllerSchema = z.object({
-  outcome: z.enum(['done', 'ask']),
-  reply: z.string().trim().min(1),
-  keys: z.array(z.string()).optional().describe('With outcome ask only: the exact task keys the question proposes to act on.'),
-});
+/** The request types that may follow the controller in a thread run: every type of the project but `controller`. */
+export function followOnTypesFor(isFactory: boolean): [RequestType, ...RequestType[]] {
+  return requestTypesFor(isFactory).filter((t) => t !== 'controller') as [RequestType, ...RequestType[]];
+}
+
+/** The controller's output schema in a project. */
+export function controllerSchemaFor(isFactory: boolean) {
+  return z.object({
+    outcome: z.enum(['done', 'ask']),
+    reply: z.string().trim().min(1),
+    keys: z.array(z.string()).optional().describe('With outcome ask only: the exact task keys the question proposes to act on.'),
+    then: z.enum(followOnTypesFor(isFactory)).optional().describe('With outcome done only: the workflow that runs in this thread after your recorded actions.'),
+  });
+}
+export const controllerSchema = controllerSchemaFor(true);
+
+/** The prompt rules of the request types that exist only in the factory's own project (FACTORY_DEBUG_SPEC.md §3). */
+export const FACTORY_TYPES_TEXT = `- \`debug\` (this project only): the request asks to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to a thread, or "this thread"): a failed run, a wrong answer, a stuck task, unexpected behaviour. A question about the factory's code that does not concern a specific interaction is \`question\`; a request to change how the factory behaves is new work to file; a request to re-run or operate a filed task is yours.`;
+
+/** The prompt rule of the request type that exists only outside the factory's own project. */
+export const PRODUCT_TYPES_TEXT = `- \`product-debug\`: the request asks to debug, diagnose or find the cause of a problem in the product (a bug, an error, unexpected behaviour, a failing flow). A question about how something works is \`question\`; a request to change or fix something is new work to file; a request to operate a filed task is yours.`;
+
+/** The `{{projectTypes}}` prompt value: the rule of the project's own debug type (a line), by project kind. */
+export function projectTypesText(isFactory: boolean): string {
+  return `${isFactory ? FACTORY_TYPES_TEXT : PRODUCT_TYPES_TEXT}\n`;
+}
 
 type ToolResult = { content: { type: 'text'; text: string }[]; isError?: true };
 const ok = (text: string): ToolResult => ({ content: [{ type: 'text', text }] });
@@ -153,20 +212,22 @@ function decided(task: Task, decision: ControllerDecision | undefined): Task {
  * judge would have decided is missing or contradicts itself, or the run would pass over a plan or a
  * sign-off that does not exist. Empty when it can start.
  */
-export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean): Promise<string[]> {
+export async function decisionProblems(task: Task, step: string, work: WorkDir, hasTestCommand: boolean, project: string | { name: string } = FACTORY_PROJECT): Promise<string[]> {
   if (task.flow === undefined) return [`decision.flow is missing: the task has no recorded flow (${FLOW_NAMES.join(', ')})`];
   const flow = task.flow;
   const steps = FLOWS[flow];
+  if (flow === 'config-change' && !isFactoryProject(project)) return ['config-change exists only in anthill-factory'];
   if (!steps.includes(step)) return [`${JSON.stringify(step)} is not a step of the ${flow} flow; valid steps: ${steps.join(', ')}`];
   if (flow === 'investigate' || flow === 'revision') return [];
 
   const problems: string[] = [];
-  if (task.sketch === undefined) problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
+  if (task.sketch === undefined && flow !== 'config-change') problems.push(`decision.sketch is missing: the task has none recorded (${SKETCH_PLANS.join(', ')})`);
   if (task.acceptance.length === 0) problems.push('decision.criteria is missing: the task has no acceptance criteria');
   else {
     const refused = autoOverride(task.acceptance, hasTestCommand);
     if (refused !== undefined) problems.push(`the acceptance criteria cannot be used: ${refused}`);
   }
+  if (flow === 'config-change') return problems;
 
   if (flow === 'one-shot') {
     if (task.sketch !== undefined && task.sketch !== 'none') problems.push(`one-shot makes no mock-ups but sketch is ${task.sketch}: give decision.sketch none, or use solution`);
@@ -198,6 +259,31 @@ export interface ControllerOptions {
   shutdown?: () => Promise<void>;
   /** Lists and ends interactive sessions; absent outside the Slack listener, where the session tools refuse. */
   sessions?: SessionControl;
+  /** Imports one GitHub issue of the project by number, bypassing the label check (FAC-11); absent outside the Slack listener. */
+  importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
+  /** Reads one GitHub issue of the project's repository for `read_github_issue`; default `getIssue`. Tests pass a fake. */
+  readIssue?: (repo: string, number: number) => Promise<GithubIssue>;
+  /** The PR review gate's GitHub port (FAC-32); default the GitHub CLI. Tests pass a fake. */
+  prReview?: PrReviewGitHub;
+}
+
+/** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
+export function parsePullRequestRef(raw: string, repo: string): string | { error: string } {
+  const m = /^(?:https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/|#?)(\d+)\/?$/i.exec(raw.trim());
+  if (m === null) return { error: `not a pull request: ${raw} (expected 7, #7 or a pull request URL)` };
+  if (m[1] !== undefined && m[1].toLowerCase() !== repo.toLowerCase()) return { error: `${m[1]} is not this project's repository (${repo})` };
+  return m[2] ?? '';
+}
+
+/** The issue number `raw` names in `repo` (`7`, `#7`, `owner/repo#7` or an issue URL), or the error text. Pure. */
+export function parseIssueRef(raw: string, repo: string): number | { error: string } {
+  const text = raw.trim();
+  const m = /^(?:https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/|([^/\s#]+\/[^/\s#]+)#|#?)(\d+)\/?$/i.exec(text);
+  if (m === null) return { error: `not a GitHub issue: ${raw} (expected 7, #7, owner/repo#7 or an issue URL)` };
+  const named = m[1] ?? m[2];
+  if (named !== undefined && named.toLowerCase() !== repo.toLowerCase()) return { error: `${named} is not this project's repository (${repo})` };
+  const n = Number(m[3]);
+  return n >= 1 ? n : { error: `not a GitHub issue: ${raw}` };
 }
 
 /** Why the session tools and the `session` step refuse outside the Slack listener. */
@@ -222,7 +308,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The ten tools of the controller agent: `get_task`, `list_tasks`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
+/** The nineteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -395,18 +481,19 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
           problems.push(`decision is missing: the judge ${task.auto === false ? 'turned this task down' : 'has not judged this task'}, so going past it needs a decision with a reason`);
         }
         if (validating && result.flow !== 'revision') problems.push(`${task.id} is validation: only the revision flow can run on it; give decision.flow revision`);
-        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined)));
+        problems.push(...(await decisionProblems(result, step, work, ctx.project.commands.test !== undefined, ctx.project)));
       }
 
       const earlier: EarlierCode | undefined = validating ? undefined : await earlierCode(home, ctx.project, task);
       const steps = FLOWS[flowOf(result)];
-      const needsCode = steps.includes('implement') && steps.indexOf(step) > steps.indexOf('implement');
+      const implementer = implementerOf(flowOf(result));
+      const needsCode = steps.includes(implementer) && steps.indexOf(step) > steps.indexOf(implementer);
       if (validating) {
         if (code !== undefined) problems.push('code does not apply to a task in validation: the revision starts from the pull request branch');
       } else if (earlier === undefined) {
         if (code === 'continue') problems.push('there is no earlier code to continue from');
         else if (needsCode) problems.push(`there is no earlier code to run ${step} on: start at prepare`);
-      } else if (code === undefined && steps.includes('implement')) {
+      } else if (code === undefined && steps.includes(implementer)) {
         problems.push(`code is missing: run ${earlier.run} left ${earlier.commits} commit(s); say fresh or continue`);
       } else if (code === 'fresh' && needsCode) {
         problems.push(`${step} needs code to work on: use code continue, or start at prepare`);
@@ -529,6 +616,49 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const importGithubIssue = tool(
+    'import_github_issue',
+    "Imports one GitHub issue of this project's repository into the factory, the same way the scheduled importer does, but without checking the auto-import label. Opens a thread for it, files and dispatches the task, then labels and comments on the issue. Input: the issue number, #number, owner/repo#number or the issue URL.",
+    { issue: z.string() },
+    async (args: { issue: string }) => {
+      if (options.importIssue === undefined) return fail('GitHub issue import is not configured for this factory');
+      const number = parseIssueRef(args.issue, ctx.project.repo);
+      if (typeof number !== 'number') return fail(number.error);
+      const ref = `${ctx.project.repo}#${number}`;
+      const result = await options.importIssue(ctx.project.name, number);
+      switch (result.kind) {
+        case 'imported':
+          return ok(
+            `Imported ${ref} as task ${result.taskId} (${result.outcome}); its thread is open in the project channel.${result.errors.length > 0 ? ` Problems: ${result.errors.join('; ')}` : ''}`,
+          );
+        case 'existing':
+          return ok(`${ref} is already task ${result.taskId}; nothing imported.`);
+        case 'skipped':
+          return ok(`${ref} was not imported: ${result.reason}.`);
+        case 'failed':
+          return fail(result.error);
+      }
+    },
+  );
+
+  const reviewPullRequestTool = tool(
+    'review_pull_request',
+    "Runs the deterministic PR review gate on one pull request of this project's repository: if the project's auto-merge rules allow it, it is approved and squash-merged; otherwise it is left untouched. No judgement is involved. Input: the pull request number, #number or the pull request URL. Call it only when a person asks to review, auto-merge or merge a pull request.",
+    { pr: z.string() },
+    async (args: { pr: string }) => {
+      const ref = parsePullRequestRef(args.pr, ctx.project.repo);
+      if (typeof ref !== 'string') return fail(ref.error);
+      let result;
+      try {
+        result = await reviewPullRequest(options.prReview ?? createPrReviewGitHub(), ctx.project, ref);
+      } catch (err) {
+        return fail(`could not review ${ref}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      session.updates.push(`pull request ${result.url ?? ref}: ${result.outcome}${result.reasons.length > 0 ? ` — ${result.reasons.join('; ')}` : ''}`);
+      return ok(JSON.stringify(result));
+    },
+  );
+
   const shutdownFactory = tool(
     'shutdown_factory',
     'Asks the person to confirm shutting down the whole factory watch process. It posts an "are you sure" message and shuts nothing down; the harness checks the reply itself. Call it only when the person asks to shut down or stop the whole factory.',
@@ -591,35 +721,214 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, updateTask, resumeTask, stopTask, closeTask, reopenTask, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
+
+  const cut = (text: string, max = 8000): string => (text.length > max ? `…${text.slice(-max)}` : text);
+  const NAME = /^[a-z0-9-]+$/;
+
+  const listRuns = tool(
+    'list_runs',
+    'Lists the ongoing work of this project: each task with a run in flight (key, run number, the last step finished, when the run started) and each waiting task (what it waits for from a person). Read-only.',
+    {},
+    async () => {
+      const home = ctx.factory.home;
+      const running: { key: string; run: number; step?: string; startedAt?: string }[] = [];
+      const waiting: { key: string; waitingAt: string; waitingFor: string }[] = [];
+      for (const task of (await ctx.tasks.list()).filter((t) => t.project === ctx.project.name)) {
+        if (await isRunLive(home, task.id)) {
+          const [n] = await runNumbers(home, task.id);
+          if (n === undefined) {
+            running.push({ key: task.id, run: 0 });
+            continue;
+          }
+          const dir = join(home, 'runs', task.id, String(n));
+          const timeline = existsSync(dir) ? await (await openRunDir(dir)).timeline().catch(() => []) : [];
+          const first = timeline[0];
+          const last = timeline[timeline.length - 1];
+          running.push({ key: task.id, run: n, ...(last !== undefined ? { step: last.step } : {}), ...(first !== undefined ? { startedAt: first.startedAt } : {}) });
+        } else if (task.status === 'waiting') {
+          const suspended = await readSuspended(createWorkDir(home, task.id)).catch(() => undefined);
+          if (suspended !== undefined) waiting.push({ key: task.id, waitingAt: suspended.step, waitingFor: suspended.waitingFor });
+        }
+      }
+      return ok(JSON.stringify({ running, waiting }, null, 2));
+    },
+  );
+
+  const readRun = tool(
+    'read_run',
+    'Reads one run of a task: the timeline, the artifact names, how it ended and the tail of its report (latest run unless `run` is given). With `artifact` a name: that artifact as JSON. With `artifact` `transcript:<step>`: the last 40 lines of that step\'s agent transcript. Each read is cut to 8000 characters. Read-only.',
+    {
+      key: z.string().describe('The task key, for example FAC-12.'),
+      run: z.number().int().positive().optional().describe('The run number; default the latest.'),
+      artifact: z.string().optional().describe('An artifact name, or transcript:<step>.'),
+    },
+    async (args) => {
+      const found = await lookup(args.key);
+      if ('error' in found) return fail(found.error);
+      const home = ctx.factory.home;
+      const numbers = await runNumbers(home, found.task.id);
+      const n = args.run ?? numbers[0];
+      if (n === undefined || !numbers.includes(n)) return fail(`${found.task.id} has no run${args.run !== undefined ? ` ${args.run}` : ''}`);
+      const dir = join(home, 'runs', found.task.id, String(n));
+      const run = await openRunDir(dir);
+      if (args.artifact !== undefined) {
+        const transcript = args.artifact.startsWith('transcript:') ? args.artifact.slice('transcript:'.length) : undefined;
+        const name = transcript ?? args.artifact;
+        if (!NAME.test(name)) return fail(`not an artifact name: ${args.artifact} (lowercase letters, digits and dashes)`);
+        if (transcript !== undefined) {
+          const file = run.transcriptPath(name);
+          if (!existsSync(file)) return fail(`no transcript for step ${name} in run ${n}`);
+          return ok(cut((await readFile(file, 'utf8')).trimEnd().split('\n').slice(-40).join('\n')));
+        }
+        if (!(await run.has(name))) return fail(`no artifact ${name} in run ${n}`);
+        return ok(cut(JSON.stringify(await run.read(name), null, 2)));
+      }
+      const names = (await readdir(dir)).filter((f) => f.endsWith('.json') && f !== 'run.json').map((f) => f.slice(0, -'.json'.length));
+      const report = existsSync(run.reportPath) ? (await readFile(run.reportPath, 'utf8')).slice(-4000) : undefined;
+      const ending = (await run.has('ending')) ? await run.read('ending') : undefined;
+      const timeline = (await run.timeline()).map((e) => ({ step: e.step, result: e.result.kind, startedAt: e.startedAt, ms: e.ms }));
+      return ok(cut(JSON.stringify({ key: found.task.id, run: n, timeline, artifacts: names, ...(ending === undefined ? {} : { ending }), ...(report === undefined ? {} : { report }) }, null, 2)));
+    },
+  );
+
+  const readTaskLog = tool(
+    'read_task_log',
+    "Reads a task's full log (the factory's application log for it), the last `lines` lines (default 100). Read-only.",
+    { key: z.string().describe('The task key, for example FAC-12.'), lines: z.number().int().positive().optional().describe('How many lines; default 100.') },
+    async (args) => {
+      const found = await lookup(args.key);
+      if ('error' in found) return fail(found.error);
+      return ok(cut(found.task.log.slice(-(args.lines ?? 100)).join('\n')));
+    },
+  );
+
+  const readGithubIssue = tool(
+    'read_github_issue',
+    "Reads one GitHub issue of this project's repository (number, #number, owner/repo#number or URL): title, state, labels, url and body. It imports nothing; use import_github_issue for that. Read-only.",
+    { issue: z.string() },
+    async (args: { issue: string }) => {
+      const number = parseIssueRef(args.issue, ctx.project.repo);
+      if (typeof number !== 'number') return fail(number.error);
+      try {
+        const issue = await (options.readIssue ?? getIssue)(ctx.project.repo, number);
+        return ok(JSON.stringify({ number: issue.number, title: issue.title, state: issue.state, labels: issue.labels, url: issue.url, body: cut(issue.body) }, null, 2));
+      } catch (err) {
+        return fail(`could not read ${ctx.project.repo}#${number}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  );
+
+  const listFeedback = tool(
+    'list_feedback',
+    'Lists the feedback reports (/feedback) waiting in the factory home, newest first: name, creation time, project, user and a message summary. Archived reports are left out. Read-only.',
+    {},
+    async () => {
+      const all = await listFeedbackReports(ctx.factory.home);
+      return ok(JSON.stringify({ total: all.length, reports: all.slice(0, 50) }, null, 2));
+    },
+  );
+
+  const readFeedback = tool(
+    'read_feedback',
+    'Reads one feedback report by name (from list_feedback), archived ones too: its message, the Slack thread and the report details. To file it as a task, call file_task afterwards. Read-only.',
+    { name: z.string().describe('The report folder name from list_feedback.') },
+    async (args: { name: string }) => {
+      const read = await readFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in read) return fail(read.error);
+      return ok(JSON.stringify({ ...read, message: cut(read.message, 4000), thread: cut(read.thread, 8000) }, null, 2));
+    },
+  );
+
+  const archiveFeedback = tool(
+    'archive_feedback',
+    'Marks a feedback report handled and moves it to feedback/archive/. It takes effect at once and stands; it files nothing (use file_task for that).',
+    { name: z.string().describe('The report folder name from list_feedback.'), reason: z.string().optional().describe('Why it is handled, for example the task it was filed as.') },
+    async (args: { name: string; reason?: string }) => {
+      const moved = await archiveFeedbackReport(ctx.factory.home, args.name);
+      if ('error' in moved) return fail(moved.error);
+      session.updates.push(`feedback ${args.name}: archived`);
+      return ok(`${args.name}: archived as feedback/archive/${moved.archivedAs}`);
+    },
+  );
+
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
 }
 
-/** The controller's agent call: its tools, its output schema and the prompt vars. */
-export function buildControllerCall(
+/**
+ * The `file_task` tool (controller only): records a task to file once the agent finishes with outcome
+ * done. Refuses when the mention already has a task, so a re-run of it cannot file twice.
+ */
+export function fileTaskTool(ctx: RunContext, session: ControllerSession, sourceTs: string): SdkTool {
+  return tool(
+    'file_task',
+    'Records a new task to file (status new, started by the factory after you finish with done). One call per request of the person. `after` lists the 0-based indexes of earlier file_task calls of this mention that must finish first. Nothing is created before you finish with outcome done.',
+    {
+      title: z.string().describe('A short title.'),
+      type: z.enum(TASK_TYPES),
+      description: z.string().describe('What is wanted, complete and in the person\'s terms.'),
+      after: z.array(z.number().int().nonnegative()).optional().describe('Indexes of earlier file_task calls to wait for.'),
+      ...(isFactoryProject(ctx.project)
+        ? { flow: z.enum(['config-change']).optional().describe('Only for a request to reconfigure a project (its projects/<name>.yml): config-change.') }
+        : {}),
+    },
+    async (input) => {
+      const args = input as typeof input & { flow?: 'config-change' };
+      const title = args.title.trim();
+      if (title === '') return fail('nothing recorded: the title is empty');
+      if (args.description.trim() === '') return fail('nothing recorded: the description is empty');
+      const bad = (args.after ?? []).filter((i) => i >= session.files.length);
+      if (bad.length > 0) return fail(`nothing recorded: after ${bad.join(', ')} is not an earlier file_task call (${session.files.length} so far)`);
+      const source = taskSource(ctx.thread, sourceTs);
+      const existing = await ctx.tasks.findBySource(source);
+      if (existing !== undefined) return fail(`nothing recorded: this message already has the task ${existing.id}`);
+      session.files.push({ title, type: args.type, description: args.description, ...(args.flow !== undefined && isFactoryProject(ctx.project) ? { flow: args.flow } : {}), ...(args.after !== undefined && args.after.length > 0 ? { after: args.after } : {}) });
+      return ok(`recorded as request #${session.files.length - 1}; filed when you finish with done`);
+    },
+  ) as unknown as SdkTool;
+}
+
+/** The controller's agent call: read access to the factory's own directories, its tools, its output schema and the prompt vars. */
+export async function buildControllerCall(
   ctx: RunContext,
   session: ControllerSession,
-  input: { message: unknown; thread: unknown; question: string | undefined; keys: string[] },
+  input: { message: unknown; thread: unknown; question: string | undefined; keys: string[]; sourceTs: string },
   options: ControllerOptions = {},
-): AgentCall<z.infer<typeof controllerSchema>> {
+): Promise<AgentCall<z.infer<typeof controllerSchema>>> {
+  const home = ctx.factory.home;
+  const isFactory = isFactoryProject(ctx.project);
+  const existing = await existingTasksOf(home, ctx.tasks, ctx.thread);
   return {
     step: 'controller',
-    access: 'none',
-    tools: createControllerTools(ctx, session, options),
-    schema: controllerSchema,
+    access: 'read',
+    cwd: join(home, 'runs'),
+    readRoots: ['tasks', 'work', 'watch'].map((name) => join(home, name)).filter((dir) => existsSync(dir)),
+    maxTurns: CONTROLLER_MAX_TURNS,
+    tools: [...createControllerTools(ctx, session, options), fileTaskTool(ctx, session, input.sourceTs)],
+    schema: controllerSchemaFor(isFactory),
     vars: {
       ...projectVars(ctx.project),
       message: dataBlock('message', JSON.stringify(input.message, null, 2)),
       thread: dataBlock('thread', JSON.stringify(input.thread, null, 2)),
+      tasks: dataBlock('tasks', JSON.stringify(existing, null, 2)),
       question: input.question === undefined ? 'None.' : dataBlock('question', input.question),
       keys: input.keys.join(', '),
-      flows: flowsText(),
+      flows: flowsText(isFactory),
+      configRule: configRuleText(isFactory),
+      projectTypes: projectTypesText(isFactory),
     },
   };
 }
 
+/** The controller prompt's rule for a request to reconfigure a project. */
+export function configRuleText(isFactory: boolean): string {
+  return isFactory
+    ? 'A request to reconfigure a project (a setting of its `projects/<name>.yml`: commands, limits, protected paths, tests, pr-watch, github-issues, debug) is new work: `file_task` with `flow: config-change`, and name the project in the description.'
+    : "A request to change this project's factory configuration is filed in the anthill-factory channel: say so in `reply`, file nothing.";
+}
+
 /** The flows and their steps, one line each, for the prompt. */
-function flowsText(): string {
-  return FLOW_NAMES.map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
+export function flowsText(isFactory: boolean): string {
+  return flowsFor(isFactory).map((name) => `- ${name}: ${FLOWS[name].join(', ')}`).join('\n');
 }
 
 /** Carries out one recorded run request: the decision on the task, then the order for its next run. */
@@ -686,25 +995,60 @@ export function resumeLines(resume: ResumeRequest): string[] {
   return lines;
 }
 
+/** Carries out the recorded `file_task` requests: one task each (status new), `after` mapped to the created ids. */
+export async function applyFile(ctx: RunContext, requests: readonly FileRequest[], requestedBy: string, sourceTs: string): Promise<FiledByController[]> {
+  const source = taskSource(ctx.thread, sourceTs);
+  const filed: FiledByController[] = [];
+  for (const request of requests) {
+    const after = (request.after ?? []).map((i) => filed[i]?.taskId).filter((id): id is string => id !== undefined);
+    const task = await ctx.tasks.create({
+      title: request.title,
+      type: request.type,
+      project: ctx.project.name,
+      source,
+      description: request.description,
+      ...(request.flow !== undefined ? { flow: request.flow } : {}),
+      ...(after.length > 0 ? { after } : {}),
+    });
+    await ctx.tasks.appendLog(task.id, `filed by controller, asked by ${requestedBy}${after.length > 0 ? `; after ${after.join(', ')}` : ''}`);
+    filed.push({ taskId: task.id, title: task.title, type: task.type, ...(after.length > 0 ? { after } : {}) });
+  }
+  return filed;
+}
+
 /**
- * The `controller` step: an agent whose only tools are `get_task`, `list_tasks`, `update_task`,
- * `resume_task`, `stop_task`, `close_task` and `reopen_task` reports on and operates filed tasks for a person. `resume_task` validates and records; once the agent has finished
- * with outcome `done` the step applies each decision and writes each order, and the thread pipeline
- * starts the runs. With outcome `ask` nothing recorded is carried out and the question is kept, so
- * that the answer in the thread comes back here (FACTORY_SPEC §4.2).
+ * The `controller` step (FACTORY_SPEC §4.2): the single entry point of every mention. A Sonnet agent
+ * with read tools (`get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`
+ * and `Read`/`Glob`/`Grep` on the factory's own directories) and recording tools (`file_task`,
+ * `resume_task`, `stop_task`, plus `update_task`, `close_task`, `reopen_task`) handles the request in
+ * up to `CONTROLLER_MAX_TURNS` turns. Once it has finished with outcome `done` the step applies what it
+ * recorded (stops, files, resumes); the thread pipeline starts the tasks. With outcome `ask` nothing
+ * recorded is carried out and the question is kept, so that the answer in the thread comes back here.
+ * `then` names the workflow that runs in the thread afterwards. A trigger rule's workflow or an empty
+ * thread skips the agent.
  */
 export function createControllerStep(options: ControllerOptions = {}): Step {
   return {
   name: 'controller',
   async run(ctx: RunContext): Promise<StepResult> {
     const thread = await ctx.run.read<ThreadArtifact>('thread');
+    const skipped = async (then: RequestType, reply: string): Promise<StepResult> => {
+      const artifact: ControllerArtifact = { outcome: 'done', reply, then, filed: [], updates: [], resumes: [], stops: [], costUsd: 0 };
+      await clearQuestion(ctx.factory.home, ctx.thread);
+      ctx.requestType = then;
+      await ctx.run.write('controller', artifact);
+      return { kind: 'continue' };
+    };
+    if (ctx.workflow !== undefined && ctx.workflow !== 'controller') return skipped(ctx.workflow, 'trigger rule');
+    if (thread.messages.length === 0) return skipped(DEFAULT_REQUEST_TYPE, 'empty thread');
     const message = triggerMessage(thread.messages, ctx.mentionTs);
     if (message === undefined) return { kind: 'stop', reason: 'nothing to act on' };
     const asked = await readQuestion(ctx.factory.home, ctx.thread);
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
-    const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map(), stops: new Map() };
+    const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map(), stops: new Map(), files: [] };
 
-    const called = await callAgent(ctx, buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys }, options));
+    const call = await buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys, sourceTs: message.ts }, options);
+    const called = await callAgent(ctx, call);
     if (!called.ok) {
       const result = called.result;
       if (result.kind === 'abort' && session.updates.length > 0) {
@@ -716,7 +1060,9 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
     const { outcome, reply } = called.output;
     const resumes = outcome === 'ask' ? [] : [...session.resumes.values()];
     const stops = outcome === 'ask' ? [] : [...session.stops.values()];
+    const files = outcome === 'ask' ? [] : session.files;
     for (const stop of stops) await applyStop(ctx, stop);
+    const filed = await applyFile(ctx, files, message.user, message.ts);
     for (const resume of resumes) await applyResume(ctx, resume);
     if (outcome === 'ask') {
       const proposed: string[] = [];
@@ -725,10 +1071,11 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
         if ('task' in found) proposed.push(found.task.id.toUpperCase());
       }
       await writeQuestion(ctx.factory.home, ctx.thread, { question: reply, keys: [...new Set([...keys, ...proposed])] });
-    }
-    else await clearQuestion(ctx.factory.home, ctx.thread);
+    } else await clearQuestion(ctx.factory.home, ctx.thread);
 
-    const artifact: ControllerArtifact = { outcome, reply, updates: session.updates, resumes, stops, costUsd: called.costUsd };
+    const then = outcome === 'done' ? called.output.then : undefined;
+    ctx.requestType = then ?? 'controller';
+    const artifact: ControllerArtifact = { outcome, reply, ...(then !== undefined ? { then } : {}), filed, updates: session.updates, resumes, stops, costUsd: called.costUsd };
     await ctx.run.write('controller', artifact);
     return { kind: 'continue' };
   },
@@ -737,6 +1084,12 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
 
 export const controllerStep: Step = createControllerStep();
 
+/** The thread message listing the tasks a thread pipeline filed. */
+export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title' | 'after'>[]): string {
+  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}${task.after !== undefined && task.after.length > 0 ? ` — after ${task.after.join(', ')}` : ''}`);
+  return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
+}
+
 /** The thread message for a controller run: the reply, each change, each run started. */
 export function controllerMessage(artifact: ControllerArtifact, current: { channel: string; threadTs: string }): string {
   const lines: string[] = [artifact.reply.trim()];
@@ -744,6 +1097,7 @@ export function controllerMessage(artifact: ControllerArtifact, current: { chann
   for (const stop of artifact.stops ?? []) {
     lines.push(`- Stopping ${stop.taskId}: its run ends at the current step; it stays blocked until a controller request resumes it`);
   }
+  if ((artifact.filed ?? []).length > 0) lines.push(filedMessage(artifact.filed!.map((f) => ({ id: f.taskId, type: f.type, title: f.title, ...(f.after !== undefined ? { after: f.after } : {}) }))));
   for (const resume of artifact.resumes) {
     lines.push(...resumeLines(resume));
     if (elsewhere(resume, current)) lines.push(`  - Replies will appear in its own thread (${resume.thread.threadTs})`);
