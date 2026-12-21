@@ -23,7 +23,8 @@ export interface RewindRecord {
 export interface ReportInput {
   task: Task;
   gates: GateResult[];
-  prove: ProveArtifact;
+  /** Absent in a flow without a prove step (config-change). */
+  prove?: ProveArtifact;
   review: ReviewArtifact;
   rewinds: RewindRecord[];
   /** Link to the Slack thread the task came from. */
@@ -109,6 +110,9 @@ export function flakyBaselineLine(command: { name: string; command: string }): s
 export const PROOF_NOT_APPLICABLE =
   'Not applicable: the change is made only of test files, so there is no production change whose absence could turn its tests red. The review is the check on these tests.';
 
+/** The report's red/green text in a flow without a prove step. */
+export const PROOF_NO_STEP = 'Not applicable: this flow (config-change) has no prove step.';
+
 /** Renders `report.md`: the pull request body and the task's evidence. Pure. */
 export function renderReport(input: ReportInput): string {
   const { task, gates, prove, review, rewinds, threadLink } = input;
@@ -183,7 +187,9 @@ export function renderReport(input: ReportInput): string {
   out.push('');
 
   out.push('## Red/green proof', '');
-  if (!prove.ran && prove.reason === PROVE_TEST_ONLY) {
+  if (prove === undefined) {
+    out.push(PROOF_NO_STEP);
+  } else if (!prove.ran && prove.reason === PROVE_TEST_ONLY) {
     out.push(PROOF_NOT_APPLICABLE);
   } else if (!prove.ran) {
     out.push(`Not run${prove.tail ? ` (${oneLine(prove.tail)})` : ''}.`);
