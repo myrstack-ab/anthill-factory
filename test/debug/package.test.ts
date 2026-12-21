@@ -70,7 +70,7 @@ describe('threadFromLink', () => {
   });
 });
 
-describe('buildDebugPackage (FACTORY_DEBUG_SPEC.md §4.3)', () => {
+describe('buildDebugPackage (docs/specs/factory-debug.md §4.3)', () => {
   it('holds the request, every message, every data file of the thread and its thread runs, and the commits; never its own run', async () => {
     const out = join(fx.root, 'pkg');
     const pkg = await buildDebugPackage({
