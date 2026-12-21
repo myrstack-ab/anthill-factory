@@ -23,7 +23,7 @@ describe('log file', () => {
     await removeTmpDir(home);
   });
 
-  it('appends info and error lines unchanged, in order, without console output', async () => {
+  it('appends info lines unchanged and error lines with an ERROR marker, in order, without console output', async () => {
     const seen: unknown[] = [];
     const { log: l, error: e } = console;
     console.log = (...a: unknown[]) => void seen.push(a);
@@ -38,7 +38,7 @@ describe('log file', () => {
     }
     assert.deepEqual(seen, []);
     assert.equal(logFilePath(home), join(home, 'logs', 'factory.log'));
-    assert.equal(await readFile(logFilePath(home), 'utf8'), `${NOW.toISOString()} mention C1/1 hello\n${NOW.toISOString()} task run failed: x\n`);
+    assert.equal(await readFile(logFilePath(home), 'utf8'), `${NOW.toISOString()} mention C1/1 hello\n${NOW.toISOString()} ERROR task run failed: x\n`);
   });
 
   it('moves the existing log into the archive with a timestamp and begins a fresh one', async () => {

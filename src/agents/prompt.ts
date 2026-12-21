@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { DEFAULT_FLOW, isMcpWorkflow } from '../types.js';
+import type { AgentUsage } from '../metrics.js';
 import type { AgentAccess, AgentActivity, AgentStepName, FlowName, McpWorkflow, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 export { AGENT_STEPS } from '../types.js';
@@ -14,7 +15,7 @@ export type { AgentStepName } from '../types.js';
  * (FACTORY_SPEC §9.1). Each is `src/prompts/<name>.md`; its `# System` section is not sent, since
  * the call keeps the step's own system prompt.
  */
-export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup'] as const;
+export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup', 'overseer-compact', 'overseer-journal'] as const;
 export type FollowupPromptName = (typeof FOLLOWUP_PROMPTS)[number];
 
 /** The name of a prompt file under `src/prompts/`. */
@@ -185,6 +186,8 @@ export interface AgentCall<T> {
    * text alone; otherwise the rendered prompt followed by this text.
    */
   retry?: string;
+  /** Called after each attempt with what it used, next to the metrics record (FAC-47). */
+  onAttempt?: (usage: AgentUsage) => void;
 }
 
 export type AgentCallResult<T> =
@@ -226,7 +229,10 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
     model: (overrides?.models as Partial<Record<AgentStepName, string>> | undefined)?.[call.step] ?? call.model ?? stepModel(ctx.factory, call.step),
     ...(overrides?.stepTimeoutMinutes !== undefined ? { timeoutMs: Math.round(overrides.stepTimeoutMinutes * 60_000) } : {}),
     transcriptPath: ctx.run.transcriptPath(call.as ?? call.step),
-    onAttempt: (usage) => ctx.metrics?.recordAgent(call.as ?? call.step, usage),
+    onAttempt: (usage) => {
+      ctx.metrics?.recordAgent(call.as ?? call.step, usage);
+      call.onAttempt?.(usage);
+    },
     ...(call.session !== undefined ? { session: call.session } : {}),
   });
   switch (result.kind) {

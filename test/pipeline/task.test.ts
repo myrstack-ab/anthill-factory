@@ -17,6 +17,8 @@ import { flakyBaselineLine, PROOF_NOT_APPLICABLE } from '../../src/report.js';
 import { openRunDir } from '../../src/runs/rundir.js';
 import type { TimelineEntry } from '../../src/runs/rundir.js';
 import type { GatesArtifact } from '../../src/steps/gates.js';
+import { createBus } from '../../src/bus.js';
+import type { BusEvents, FactoryBus, JobFailedEvent } from '../../src/bus.js';
 import type { ImplementArtifact } from '../../src/steps/implement.js';
 import type { JudgeArtifact } from '../../src/steps/judge.js';
 import { createPrepareStep } from '../../src/steps/prepare.js';
@@ -112,6 +114,8 @@ interface FlowOptions {
   steps?: (steps: Step[]) => void;
   /** The factory commit the runs record. */
   factoryCommit?: () => Promise<string | null>;
+  /** The message bus the pipelines publish failures on (FAC-47). */
+  bus?: FactoryBus;
 }
 
 /**
@@ -125,7 +129,7 @@ async function drive(label: string, script: (agents: ScriptedAgents) => void, op
   const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
   script(agents);
   const project = typeof options.project === 'function' ? options.project(fx) : options.project;
-  const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), ...(options.factoryCommit !== undefined ? { factoryCommit: options.factoryCommit } : {}) });
+  const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), ...(options.factoryCommit !== undefined ? { factoryCommit: options.factoryCommit } : {}), ...(options.bus !== undefined ? { bus: options.bus } : {}) });
   options.steps?.(pipeline.taskPipeline.steps);
   const result = await pipeline.run(THREAD);
   assert.deepEqual(result.filed, ['FAC-1'], `the thread files one task (ending: ${JSON.stringify(result.ending)})`);
@@ -2175,5 +2179,83 @@ describe('intent and ideation in the flows (FAC-39)', () => {
     assert.equal(third.ending.step, 'plan-sign-off');
     assert.equal(r.agents.callsTo('plan').length, 1);
     assert.ok((dataBlocks(r.agents.callsTo('plan')[0]!.prompt, 'task')[0] ?? '').includes('Intent:\nINTERVIEWED-INTENT'));
+  });
+});
+
+describe('failure events on the bus (FAC-47)', () => {
+  function watched(): { bus: FactoryBus; events: JobFailedEvent[] } {
+    const bus = createBus<BusEvents>({ log: () => {} });
+    const events: JobFailedEvent[] = [];
+    bus.subscribe('job.failed', (e) => void events.push(e));
+    return { bus, events };
+  }
+
+  it('a failed check ends aborted: one event with cause aborted', async () => {
+    const { bus, events } = watched();
+    const flow = await drive(
+      'bus-aborted',
+      (agents) => agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'error', message: 'agent output failed validation twice: x' }),
+      { bus },
+    );
+    assert.equal(events.length, 1);
+    const e = at(events, 0);
+    assert.equal(e.taskId, 'FAC-1');
+    assert.equal(e.project, 'fake');
+    assert.equal(e.thread.channel, THREAD.channel);
+    assert.equal(e.ending.kind, 'aborted');
+    assert.equal(e.cause, 'aborted');
+    assert.equal(e.runDir, flow.run.runDir);
+    assert.equal(e.status, 'blocked');
+  });
+
+  it('a throwing step is an exception', async () => {
+    const { bus, events } = watched();
+    await drive('bus-exception', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()), {
+      bus,
+      steps: (steps) => {
+        steps.splice(steps.findIndex((step) => step.name === 'prepare') + 1, 0, {
+          name: 'boom',
+          async run() {
+            throw new Error('kaboom');
+          },
+        });
+      },
+    });
+    assert.deepEqual(events.map((e) => [e.cause, e.harnessError, e.ending.step]), [['exception', true, 'boom']]);
+  });
+
+  it('an agent that gives up is an agent-abort', async () => {
+    const { bus, events } = watched();
+    await drive('bus-agent-abort', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', { kind: 'abort', reason: 'cannot do this' }), { bus });
+    assert.deepEqual(events.map((e) => [e.cause, e.ending.step]), [['agent-abort', 'implement']]);
+  });
+
+  it('a refusal by the judge is stopped', async () => {
+    const { bus, events } = watched();
+    await drive('bus-stopped', (agents) => agents.queue('judge', judged(false, [{ method: 'inspect', text: 'x' }], 'Too vague.')), { bus });
+    assert.equal(events.length, 1);
+    assert.equal(at(events, 0).cause, 'stopped');
+    assert.equal(at(events, 0).ending.kind, 'stopped');
+  });
+
+  it('a completed run and a suspended run publish nothing', async () => {
+    const { bus, events } = watched();
+    await drive('bus-completed', (agents) => agents.queue('judge', judged(true)).queue('plan', planned()).queue('implement', implementing(GOOD_CHANGE)).queue('review', reviewed()), { bus });
+    const fx = await fixture('bus-suspended');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const wait: Step = { name: 'sign-off', run: async () => ({ kind: 'suspend', waitingFor: 'approval' }) };
+    const result = await createTaskPipeline({ ...pipelineDeps(fx, scriptedAgents()), bus }, [wait, createPrepareStep({ remote: fx.origin })]).run(task.id, THREAD);
+    assert.equal(result.ending.kind, 'suspended');
+    assert.deepEqual(events, []);
+  });
+
+  it('a subscriber that throws does not change the run', async () => {
+    const bus = createBus<BusEvents>({ log: () => {} });
+    bus.subscribe('job.failed', () => {
+      throw new Error('subscriber broke');
+    });
+    const flow = await drive('bus-throwing-subscriber', (agents) => agents.queue('judge', { kind: 'abort', reason: 'no' }), { bus });
+    assert.equal(flow.run.ending.kind, 'aborted');
   });
 });

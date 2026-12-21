@@ -84,7 +84,7 @@ export function isMcpWorkflow(value: string): value is McpWorkflow {
   return (MCP_WORKFLOWS as readonly string[]).includes(value);
 }
 
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
@@ -314,4 +314,9 @@ export type AgentResult<T> =
 
 export interface AgentRunner {
   run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
+  /**
+   * Compacts the context of a session (FAC-47). Absent on a runner that cannot; `unavailable`
+   * when it tried and could not. The caller then starts a new session.
+   */
+  compact?(req: { sessionId: string; model: string; cwd: string; system: string; transcriptPath: string }): Promise<{ kind: 'ok' } | { kind: 'unavailable'; message: string }>;
 }

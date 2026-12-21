@@ -105,3 +105,8 @@ export function createSessionRunDir(home: string, thread: { channel: string; thr
 export function createThreadRunDir(home: string, ts: string): Promise<RunDir> {
   return openRunDir(join(home, 'runs', 'threads', ts));
 }
+
+/** Opens the run directory of the overseer (FAC-47): `<home>/runs/overseer/`. */
+export function createOverseerRunDir(home: string): Promise<RunDir> {
+  return openRunDir(join(home, 'runs', 'overseer'));
+}

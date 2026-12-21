@@ -46,6 +46,7 @@ models:                # model per agent step
   product-debug: sonnet # optional, default sonnet (the product-debug thread step and its readers; a project's debug.model wins)
   factory-debug: opus  # optional, default opus (the factory-debug thread step and its readers, §4.2; anthill-factory only)
   reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
+  overseer: sonnet     # optional, default sonnet (the overseer that watches failed jobs, §4.8)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 agents:                # optional
   session: cold        # cold | warm | notes | auto; default cold (below)
@@ -54,6 +55,11 @@ agents:                # optional
 dispatch:              # optional: the task dispatcher (§3)
   concurrency-limit: 2 # integer >= 1: task runs at once (default 2); 1 when the project's commands are not parallel-safe
   pending-limit: 5     # integer >= 0: more jobs queued or waiting for input (default 5); ongoing <= concurrency + pending
+overseer:              # optional: the agent that watches failed jobs (§4.8)
+  enabled: true        # default true
+  compact-tokens: 200000 # integer >= 20000: the context size at which it updates its journal and compacts (default 200000)
+  journal-chars: 20000 # integer >= 2000: the journal's longest length before it is summarized (default 20000)
+  channel: C0123ABCD   # optional: Slack channel for its systemic suggestions (default watch.notify; none: in the thread)
 watch:                 # optional: the self-updating run (§14)
   interval-minutes: 5  # how often the upstream is checked (default 5)
   notify: C0123ABCD    # Slack channel for update notices; omit for none
@@ -92,6 +98,12 @@ agent step start a new session in every strategy.
 has no prompt of its own in a run, no transcript and no metrics entry; its
 usage is part of its parent's agent run (§4.4). There is no switch to turn
 the survey off: a flow without it is `one-shot`.
+
+`models.overseer` is the model of the overseer (§4.8), default `sonnet`. The `overseer` block turns it
+off (`enabled: false`), sets the context size that starts compaction (`compact-tokens`, default 200000,
+at least 20000), the journal's length limit in characters (`journal-chars`, default 20000, at least
+2000) and the Slack channel of its systemic suggestions (`channel`, default `watch.notify`). `overseer`
+is also a valid entry of `mcp.<server>.steps`.
 
 `agents.cache-ttl` is the prompt cache lifetime of every agent call, `5m`
 (default) or `1h`, passed to the SDK as `settings: { promptCacheTtl }` (§9.1).

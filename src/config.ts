@@ -25,6 +25,11 @@ export const DEFAULT_SESSION_STRATEGY: SessionStrategy = 'cold';
  */
 export const CACHE_TTLS = ['5m', '1h'] as const;
 export type CacheTtl = (typeof CACHE_TTLS)[number];
+export const DEFAULT_COMPACT_TOKENS = 200_000;
+export const MIN_COMPACT_TOKENS = 20_000;
+export const DEFAULT_JOURNAL_CHARS = 20_000;
+export const MIN_JOURNAL_CHARS = 2_000;
+
 export const DEFAULT_CACHE_TTL: CacheTtl = '5m';
 
 /**
@@ -128,6 +133,8 @@ export const factoryConfigSchema = z
       survey: z.string().min(1).optional(),
       /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
       reader: z.string().min(1).optional(),
+      /** The overseer's model (FAC-47); default `DEFAULT_MODELS.overseer`. */
+      overseer: z.string().min(1).optional(),
     }),
     'dry-run': z.boolean().default(false),
     agents: z
@@ -178,6 +185,18 @@ export const factoryConfigSchema = z
         }),
       )
       .default({}),
+    /** The overseer, an agent that watches failed jobs (FAC-47). */
+    overseer: z
+      .strictObject({
+        enabled: z.boolean().default(true),
+        /** The context size (tokens) at which the overseer updates its journal and compacts. */
+        'compact-tokens': z.number().int().min(MIN_COMPACT_TOKENS).default(DEFAULT_COMPACT_TOKENS),
+        /** The journal's longest length in characters; a longer one is summarized. */
+        'journal-chars': z.number().int().min(MIN_JOURNAL_CHARS).default(DEFAULT_JOURNAL_CHARS),
+        /** The Slack channel for systemic suggestions; default `watch.notify`. */
+        channel: z.string().min(1).optional(),
+      })
+      .optional(),
     web: z
       .strictObject({
         /** The address the web server listens on. */
@@ -199,6 +218,7 @@ export const factoryConfigSchema = z
       watch?: WatchConfig;
       web?: WebConfig;
       mcp?: RemoteMcpServer[];
+      overseer?: OverseerConfig;
     } = {
       home: c.home,
       taskPrefix: c['task-prefix'],
@@ -216,6 +236,14 @@ export const factoryConfigSchema = z
       config.watch = {
         intervalMinutes: c.watch['interval-minutes'],
         ...(c.watch.notify === undefined ? {} : { notify: c.watch.notify }),
+      };
+    }
+    if (c.overseer !== undefined) {
+      config.overseer = {
+        enabled: c.overseer.enabled,
+        compactTokens: c.overseer['compact-tokens'],
+        journalChars: c.overseer['journal-chars'],
+        ...(c.overseer.channel === undefined ? {} : { channel: c.overseer.channel }),
       };
     }
     if (c.web !== undefined) config.web = { host: c.web.host, port: c.web.port };
@@ -263,6 +291,20 @@ export function cacheTtlOf(config: Pick<FactoryConfig, 'agents'>): CacheTtl {
 /** `agents.warm-minutes` of a factory config, default the `WARM_MINUTES` default of its cache lifetime. */
 export function warmMinutesOf(config: Pick<FactoryConfig, 'agents'>): number {
   return config.agents?.warmMinutes ?? WARM_MINUTES[cacheTtlOf(config)].default;
+}
+
+/** The `overseer` section of factory.yml (FAC-47). */
+export interface OverseerConfig {
+  enabled: boolean;
+  compactTokens: number;
+  journalChars: number;
+  /** Slack channel id for systemic suggestions. */
+  channel?: string;
+}
+
+/** The overseer settings of a factory config, with the defaults for an absent `overseer` section. */
+export function overseerSettings(config: Pick<FactoryConfig, 'overseer'>): OverseerConfig {
+  return config.overseer ?? { enabled: true, compactTokens: DEFAULT_COMPACT_TOKENS, journalChars: DEFAULT_JOURNAL_CHARS };
 }
 
 /** The `web` section of factory.yml (see WATCH_SPEC.md). */
@@ -314,6 +356,7 @@ export const DEFAULT_MODELS = {
   reader: 'haiku',
   'factory-debug': 'opus',
   'product-debug': 'sonnet',
+  overseer: 'sonnet',
 } as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */
