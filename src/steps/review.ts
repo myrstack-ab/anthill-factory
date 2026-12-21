@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { diffFromBase } from '../git/workspace.js';
 import type { ReviewArtifact } from '../report.js';
+import { implementerOf } from '../types.js';
 import type { Criterion, RunContext, Step, StepResult } from '../types.js';
 import { requireTaskAndWorkspace } from './gates.js';
 import { buildReferences } from './references.js';
@@ -75,7 +76,7 @@ export const reviewStep: Step = {
       ...(references.readRoots.length > 0 ? { readRoots: references.readRoots } : {}),
       schema: reviewSchema,
       vars: {
-        ...projectVars(ctx.project),
+        ...projectVars(ctx.project, ctx.task?.flow),
         task: taskBlock(task),
         criteria: criteriaBlock(task),
         references: references.text,
@@ -100,7 +101,7 @@ export const reviewStep: Step = {
 
     const failures = reviewFailures(task.acceptance, artifact);
     if (failures.length > 0) {
-      return { kind: 'rewind', to: 'implement', findings: `review failed\n${failures.join('\n')}` };
+      return { kind: 'rewind', to: implementerOf(ctx.task?.flow), findings: `review failed\n${failures.join('\n')}` };
     }
     return { kind: 'continue' };
   },

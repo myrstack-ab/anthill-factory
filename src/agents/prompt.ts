@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import type { AgentAccess, AgentActivity, AgentStepName, RunContext, SdkTool, StepResult, Task } from '../types.js';
+import type { AgentAccess, AgentActivity, AgentStepName, FlowName, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
 export { AGENT_STEPS } from '../types.js';
 export type { AgentStepName } from '../types.js';
@@ -87,8 +87,11 @@ export function dataBlock(label: string, text: string): string {
   return `=====BEGIN ${label} ${id}=====\n${text}\n=====END ${label} ${id}=====`;
 }
 
+/** Added to the protected paths of a config-change run. */
+export const CONFIG_CHANGE_PROTECTED_SUFFIX = ' — except `projects/*.yml`, which this config-change flow may change';
+
 /** The placeholder values every agent step shares: the project's name, stack, commands, globs and limits. */
-export function projectVars(project: ProjectConfig): Record<string, string> {
+export function projectVars(project: ProjectConfig, flow?: FlowName): Record<string, string> {
   const commands = (['install', 'build', 'lint', 'test'] as const)
     .filter((name) => project.commands[name] !== undefined)
     .map((name) => `- ${name}: \`${project.commands[name]}\``);
@@ -102,7 +105,7 @@ export function projectVars(project: ProjectConfig): Record<string, string> {
         ? `The project has a test command (\`${project.commands.test}\`): the \`test\` method is available.`
         : 'The project has NO test command: the `test` method is not available. Use only `inspect` and `human`.',
     tests: list(project.tests),
-    protected: list(project.protected),
+    protected: list(project.protected) + (flow === 'config-change' ? CONFIG_CHANGE_PROTECTED_SUFFIX : ''),
     limitFiles: String(project.limits.files),
     limitLines: String(project.limits.lines),
   };
@@ -125,7 +128,7 @@ export function criteriaBlock(task: Task): string {
 }
 
 /** The steps that carry out a run order; the others classify messages, where guidance could sway the answer. */
-const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'implement', 'revise', 'review', 'investigate'];
+const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'implement', 'configure', 'revise', 'review', 'investigate'];
 
 /**
  * The prompt section for a run a person ordered through the `controller`: their message, the

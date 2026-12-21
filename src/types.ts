@@ -30,7 +30,7 @@ export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
-export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision'] as const;
+export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'config-change'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
@@ -40,7 +40,16 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
+  'config-change': ['judge', 'survey', 'prepare', 'configure', 'config-check', 'gates', 'review', 'open-pr', 'report'],
 };
+/** The flows that exist only in the factory's own project. */
+export const FACTORY_ONLY_FLOWS: readonly FlowName[] = ['config-change'];
+/** The only files the config-change flow may change. */
+export const CONFIG_CHANGE_PATHS = ['projects/*.yml'] as const;
+/** The step that writes the code of a flow, the target of rewinds from gates, prove and review. */
+export function implementerOf(flow: FlowName | undefined): 'implement' | 'configure' {
+  return flow === 'config-change' ? 'configure' : 'implement';
+}
 /** How often a failed check sends a revision back to `revise` (FAC-24). */
 export const REVISION_ROUNDS = 2;
 /** The flow of a task with none recorded. */
@@ -64,7 +73,7 @@ export function flowLimits(flow: FlowName | undefined, limits: SizeLimits): Size
  * The agent steps; each has a prompt file `src/prompts/<name>.md` and a model in `factory.yml`.
  * Here rather than in `agents/prompt.ts` so that `config.ts` can validate `mcp.<name>.steps`.
  */
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */

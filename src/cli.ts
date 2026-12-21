@@ -27,7 +27,7 @@ import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
 import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
 import type { ProjectConfig } from './config.js';
-import { isFactoryProject, requestTypesFor } from './factory-project.js';
+import { checkConfigCommand, triggerProblems } from './config-check.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
@@ -49,6 +49,7 @@ const USAGE = `Usage:
   factory run --thread <file> --project <name> [--config <factory.yml>] [--dry-run]
   factory retry <task-id> [--config <factory.yml>] [--dry-run]
   factory attach <task-id> <slot> <path> [--config <factory.yml>]
+  factory check-config [--config <factory.yml>] [--project <name>]
 
   slack    Listen for mentions of the bot in the Slack channels of factory.yml
            and run the full process on each mentioned thread, one at a time.
@@ -62,6 +63,9 @@ const USAGE = `Usage:
   attach   Attach a document to a slot of a task's work directory; <path> is
            resolved against the current directory. Attachable slots: context, spec
            (an attached spec takes the place of the plan step's).
+
+  check-config  Check factory.yml and every projects/*.yml: shape, unknown keys, and that
+           models, project files and workflows exist. Exits 2 and names the key on a problem.
 
 Options:
   --thread <file>    the thread file
@@ -275,15 +279,10 @@ async function slackCommand(args: string[]): Promise<number> {
     projects.set(name, await loadProjectConfig(projectConfigPath(configFile, name)));
   }
 
-  factory.slack.triggers.forEach((rule, i) => {
-    if (!requestTypesFor(isFactoryProject(rule.project)).includes(rule.workflow)) {
-      throw new ConfigError(
-        configFile,
-        `${configFile}: slack.triggers.${i}.workflow: ${rule.workflow} is not available in project ${rule.project}`,
-        'slack.triggers',
-      );
-    }
-  });
+  const triggerProblem = triggerProblems(factory)[0];
+  if (triggerProblem !== undefined) {
+    throw new ConfigError(configFile, `${configFile}: ${triggerProblem.key}: ${triggerProblem.message}`, 'slack.triggers');
+  }
 
   const tokens = readSlackTokens(takeSlackEnv());
 
@@ -549,6 +548,9 @@ export async function main(argv: string[]): Promise<number> {
 
       case 'attach':
         return await attachCommand(rest);
+
+      case 'check-config':
+        return await checkConfigCommand(rest);
 
       case undefined:
       case 'help':

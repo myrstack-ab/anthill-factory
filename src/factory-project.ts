@@ -1,6 +1,6 @@
 import type { ProjectConfig } from './config.js';
-import { REQUEST_TYPES } from './types.js';
-import type { RequestType } from './types.js';
+import { FACTORY_ONLY_FLOWS, FLOW_NAMES, REQUEST_TYPES } from './types.js';
+import type { FlowName, RequestType } from './types.js';
 
 /** The project `name` of the factory's own repository. Features that exist only there key off it. */
 export const FACTORY_PROJECT = 'anthill-factory';
@@ -24,4 +24,9 @@ export const NON_FACTORY_REQUEST_TYPES: readonly RequestType[] = ['product-debug
 /** The request types a controller follow-on may name in a project. */
 export function requestTypesFor(isFactory: boolean): RequestType[] {
   return isFactory ? REQUEST_TYPES.filter((t) => !NON_FACTORY_REQUEST_TYPES.includes(t)) : factoryOnly(isFactory, REQUEST_TYPES, FACTORY_ONLY_REQUEST_TYPES);
+}
+
+/** The flows a task may run in a project. */
+export function flowsFor(isFactory: boolean): FlowName[] {
+  return factoryOnly(isFactory, FLOW_NAMES, FACTORY_ONLY_FLOWS);
 }

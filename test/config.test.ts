@@ -332,6 +332,11 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
     dryRun: true,
   };
 
+  it('the configure step is sonnet by default and configurable (FAC-33)', () => {
+    assert.equal(stepModel(base, 'configure'), 'sonnet');
+    assert.equal(stepModel({ ...base, models: { ...base.models, configure: 'opus' } }, 'configure'), 'opus');
+  });
+
   it('the configured model of a step', () => {
     assert.equal(stepModel(base, 'judge'), 'm-judge');
     const configured = { ...base, models: { ...base.models, implement: 'opus', plan: 'sonnet', sketch: 'opus', 'sign-off': 'sonnet' } };
@@ -369,7 +374,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');

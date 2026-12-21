@@ -5,6 +5,18 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 Two YAML files, validated on load; an invalid file stops the process with the
 offending key.
 
+**Config check.** `npm run check-config` (or `factory check-config [--config <factory.yml>] [--project <name>]`)
+checks `factory.yml` and every `projects/*.yml` beside it, offline, without starting anything. It reports each
+problem as `<file>: <key>: <message>` and exits 2 (0 when clean, printing `ok <file>` per file). Shape: an
+unreadable file, bad YAML, an unknown key or a misspelled enum value (`agents.session`, `pr-watch.*.workflow`,
+`mcp.*.steps`, `slack.triggers.*.workflow`). References, checked only after the shape is valid: every
+`models.<step>` and `debug.model` is a known model (`haiku`, `sonnet`, `opus` or a `claude-…` id); every project
+in `slack.channels` has its `projects/<name>.yml`; every trigger workflow exists in its project (the rule
+`factory slack` applies too); a project file's `name` equals its file name; `debug` is set only on projects
+other than `anthill-factory`. Loading is not stricter than before, so an installation never fails to start
+because of the check. The watch runs the check when it verifies an update (§14), and the `config-change` flow (§4.2)
+runs it on every change to a project file.
+
 **`factory.yml`** — the installation:
 
 ```yaml

@@ -120,6 +120,8 @@ export const factoryConfigSchema = z
       session: z.string().min(1).optional(),
       /** The `ideation` step's model; default `DEFAULT_MODELS.ideation`. */
       ideation: z.string().min(1).optional(),
+      /** The `configure` step's model; default `DEFAULT_MODELS.configure`. */
+      configure: z.string().min(1).optional(),
       /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
       survey: z.string().min(1).optional(),
       /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
@@ -297,6 +299,7 @@ export type TriggerRule = FactoryConfig['slack']['triggers'][number];
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
 export const DEFAULT_MODELS = {
   implement: 'sonnet',
+  configure: 'sonnet',
   revise: 'sonnet',
   plan: 'opus',
   sketch: 'sonnet',
@@ -531,6 +534,13 @@ function issueKey(issue: z.core.$ZodIssue): string {
   return path.join('.') || '(root)';
 }
 
+/** Every problem of already-parsed YAML against a schema: the key path and the message. */
+export function configIssues(schema: z.ZodType, data: unknown): { key: string; message: string }[] {
+  const result = schema.safeParse(data ?? {});
+  if (result.success) return [];
+  return result.error.issues.map((issue) => ({ key: issueKey(issue), message: issue.message }));
+}
+
 /** Validates already-parsed YAML; throws a ConfigError naming the offending key. */
 export function parseConfig<S extends z.ZodType>(schema: S, data: unknown, file: string): z.output<S> {
   const result = schema.safeParse(data ?? {});
@@ -539,7 +549,8 @@ export function parseConfig<S extends z.ZodType>(schema: S, data: unknown, file:
   throw new ConfigError(file, `${file}: invalid config — ${lines.join('; ')}`, issueKey(result.error.issues[0]!));
 }
 
-async function loadYaml(file: string): Promise<unknown> {
+/** Reads and parses a YAML config file; throws a ConfigError when unreadable or not YAML. */
+export async function readConfigYaml(file: string): Promise<unknown> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -556,14 +567,14 @@ async function loadYaml(file: string): Promise<unknown> {
 /** Loads and validates factory.yml; `home` is resolved relative to the file's directory. */
 export async function loadFactoryConfig(file: string): Promise<FactoryConfig> {
   const path = resolve(file);
-  const config = parseConfig(factoryConfigSchema, await loadYaml(path), path);
+  const config = parseConfig(factoryConfigSchema, await readConfigYaml(path), path);
   return { ...config, home: resolve(dirname(path), config.home) };
 }
 
 /** Loads and validates one projects/<name>.yml. */
 export async function loadProjectConfig(file: string): Promise<ProjectConfig> {
   const path = resolve(file);
-  return parseConfig(projectConfigSchema, await loadYaml(path), path);
+  return parseConfig(projectConfigSchema, await readConfigYaml(path), path);
 }
 
 /** The path of a project's config: `projects/<name>.yml` beside factory.yml. */
