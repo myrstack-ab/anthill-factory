@@ -20,7 +20,7 @@ npm run watch [-- --config <factory.yml>]
 
 - The watch starts the listener with `child_process.spawn(process.execPath, ['--import', 'tsx',
   'src/cli.ts', 'slack', '--config', <file>], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] })`
-  from the checkout root. The listener's stdout and stderr are the terminal's.
+  from the checkout root. The listener's run and error lines go to its log file `<home>/logs/factory.log`; only its startup line, errors before the log opens and Node's crash print reach the terminal.
 - The two processes talk over the Node IPC channel only. Signals are never used between them:
   on Windows a signal to a child is a hard kill.
 - The watch writes its own lines to stdout as `<ISO time> watch: <text>`.
