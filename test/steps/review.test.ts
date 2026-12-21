@@ -2,7 +2,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ReviewArtifact } from '../../src/report.js';
-import { NO_PROOF_NOTE, reviewFailures, reviewSchema, reviewStep } from '../../src/steps/review.js';
+import { NO_CONFIG_CHECK_NOTE, NO_PROOF_NOTE, reviewFailures, reviewSchema, reviewStep } from '../../src/steps/review.js';
 import { addWorkspace, applyChange, GOOD_CHANGE, makeFixture, newRun, okResult, scriptedAgents } from '../fixture.js';
 import type { Fixture } from '../fixture.js';
 import type { Criterion } from '../../src/types.js';
@@ -149,6 +149,7 @@ describe('review step without a prove step (FAC-40)', () => {
     const workspace = await addWorkspace(fx, ctx);
     await applyChange(workspace.path, GOOD_CHANGE);
     await ctx.run.write('gates', [{ name: 'test', passed: true }]);
+    if (flow === 'config-change') await ctx.run.write('config-check', { passed: true, files: ['projects/CFG-FILE-55.yml'], problems: [] });
     if (withProve) await ctx.run.write('prove', { ran: true, redExitCode: 1, tail: 'PROVE-TAIL-77' });
     const agents = scriptedAgents().queue(
       'review',
@@ -180,5 +181,18 @@ describe('review step without a prove step (FAC-40)', () => {
     const { prompt } = await runReview('one-shot', true, 'met');
     assert.ok(prompt.includes('PROVE-TAIL-77'), prompt);
     assert.ok(!prompt.includes(NO_PROOF_NOTE), prompt);
+  });
+
+  it('config-change: the prompt includes the config-check artifact', async () => {
+    const { prompt } = await runReview('config-change', false, 'met');
+    assert.ok(prompt.includes('projects/CFG-FILE-55.yml'), prompt);
+    assert.ok(!prompt.includes(NO_CONFIG_CHECK_NOTE), prompt);
+  });
+
+  it('one-shot: the prompt has no config-check block, only a note', async () => {
+    const { prompt } = await runReview('one-shot', true, 'met');
+    assert.ok(prompt.includes(NO_CONFIG_CHECK_NOTE), prompt);
+    assert.ok(!prompt.includes('CFG-FILE-55'), prompt);
+    assert.ok(!prompt.includes('BEGIN config-check'), prompt);
   });
 });

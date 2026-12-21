@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createSdkAgentRunner } from './agents/runner.js';
 import { createSessionManager } from './session/manager.js';
-import type { SessionLauncher } from './session/manager.js';
+import type { SessionControl, SessionLauncher } from './session/manager.js';
 import type { AgentRunner } from './types.js';
 import { createConsoleChannel } from './channel/console.js';
 import {
@@ -26,13 +26,14 @@ import { compileTriggers } from './channel/slack.js';
 import { openSlackJournal, slackJournalPath } from './channel/slack-catchup.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
-import { cacheTtlOf, ConfigError, dispatchOf, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
+import { cacheTtlOf, ConfigError, dispatchOf, type FactoryConfig, loadFactoryConfig, loadProjectConfig, projectConfigPath, remoteMcpOf } from './config.js';
 import type { ProjectConfig } from './config.js';
 import { projectConfigReference } from './config-reference.js';
 import { checkConfigCommand, triggerProblems } from './config-check.js';
 import { createThreadPipeline } from './pipeline/thread.js';
 import type { ThreadPipeline, ThreadRunResult } from './pipeline/thread.js';
 import { CONSOLE_CHANNEL_ID, runRetry, taskSummaryLines } from './retry.js';
+import { projectForTask, routeMention } from './pipeline/mention-route.js';
 import { createTaskStore } from './tasks/store.js';
 import { storeFeedbackReport } from './feedback/report.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
@@ -44,6 +45,7 @@ import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabe
 import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
 import { stopListener } from './listener-stop.js';
 import { realTimers } from './watch/supervisor.js';
+import { logCrashes, logFilePath, openFactoryLog, setProcessLog, type Logger } from './log.js';
 import { GitHubAppConfigError, registerGitHubAppFromEnv } from './git/github-app.js';
 import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
 
@@ -265,7 +267,7 @@ function runLine(mention: Mention, result: ThreadRunResult): string {
  * on arrival, then the thread pipeline and the task runs go through the queue, one mention at a
  * time. Runs until SIGINT or SIGTERM.
  */
-async function slackCommand(args: string[]): Promise<number> {
+async function slackCommand(args: string[], githubApp: boolean): Promise<number> {
   let values: { config?: string };
   try {
     ({ values } = parseArgs({ args, options: { config: { type: 'string' } }, allowPositionals: false }));
@@ -275,6 +277,23 @@ async function slackCommand(args: string[]): Promise<number> {
 
   const configFile = resolve(values.config ?? 'factory.yml');
   const factory = await loadFactoryConfig(configFile);
+  const log = await openFactoryLog(factory.home);
+  setProcessLog(log);
+  const unhook = logCrashes(log);
+  console.log(`factory: logging to ${logFilePath(factory.home)}`);
+  if (githubApp) log.error('factory: GitHub access as the GitHub App');
+  try {
+    return await slackRun(configFile, factory, log);
+  } catch (err) {
+    log.error(errorText(err));
+    throw err;
+  } finally {
+    unhook();
+    setProcessLog(undefined);
+  }
+}
+
+async function slackRun(configFile: string, factory: FactoryConfig, log: Logger): Promise<number> {
   const channelIds = Object.keys(factory.slack.channels);
   if (channelIds.length === 0) {
     throw new ConfigError(configFile, `${configFile}: slack.channels lists no channel`, 'slack.channels');
@@ -292,10 +311,10 @@ async function slackCommand(args: string[]): Promise<number> {
 
   const tokens = readSlackTokens(takeSlackEnv());
 
-  const out = (line: string): void => console.log(`${new Date().toISOString()} ${line}`);
+  const out = log.info;
   const journal = await openSlackJournal(slackJournalPath(factory.home), {
     now: () => Date.now(),
-    log: (line) => console.error(`${new Date().toISOString()} ${line}`),
+    log: log.error,
   });
   const listener = createSlackListener({
     tokens,
@@ -304,7 +323,7 @@ async function slackCommand(args: string[]): Promise<number> {
     linkPrefixes: [...projects.values()].map((project) => `https://github.com/${project.repo}/pull/`),
     // Bound late: the manager needs the dispatcher, which needs the pipelines, which need this channel.
     sessions: { owns: (thread) => sessions.owns(thread), relay: (message) => sessions.relay(message), reaction: (event) => sessions.reaction(event) },
-    log: (line) => console.error(`${new Date().toISOString()} ${line}`),
+    log: log.error,
     journal,
   });
 
@@ -322,6 +341,7 @@ async function slackCommand(args: string[]): Promise<number> {
 
   // Interactive sessions (FACTORY_SPEC §4.7): the manager is built after the dispatcher, the pipelines launch through it.
   const sessionLauncher: SessionLauncher = { launch: (input) => sessions.launch(input) };
+  const sessionControl: SessionControl = { list: () => sessions.list(), terminate: (thread, by) => sessions.terminate(thread, by) };
   const pipelines = new Map<string, ThreadPipeline>();
   const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
   for (const [name, project] of projects) {
@@ -332,15 +352,15 @@ async function slackCommand(args: string[]): Promise<number> {
       ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl }));
   }
 
-  const logErr = (line: string): void => console.error(`${new Date().toISOString()} ${line}`);
+  const logErr = log.error;
   const limits = dispatchOf(factory);
   const dispatcher = createDispatcher({
     limits: { concurrency: limits.concurrencyLimit, pending: limits.pendingLimit },
     async run(job) {
-      const name = factory.slack.channels[job.thread.channel];
+      const name = await projectForTask(job, { channels: factory.slack.channels, pipelines, tasks: createTaskStore(factory.home, factory.taskPrefix) });
       const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (pipeline === undefined) throw new Error(`no project for channel ${job.thread.channel}`);
       return pipeline.taskPipeline.run(job.taskId, job.thread, job.options);
@@ -382,7 +402,7 @@ async function slackCommand(args: string[]): Promise<number> {
 
   // Mentions a drained predecessor recorded (WATCH_SPEC.md §3): queued ahead of new arrivals.
   const deferredFile = deferredMentionsPath(factory.home);
-  const replay = await takeDeferredMentions(deferredFile, (line) => console.error(`${new Date().toISOString()} ${line}`));
+  const replay = await takeDeferredMentions(deferredFile, log.error);
   if (replay.length > 0) out(`replaying ${replay.length} deferred mention(s)`);
 
   await listener.start({
@@ -399,14 +419,14 @@ async function slackCommand(args: string[]): Promise<number> {
       }
       out(
         `${mention.workflow === undefined ? 'mention' : 'trigger'} ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} by ${mention.user} → ${project}${mention.workflow === undefined ? '' : ` (${mention.workflow})`}` +
+          (mention.flags === undefined ? '' : ` [flags: ${mention.flags.map((f) => `/${f}`).join(' ')}]`) +
           (waiting > 0 ? ` (queued behind ${waiting})` : ''),
       );
       await listener.channel.setStatus?.(mention.thread, 'reported');
     },
     async onMention(mention) {
-      const name = factory.slack.channels[mention.thread.channel];
-      const pipeline = name === undefined ? undefined : pipelines.get(name);
       if (mention.feedback !== undefined) {
+        const name = factory.slack.channels[mention.thread.channel];
         const report = await storeFeedbackReport({
           home: factory.home,
           tasks: createTaskStore(factory.home, factory.taskPrefix),
@@ -425,15 +445,18 @@ async function slackCommand(args: string[]): Promise<number> {
         out(`feedback stored ${report.dir} (${report.errors.length} error(s))`);
         return;
       }
-      if (pipeline === undefined) throw new Error(`no project for channel ${mention.thread.channel}`);
-      const result = await pipeline.run(mention.thread, {
+      const outcome = await routeMention(mention, { channels: factory.slack.channels, pipelines, channel: listener.channel }, {
         runTs: mention.messageTs,
         ...(mention.workflow === undefined ? {} : { workflow: mention.workflow }),
         dispatch: submit,
         cancel: (id) => dispatcher.cancel(id),
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       });
-      out(runLine(mention, result));
+      if (outcome.kind === 'refused') {
+        out(`mention ${mention.thread.channel}/${mention.thread.threadTs} message ${mention.messageTs} refused — ${outcome.reason}`);
+        return;
+      }
+      out(runLine(mention, outcome.result) + (mention.flags === undefined ? '' : ` → ${outcome.project} (${mention.flags.map((f) => `/${f}`).join(' ')})`));
     },
     async onClick(click) {
       const name = factory.slack.channels[click.thread.channel];
@@ -542,21 +565,31 @@ function sendToParent(message: ListenerMessage): Promise<void> {
   });
 }
 
+/** The text `main` prints for an error: `factory: <message>` for expected errors, else the stack. */
+function errorText(err: unknown): string {
+  if (err instanceof UsageError || err instanceof ConfigError || err instanceof SlackConfigError || err instanceof GitHubAppConfigError) {
+    return `factory: ${err.message}`;
+  }
+  return err instanceof Error ? (err.stack ?? err.message) : String(err);
+}
+
 /** Runs the CLI and returns the process exit code: 0, 1 for a harness error, 2 for a usage or config error. */
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
+  let githubApp = false;
   try {
     if (command === 'run' || command === 'slack' || command === 'retry') {
       // The GitHub App (GITHUB_APP_SPEC.md); its variables leave the environment here.
       loadDotEnv();
-      if (registerGitHubAppFromEnv()) console.error('factory: GitHub access as the GitHub App');
+      githubApp = registerGitHubAppFromEnv();
+      if (githubApp && command !== 'slack') console.error('factory: GitHub access as the GitHub App');
     }
     switch (command) {
       case 'run':
         return await runCommand(rest);
 
       case 'slack':
-        return await slackCommand(rest);
+        return await slackCommand(rest, githubApp);
 
       case 'retry':
         return await retryCommand(rest);
@@ -589,7 +622,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`factory: ${err.message}`);
       return 2;
     }
-    console.error(err instanceof Error ? (err.stack ?? err.message) : String(err));
+    console.error(errorText(err));
     return 1;
   }
 }

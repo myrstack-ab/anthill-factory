@@ -1,10 +1,13 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { createControllerTools } from '../steps/controller.js';
 import type { ControllerOptions, ControllerSession } from '../steps/controller.js';
+import type { SessionControl } from './manager.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { RunContext, SdkTool } from '../types.js';
 
 export interface SessionToolOptions {
+  /** Lists and ends interactive sessions for `list_sessions` and `terminate_session`. */
+  sessions?: SessionControl;
   shutdown?: () => Promise<void>;
   importIssue?: ControllerOptions['importIssue'];
   pullRequestStatus?: PullRequestStatusReader;
@@ -12,9 +15,10 @@ export interface SessionToolOptions {
   requestUpdate?: () => Promise<boolean>;
 }
 
-/** The session agent's factory tools: the controller's task, run, log, issue, import and shutdown tools (not `file_task`), plus `request_update`. */
+/** The session agent's factory tools: the controller's task, run, log, issue, import, review and shutdown tools plus `list_sessions` and `terminate_session` (not `file_task`), plus `request_update`. */
 export function createSessionTools(ctx: RunContext, session: ControllerSession, options: SessionToolOptions = {}): SdkTool[] {
   const controller = createControllerTools(ctx, session, {
+    ...(options.sessions !== undefined ? { sessions: options.sessions } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
     ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),

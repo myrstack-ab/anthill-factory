@@ -95,6 +95,14 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       assert.ok(hasPlaceholder(template.prompt));
     });
 
+    if (step === 'controller' || step === 'session') {
+      it(`${step}.md names list_sessions and terminate_session (FAC-5)`, async () => {
+        const template = await loadPrompt(step);
+        assert.match(template.system, /`list_sessions/);
+        assert.match(template.system, /`terminate_session/);
+      });
+    }
+
     it(`${step}.md tells the agent it can abort (spec §2.4)`, async () => {
       const template = await loadPrompt(step);
       assert.match(`${template.system}\n${template.prompt}`, /`abort`/);
@@ -194,6 +202,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         diff: dataBlock('diff', 'diff --git a/x b/x'),
         gates: dataBlock('gates', '[]'),
         prove: dataBlock('prove', '{}'),
+        configCheck: 'none',
         references: 'None.',
       },
     };
