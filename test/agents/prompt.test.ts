@@ -176,7 +176,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       },
       controller: { message: dataBlock('message', '{}'), thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]'), question: 'None.', keys: 'FAC-7', flows: '- solution: judge, plan', configRule: '', projectTypes: '' },
       session: { messages: dataBlock('messages', '[]') },
-      configure: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.' },
+      configure: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), configReference: '- `name` — required.', findings: 'None.', references: 'None.', brief: 'None.' },
       implement: { task: taskBlock(TASK), criteria: criteriaBlock(TASK), findings: 'None.', references: 'None.', brief: 'None.', readingRule: '', notes: 'None.' },
       revise: {
         task: taskBlock(TASK),
@@ -314,6 +314,16 @@ describe('configure prompt and the config-change protected text (FAC-33)', () =>
     assert.match(template.system, /projects\/\*\.yml/);
     assert.match(template.prompt, /npm run check-config/);
     assert.match(template.prompt, /\{\{brief\}\}/);
+  });
+
+  it('configure.md injects the config reference and tells the agent to consult it and not invent keys', async () => {
+    const template = await loadPrompt('configure');
+    assert.match(template.prompt, /\{\{configReference\}\}/);
+    assert.match(template.system, /project config reference/);
+    assert.match(template.system, /Before you edit `projects\/<name>\.yml`, look up every key and value/);
+    assert.match(template.system, /do not invent keys/i);
+    assert.match(template.system, /call `abort`/);
+    assert.doesNotMatch(template.system, /docs\/spec\/08-configuration\.md/);
   });
 
   it('the protected text has the config-change suffix only for that flow', () => {

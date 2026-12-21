@@ -225,23 +225,10 @@ A merge by the gate does not set the task to `done`. See FACTORY_SPEC §16.
 Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
 `slack.channels`. [projects/spark.yml](projects/spark.yml) is a complete example.
 
-| Key | Meaning |
-|---|---|
-| `name` | The project name. |
-| `repo` | The GitHub repository, `owner/name`. |
-| `base` | The branch pull requests target. |
-| `stack` | Free text describing the codebase, handed to every agent step. |
-| `commands.install`, `.build`, `.lint`, `.test` | Shell commands run in the repository; each is optional and an absent one is skipped. |
-| `tests` | Globs identifying test files. |
-| `protected` | Globs of files a change must not touch. |
-| `limits.files`, `limits.lines` | The largest change accepted: files changed, lines changed. The `solution` flow raises them to at least 50 files and 5000 lines. |
-| `limits.rewinds` | How many times a rejected change goes back to the implementer. |
-| `limits.step-timeout-minutes` | The time limit of one agent step. |
-| `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
-| `pull-requests.auto-merge.*` | Optional PR review gate (see [PR review and auto-merge](#pr-review-and-auto-merge)): `mode` (`explicit_approve` default, or `explicit_deny`), `rules` (default `[docs-only]`). Absent means the defaults; it starts nothing by itself. |
-| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision`, `notify`, or on `green` only `pr-review`), `instructions`, `max-invocations`. Absent means off. |
-| `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
-| `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
+Every key, its allowed values and default are in the generated
+[project config reference](docs/spec/08.1-project-config-reference.md). It is built from the schema that validates
+the file, so it is always current; print it with `npm run config-reference`. See also
+[PR watching](#pr-watching), [PR review and auto-merge](#pr-review-and-auto-merge) and [GitHub issues](#github-issues).
 
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
 matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
@@ -343,7 +330,7 @@ it when it judges a task that has an open pull request.
 A fifth flow, `config-change`, exists in `anthill-factory` only: mention the bot there with a request to
 reconfigure a project ("reconfigure portal: lint with `npm run lint`") and the controller files a task
 with that flow. After the survey, a Sonnet agent (`models.configure`) changes the project's
-`projects/<name>.yml` and nothing else; the harness then runs the config check above and sends the run
+`projects/<name>.yml` and nothing else, working from the generated project config reference in its prompt (it must not invent keys or values); the harness then runs the config check above and sends the run
 back to the agent with the problems (at most `limits.rewinds` times). The usual gates, review and pull
 request follow; this is the only flow that may change `projects/*.yml`. In another project's channel the
 controller tells you to ask in the factory channel.

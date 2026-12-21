@@ -110,7 +110,9 @@ Secrets come from the environment (a git-ignored `.env`): `SLACK_BOT_TOKEN`,
 make the factory's network git commands, `gh` calls and commits act as a GitHub App
 ([GITHUB_APP_SPEC.md](../../GITHUB_APP_SPEC.md)).
 
-**`projects/<name>.yml`** — one per project; everything project-specific:
+**`projects/<name>.yml`** — one per project; everything project-specific. The complete list of keys, allowed values, defaults and descriptions is the [project config reference](08.1-project-config-reference.md) (§8.1); the annotated example below is illustrative.
+
+**Project config reference (§8.1).** `src/config-reference.ts` renders §8.1 from `projectConfigSchema` in `src/config.ts` (`z.toJSONSchema`), the same schema that validates the file, so the two cannot drift. Each key carries a `.describe()` in the schema; a key without one, or a schema construct the renderer does not know, throws. `npm run config-reference` (or `factory config-reference`) prints it; the checked-in file is regenerated with `npm run --silent config-reference > docs/spec/08.1-project-config-reference.md`. A test fails when the file differs from the schema. The `configure` agent (§9) gets the reference in its prompt and may use only the keys and values it lists.
 
 ```yaml
 name: spark

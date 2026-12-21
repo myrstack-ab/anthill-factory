@@ -1,3 +1,4 @@
+import { projectConfigReference } from '../../src/config-reference.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -41,6 +42,8 @@ describe('configure step (FAC-33)', () => {
     assert.ok(call.prompt.includes('None. This is the first attempt.'));
     assert.ok(!hasPlaceholder(call.prompt));
     assert.ok(call.system.includes('projects/*.yml'));
+    assert.ok(call.prompt.includes(projectConfigReference()));
+    assert.ok(call.prompt.includes('`pr-watch.green.workflow`'));
     const artifact = await ctx.run.read<{ summary: string; attempt: number }>('configure');
     assert.equal(artifact.summary, 'changed');
     assert.equal(artifact.attempt, 1);
