@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type { Channel, ThreadFile, ThreadMessage } from '../../src/channel/channel.js';
-import { attachmentName, storeFeedbackReport } from '../../src/feedback/report.js';
+import { archiveFeedbackReport, attachmentName, listFeedbackReports, readFeedbackReport, storeFeedbackReport } from '../../src/feedback/report.js';
 import { makeFixture } from '../fixture.js';
 import type { Fixture } from '../fixture.js';
 
@@ -138,5 +138,53 @@ describe('feedback report (FAC-16)', () => {
     await run(fx, fake(thread([])));
     await run(fx, fake(thread([])));
     assert.deepEqual((await readdir(join(fx.home, 'feedback'))).sort(), [`${C}-${MSG}`, `${C}-${MSG}-2`]);
+  });
+});
+
+describe('feedback reports — list, read, archive (FAC-31)', () => {
+  const store = (fx: Fixture, ts: string, message: string, at: string) =>
+    storeFeedbackReport({ home: fx.home, tasks: fx.tasks, channel: fake(thread([])), project: 'p', thread: THREAD, messageTs: ts, user: 'U1', message, now: () => new Date(at) });
+
+  it('lists live reports newest first, without archive and partial folders', async () => {
+    const fx = await rig('fb-list');
+    assert.deepEqual(await listFeedbackReports(fx.home), []);
+    await store(fx, '1.1', 'first', '2026-01-01T00:00:00Z');
+    await store(fx, '2.2', 'second\nline', '2026-01-02T00:00:00Z');
+    await store(fx, '3.3', 'old', '2025-01-01T00:00:00Z');
+    await mkdir(join(fx.home, 'feedback', '.partial-x-1'), { recursive: true });
+    await archiveFeedbackReport(fx.home, `${C}-3.3`);
+    const list = await listFeedbackReports(fx.home);
+    assert.deepEqual(list.map((e) => e.name), [`${C}-2.2`, `${C}-1.1`]);
+    assert.equal(list[0]!.summary, 'second line');
+    assert.equal(list[0]!.createdAt, '2026-01-02T00:00:00.000Z');
+  });
+
+  it('reads a report and refuses bad names', async () => {
+    const fx = await rig('fb-read');
+    await store(fx, '1.1', 'first', '2026-01-01T00:00:00Z');
+    await writeFile(join(fx.home, 'secret'), 'topsecret');
+    const read = await readFeedbackReport(fx.home, `${C}-1.1`);
+    assert.ok(!('error' in read));
+    if ('error' in read) return;
+    assert.equal(read.message, 'first\n');
+    assert.match(read.thread, /please do X/);
+    assert.equal((read.report as { messageTs: string }).messageTs, '1.1');
+    for (const name of ['nope', '../tasks', 'a/b', '..', '.partial-x-1', 'archive', '../secret']) {
+      const res = await readFeedbackReport(fx.home, name);
+      assert.ok('error' in res, name);
+    }
+  });
+
+  it('archives a report: gone from the list, still readable, clashes get a suffix', async () => {
+    const fx = await rig('fb-archive');
+    await store(fx, '1.1', 'first', '2026-01-01T00:00:00Z');
+    assert.deepEqual(await archiveFeedbackReport(fx.home, `${C}-1.1`), { archivedAs: `${C}-1.1` });
+    assert.deepEqual(await listFeedbackReports(fx.home), []);
+    const read = await readFeedbackReport(fx.home, `${C}-1.1`);
+    assert.ok(!('error' in read) && read.archived);
+    assert.ok('error' in (await archiveFeedbackReport(fx.home, `${C}-1.1`)));
+    assert.ok('error' in (await archiveFeedbackReport(fx.home, 'nope')));
+    await store(fx, '1.1', 'again', '2026-01-03T00:00:00Z');
+    assert.deepEqual(await archiveFeedbackReport(fx.home, `${C}-1.1`), { archivedAs: `${C}-1.1-2` });
   });
 });

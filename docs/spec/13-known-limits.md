@@ -28,7 +28,9 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **Slack message length.** A message over Slack's limit is not split.
 - **Queue persistence.** Mentions queued during a run are lost when the
   process stops on a signal. A drain requested by the watch (§14) records
-  them in the deferred-mentions file instead.
+  them in the deferred-mentions file instead. Mentions posted while no
+  listener was connected are read back from channel history on the next
+  start, at most 24 hours back (WATCH_SPEC §3a).
 - **Dispatcher state.** Queued and waiting jobs are in memory only: a restart
   forgets the waiting set (a resumed waiting task counts as a new job), and a
   crash loses the queue (task files remain; mention again). If every ongoing

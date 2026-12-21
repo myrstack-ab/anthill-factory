@@ -44,6 +44,7 @@ src/
   steps/<name>.ts       one file per step in §4.2
   steps/mention.ts      the triggering message, task keys in a text, the tasks a request may act on
   steps/controller.ts   the controller agent (the entry point of every mention), its tools, the thread message
+  feedback/report.ts    the /feedback report folder: writer, and list/read/archive for the controller's feedback tools
   steps/open-tasks.ts   the open tasks and what each waits for, for the controller's list_tasks
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review

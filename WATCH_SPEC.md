@@ -51,7 +51,7 @@ one message from its parent:
 
 | Message | Listener does |
 |---|---|
-| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight has ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
+| `{ type: 'drain' }` | Stops starting new runs. The run in flight finishes. Mentions queued and not yet started, and mentions that arrive while draining, are not run: each is appended to the deferred-mentions file (Â§3) and acknowledged as usual. When the run in flight and every task run have ended, the listener stops the Slack connection, sends `{ type: 'drained' }`, and exits with code 0. |
 
 The listener sends `{ type: 'shutdown' }` to the parent when a person confirmed, in Slack, a
 shutdown of the whole factory (FACTORY_SPEC §4.2, controller tool `shutdown_factory`). The
@@ -78,6 +78,23 @@ once the Slack client is initialised and before the Socket Mode connection opens
 mention in file order, so they run ahead of every new arrival. Replayed mentions are not
 acknowledged again. A line that does not parse is logged and skipped. The file is in the factory
 home, so git ignores it.
+
+## 3a. Catch-up after downtime
+
+Socket Mode delivers an event only to an open connection; Slack does not promise to deliver an
+event posted while no listener is connected (a crash, a reboot, a stopped service). The listener
+keeps `<home>/slack-intake.json`: the last time it was known to be connected (written once its
+catch-up has run, every minute after that, and when it closes the connection) and the newest
+1000 message keys it took in (`<channel>/<ts>`), which seed its duplicate check on the next start.
+
+On start, after interactive sessions are restored, the listener reads each bound channel's history
+from two minutes before that time (at most 24 hours back; an older gap is logged): top-level
+messages, and replies in threads started up to seven days earlier. A human message it never took in
+that mentions the bot is taken in like an `app_mention`, acknowledged and queued; a top-level
+message that matches a trigger rule starts its workflow. Messages from bots, edits, the bot's own
+posts and keys already seen are ignored, so an event Slack also delivers late runs once. Without
+the file (the first start) nothing is read back. A channel whose history cannot be read is logged
+and skipped. Needs the `channels:history` / `groups:history` scopes the app already has.
 
 ## 4. Update cycle
 
