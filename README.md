@@ -3,7 +3,7 @@
 The factory turns product feedback posted in a Slack thread into pull requests against an existing
 codebase: mention the bot in a thread and it files a task per change request, implements the ones
 it can without a human, verifies the result, opens a pull request and posts the link in the thread.
-It never merges; the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
+It never merges, except a pull request the deterministic auto-merge gate allows (see [PR review and auto-merge](#pr-review-and-auto-merge)); the full contract is [FACTORY_SPEC.md](FACTORY_SPEC.md).
 
 ## Bootstrapping
 
@@ -186,9 +186,39 @@ pr-watch:
 
 Every `interval-minutes` `factory slack` lists the open pull requests. A conflicting one or one with failing
 checks starts a revision from `pr-checkout` (workflow `revision`); a green one (checks pass, no conflicts) posts
-in the task's thread (workflow `notify`). `workflow` can be set per trigger. A trigger starts at most
+in the task's thread (workflow `notify`). `workflow` can be set per trigger; on `green` it can also be `pr-review` (see [PR review and auto-merge](#pr-review-and-auto-merge)). A trigger starts at most
 `max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
 same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
+
+## PR review and auto-merge
+
+A deterministic gate (no model) approves and squash-merges a pull request when hard-coded rules allow it. For now
+there is one rule, `docs-only`: it passes when every changed file is documentation (`.md`, `.txt`, `.rst`, `.adoc`,
+`LICENSE`, …), and fails on an empty changelist and on any code extension. The rule reads file names only, so a
+code file with only comment changes is not docs. A pull request that is not eligible is left untouched. Optional
+settings, per project (defaults shown):
+
+```yaml
+pull-requests:
+  auto-merge:
+    mode: explicit_approve   # explicit_approve: merge only when a rule passes; explicit_deny: merge unless a rule fails
+    rules: [docs-only]
+```
+
+Two ways to start it:
+
+- **On request:** ask the controller, for example "auto-merge PR #12" (its `review_pull_request` tool).
+- **Automatically:** enable the PR listener (`pr-watch`) for the project and pick the gate as the `green` workflow:
+
+  ```yaml
+  pr-watch:
+    green: { enabled: true, workflow: pr-review }
+  ```
+
+  It is off by default; only the factory's own green pull requests are reviewed this way. Note that prompt files
+  (`src/prompts/*.md`) count as docs in the anthill-factory project.
+
+A merge by the gate does not set the task to `done`. See FACTORY_SPEC §16.
 
 ## Adding a project
 
@@ -208,7 +238,8 @@ Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` 
 | `limits.rewinds` | How many times a rejected change goes back to the implementer. |
 | `limits.step-timeout-minutes` | The time limit of one agent step. |
 | `debug.context`, `debug.model` | Optional settings of the `product-debug` request type: `context` is free-form project-specific instructions (files to read, techniques to use) injected into the debugger agent's prompt; `model` defaults to `models.product-debug`, then `sonnet`. |
-| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision` or `notify`), `instructions`, `max-invocations`. Absent means off. |
+| `pull-requests.auto-merge.*` | Optional PR review gate (see [PR review and auto-merge](#pr-review-and-auto-merge)): `mode` (`explicit_approve` default, or `explicit_deny`), `rules` (default `[docs-only]`). Absent means the defaults; it starts nothing by itself. |
+| `pr-watch.*` | Optional PR watching (see [PR watching](#pr-watching)): `interval-minutes` (5), `max-invocations` (3), and per trigger `conflict`, `checks-failed`, `green`: `enabled`, `workflow` (`revision`, `notify`, or on `green` only `pr-review`), `instructions`, `max-invocations`. Absent means off. |
 | `github-issues.enabled`, `.label`, `.interval-minutes` | Optional GitHub issues sync (see [GitHub issues](#github-issues)): `enabled` turns it on, `label` defaults to `READY`, `interval-minutes` defaults to 5. Absent means off. |
 | `limits.revision-rounds` | How many rounds a plan or a set of mock-ups may get before the factory gives up waiting for a sign-off (default 3). |
 

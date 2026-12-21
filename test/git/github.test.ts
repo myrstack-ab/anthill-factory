@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createPullRequestStatusReader, listOpenPullRequests,summarizePullRequestStatus } from '../../src/git/github.js';
+import { approvePullRequest, createPullRequestStatusReader, listOpenPullRequests, mergePullRequest, readPullRequestChanges, summarizePullRequestStatus } from '../../src/git/github.js';
 
 const base = { number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN', isDraft: false, mergeStateStatus: 'DIRTY', reviewDecision: '' };
 
@@ -57,6 +57,30 @@ describe('createPullRequestStatusReader (FAC-25)', () => {
     assert.equal(prs[0]!.crossRepository, false);
     assert.equal(prs[0]!.conflicts, true);
     await assert.rejects(() => listOpenPullRequests('o/r', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /pr list failed/);
+  });
+
+  it('reads a pull request changelist, one JSON object per line (FAC-32)', async () => {
+    const ok = (output: string) => ({ exitCode: 0, output, timedOut: false });
+    const commands: string[] = [];
+    const changes = await readPullRequestChanges('o/r', '#7', async (command) => {
+      commands.push(command);
+      if (command.startsWith('gh pr view')) return ok(JSON.stringify({ number: 7, url: base.url, state: 'OPEN', isDraft: false, headRefOid: 'abc', changedFiles: 2 }));
+      return ok('{"filename":"a.md","previous_filename":null}\n{"filename":"b.md","previous_filename":"b.ts"}\n');
+    });
+    assert.match(commands[0]!, /^gh pr view '7' --repo 'o\/r' --json number,url,state,isDraft,headRefOid,changedFiles$/);
+    assert.match(commands[1]!, /^gh api --paginate \S*repos\/o\/r\/pulls\/7\/files\S* --jq /);
+    assert.deepEqual(changes.files, [{ path: 'a.md' }, { path: 'b.md', previousPath: 'b.ts' }]);
+    assert.equal(changes.headSha, 'abc');
+    await assert.rejects(() => readPullRequestChanges('o/r', '7', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /failed/);
+  });
+
+  it('approves and squash-merges with the head commit (FAC-32)', async () => {
+    const commands: string[] = [];
+    const run = async (command: string) => (commands.push(command), { exitCode: 0, output: '', timedOut: false });
+    await approvePullRequest('o/r', 7, 'why', run);
+    await mergePullRequest('o/r', 7, 'abc', run);
+    assert.match(commands[0]!, /^gh pr review 7 --repo \S+ --approve --body /);
+    assert.match(commands[1]!, /^gh pr merge 7 --repo \S+ --squash --match-head-commit 'abc'$/);
   });
 
   it('throws when the command fails', async () => {

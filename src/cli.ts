@@ -36,7 +36,8 @@ import { createTaskStore } from './tasks/store.js';
 import { storeFeedbackReport } from './feedback/report.js';
 import { createIssueImporter, startIssuePolling } from './intake/github-issues.js';
 import type { ImportOneResult, IssueImporter, IssuePoller } from './intake/github-issues.js';
-import { listOpenPullRequests } from './git/github.js';
+import { createPrReviewGitHub, listOpenPullRequests } from './git/github.js';
+import { reviewPullRequest } from './pr-review/gate.js';
 import { createPrWatcher, startPrWatching } from './pr-watch/watcher.js';
 import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabelledIssues } from './git/issues.js';
 import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
@@ -484,6 +485,7 @@ async function slackCommand(args: string[]): Promise<number> {
       tasks: createTaskStore(factory.home, factory.taskPrefix),
       channel: listener.channel,
       listPullRequests: (repo) => listOpenPullRequests(repo),
+      review: (pr) => reviewPullRequest(createPrReviewGitHub(), project, pr.url),
       dispatch: submit,
       dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
       log: logErr,

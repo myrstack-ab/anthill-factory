@@ -1,6 +1,7 @@
 /** PR watching (FAC-8, FACTORY_SPEC §15): starts a workflow for the factory's own open pull requests by their state. */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import type { PrReviewResult } from '../pr-review/gate.js';
 import type { Channel } from '../channel/channel.js';
 import type { PrWatchTrigger, ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
@@ -71,6 +72,8 @@ export interface PrWatcherDeps {
   channel: Pick<Channel, 'post'>;
   listPullRequests: (repo: string) => Promise<WatchedPullRequest[]>;
   dispatch: (job: TaskJob) => SubmitOutcome;
+  /** The PR review gate (FAC-32), for the `pr-review` workflow. */
+  review?: (pr: WatchedPullRequest) => Promise<PrReviewResult>;
   dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
   log: (text: string) => void;
 }
@@ -164,6 +167,25 @@ export function createPrWatcher(deps: PrWatcherDeps): PrWatcher {
     counters.triggers[state] = { count, lastHead: pr.headSha };
     await writeCounters(home, id, counters);
     const label = `${state} on ${pr.url} (${count}/${setting.maxInvocations})`;
+
+    if (setting.workflow === 'pr-review') {
+      if (deps.review === undefined) throw new Error('no PR review gate wired');
+      const review = await deps.review(pr);
+      const why = review.reasons.join('; ');
+      await tasks.appendLog(id, `pr-watch: ${label} — pr-review ${review.outcome}: ${why}`);
+      let text: string;
+      if (review.outcome === 'merged') {
+        text = `${id}: pull request ${pr.url} passed the auto-merge gate (${why}) and was merged.`;
+      } else if (review.outcome === 'failed') {
+        text = `${id}: auto-merge of ${pr.url} failed — ${why}.`;
+      } else {
+        text = `${id}: pull request ${pr.url} is green — checks pass and it has no conflicts; it can be merged. Not auto-merged: ${why}.`;
+        if (setting.instructions !== undefined) text = `${text}\n\n${setting.instructions}`;
+      }
+      await channel.post(thread, text);
+      result.started.push(id);
+      return true;
+    }
 
     if (setting.workflow === 'notify') {
       await tasks.appendLog(id, `pr-watch: ${label} — notified`);

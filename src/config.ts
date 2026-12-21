@@ -4,6 +4,8 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { AGENT_STEPS, REQUEST_TYPES } from './types.js';
 import type { AgentStepName } from './types.js';
+import { PR_REVIEW_RULES } from './pr-review/rules.js';
+import type { PrReviewRule } from './pr-review/rules.js';
 
 // ---- factory.yml ----
 
@@ -353,7 +355,7 @@ export const DEFAULT_ISSUE_INTERVAL_MINUTES = 5;
 /** PR watching (FAC-8): the states that start a workflow, the workflows, and the defaults. */
 export const PR_WATCH_TRIGGERS = ['conflict', 'checks-failed', 'green'] as const;
 export type PrWatchTrigger = (typeof PR_WATCH_TRIGGERS)[number];
-export const PR_WATCH_WORKFLOWS = ['revision', 'notify'] as const;
+export const PR_WATCH_WORKFLOWS = ['revision', 'notify', 'pr-review'] as const;
 export type PrWatchWorkflow = (typeof PR_WATCH_WORKFLOWS)[number];
 export const DEFAULT_PR_WATCH_INTERVAL_MINUTES = 5;
 export const DEFAULT_PR_WATCH_MAX_INVOCATIONS = 3;
@@ -373,6 +375,15 @@ export interface PrWatchSettings {
   /** Only the enabled triggers. */
   triggers: Partial<Record<PrWatchTrigger, PrWatchTriggerSettings>>;
 }
+
+/** PR review auto-merge (FAC-32): the base postures and the defaults. */
+export const AUTO_MERGE_MODES = ['explicit_approve', 'explicit_deny'] as const;
+export type AutoMergeMode = (typeof AUTO_MERGE_MODES)[number];
+export interface AutoMergeSettings {
+  mode: AutoMergeMode;
+  rules: PrReviewRule[];
+}
+export const DEFAULT_AUTO_MERGE: AutoMergeSettings = { mode: 'explicit_approve', rules: ['docs-only'] };
 
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
@@ -449,6 +460,26 @@ export const projectConfigSchema = z
         'checks-failed': prWatchTrigger,
         green: prWatchTrigger,
       })
+      .superRefine((block, ctx) => {
+        for (const name of ['conflict', 'checks-failed'] as const) {
+          if (block[name]?.workflow === 'pr-review') {
+            ctx.addIssue({
+              code: 'custom',
+              path: [name, 'workflow'],
+              message: 'pr-review is allowed only on green',
+            });
+          }
+        }
+      })
+      .optional(),
+    /** PR review (FAC-32): the optional auto-merge gate settings. */
+    'pull-requests': z
+      .strictObject({
+        'auto-merge': z.strictObject({
+          mode: z.enum(AUTO_MERGE_MODES).default('explicit_approve'),
+          rules: z.array(z.enum(PR_REVIEW_RULES)).min(1).default(['docs-only']),
+        }),
+      })
       .optional(),
     /** The `product-debug` workflow's settings (non-factory projects). */
     debug: z
@@ -492,6 +523,16 @@ export const projectConfigSchema = z
           },
         }),
     ...(c['pr-watch'] === undefined ? {} : { prWatch: prWatchSettings(c['pr-watch']) }),
+    ...(c['pull-requests'] === undefined
+      ? {}
+      : {
+          pullRequests: {
+            autoMerge: {
+              mode: c['pull-requests']['auto-merge'].mode,
+              rules: c['pull-requests']['auto-merge'].rules as PrReviewRule[],
+            } as AutoMergeSettings,
+          },
+        }),
   }));
 
 export type ProjectConfig = z.output<typeof projectConfigSchema>;
@@ -512,6 +553,11 @@ export interface ProjectLimits {
 /** A project's round limit of every sign-off gate: `limits.revision-rounds`, default `DEFAULT_REVISION_ROUNDS`. */
 export function revisionRoundsOf(project: ProjectConfig): number {
   return project.limits.revisionRounds ?? DEFAULT_REVISION_ROUNDS;
+}
+
+/** A project's auto-merge settings (FAC-32); without the `pull-requests` block, the defaults. */
+export function autoMergeSettings(project: ProjectConfig): AutoMergeSettings {
+  return project.pullRequests?.autoMerge ?? DEFAULT_AUTO_MERGE;
 }
 
 // ---- loading ----
