@@ -25,4 +25,4 @@ authentication, no HTTPS and no CORS: these must exist before the server is expo
 a non-loopback `web.host` logs a warning. The server is drained and started again with the listener on every
 update, restarted with backoff after a crash without affecting the listener,
 and stopped with the watch. The contract is
-[WATCH_SPEC.md](../../WATCH_SPEC.md).
+[docs/specs/watch.md](../specs/watch.md).
