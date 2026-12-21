@@ -37,7 +37,7 @@ export const factoryDebugSchema = z.object({
 });
 export type FactoryDebugOutput = z.infer<typeof factoryDebugSchema>;
 
-/** The `factory-debug` artifact (FACTORY_DEBUG_SPEC.md §4.8). */
+/** The `factory-debug` artifact (docs/specs/factory-debug.md §4.8). */
 export interface FactoryDebugArtifact {
   diagnosis: string;
   evidence: string[];
@@ -86,7 +86,7 @@ export interface DebugTaskState {
   auto?: boolean;
 }
 
-/** The one-line `Status:` header of the thread message (FACTORY_DEBUG_SPEC.md §4.9), derived from the fix task's state. */
+/** The one-line `Status:` header of the thread message (docs/specs/factory-debug.md §4.9), derived from the fix task's state. */
 export function debugStatus(state?: DebugTaskState): string {
   if (state === undefined) return 'Status: diagnosis found; no fix proposed; no work underway.';
   const head = `Status: diagnosis found; fix proposed as ${state.id}`;
@@ -127,7 +127,7 @@ export function debugMessage(output: Pick<FactoryDebugOutput, 'diagnosis' | 'evi
 }
 
 /**
- * The `factory-debug` thread step (FACTORY_DEBUG_SPEC.md §4): packages the data of the target Slack
+ * The `factory-debug` thread step (docs/specs/factory-debug.md §4): packages the data of the target Slack
  * thread, runs a read-only diagnosis agent in a detached worktree of the factory at `origin/<base>`,
  * posts the diagnosis and, when the agent proposes a fix, files it as an ordinary change task.
  * Exists only in the factory's own project.

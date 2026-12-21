@@ -1642,7 +1642,7 @@ describe('thread pipeline — controller follow-on sequences (FACTORY_SPEC §4.2
   });
 });
 
-describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () => {
+describe('thread pipeline — a debug request (docs/specs/factory-debug.md §5)', () => {
   const DIAGNOSIS = { diagnosis: 'DIAGNOSIS-MARKER-4 the router misrouted', evidence: ['router.json'], nextSteps: [] };
 
   async function debugRig(label: string, answer: AgentScript) {
