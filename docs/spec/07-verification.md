@@ -184,4 +184,13 @@ kept beside its evidence.
 
 Known limits: the tester's Bash is not sandboxed beyond the prompt's rules and
 the tidy step; a project whose user-facing surface needs secrets or remote
-services is mostly `blocked`; the merge gate (§16) does not yet read the verdict.
+services is mostly `blocked`.
+
+**Merge gate.** The report's section starts with a line `Verdict: pass|fail|blocked|skipped|none`
+(`none`: the flow has no accept step), and the PR body is the report. The PR
+review gate (§16) reads that line and auto-merges only on `pass` (or `none`, or
+when the project has `accept.enabled: false`, which keeps the old behaviour).
+`fail`, `blocked`, `skipped` or a missing/unreadable section leave the PR for a
+person, with the reason. A `fail` that exhausts `limits.rewinds` aborts the run
+(§4.3) before any PR exists, so `fail` at the gate is a defensive case (an edited
+body or a hand-made PR).

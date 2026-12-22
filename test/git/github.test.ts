@@ -77,13 +77,14 @@ describe('createPullRequestStatusReader (FAC-25)', () => {
     const commands: string[] = [];
     const changes = await readPullRequestChanges('o/r', '#7', async (command) => {
       commands.push(command);
-      if (command.startsWith('gh pr view')) return ok(JSON.stringify({ number: 7, url: base.url, state: 'OPEN', isDraft: false, headRefOid: 'abc', changedFiles: 2 }));
+      if (command.startsWith('gh pr view')) return ok(JSON.stringify({ number: 7, url: base.url, state: 'OPEN', isDraft: false, headRefOid: 'abc', changedFiles: 2, body: 'B' }));
       return ok('{"filename":"a.md","previous_filename":null}\n{"filename":"b.md","previous_filename":"b.ts"}\n');
     });
-    assert.match(commands[0]!, /^gh pr view '7' --repo 'o\/r' --json number,url,state,isDraft,headRefOid,changedFiles$/);
+    assert.match(commands[0]!, /^gh pr view '7' --repo 'o\/r' --json number,url,state,isDraft,headRefOid,changedFiles,body$/);
     assert.match(commands[1]!, /^gh api --paginate \S*repos\/o\/r\/pulls\/7\/files\S* --jq /);
     assert.deepEqual(changes.files, [{ path: 'a.md' }, { path: 'b.md', previousPath: 'b.ts' }]);
     assert.equal(changes.headSha, 'abc');
+    assert.equal(changes.body, 'B');
     await assert.rejects(() => readPullRequestChanges('o/r', '7', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /failed/);
   });
 

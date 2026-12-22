@@ -8,7 +8,7 @@ export function fakeReview(files = DOCS, overrides: Partial<PullRequestChanges> 
   const gh: PrReviewGitHub = {
     async read() {
       calls.push('read');
-      return { number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN', draft: false, headSha: 'abc', changedFiles: files.length, files, ...overrides };
+      return { number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN', draft: false, headSha: 'abc', changedFiles: files.length, body: '## Acceptance test\n\nVerdict: pass\n', files, ...overrides };
     },
     async approve() {
       calls.push('approve');

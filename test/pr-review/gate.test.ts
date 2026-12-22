@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
-import { decide, reviewPullRequest } from '../../src/pr-review/gate.js';
+import { acceptVerdictOf, decide, reviewPullRequest } from '../../src/pr-review/gate.js';
 import type { AutoMergeSettings } from '../../src/config.js';
 import { fakeProject } from '../fixture.js';
 import { fakeReview } from './fake.js';
@@ -58,6 +58,33 @@ describe('PR review gate (FAC-32)', () => {
     const result = await reviewPullRequest(other.gh, project(), '7');
     assert.equal(result.outcome, 'failed');
     assert.deepEqual(other.calls, ['read', 'approve']);
+  });
+
+  it('reads the acceptance verdict from the report section only', () => {
+    const body = (v: string) => `# T\n\n## Acceptance test\n\nVerdict: ${v}\n\nPassed: x\n\n## Other\n`;
+    for (const v of ['pass', 'fail', 'blocked', 'skipped', 'none']) assert.equal(acceptVerdictOf(body(v)), v);
+    assert.equal(acceptVerdictOf(''), 'missing');
+    assert.equal(acceptVerdictOf(body('maybe')), 'missing');
+    assert.equal(acceptVerdictOf('## Acceptance test\n\nnothing\n\n## Other\nVerdict: pass\n'), 'missing');
+    assert.equal(acceptVerdictOf('## Other\nVerdict: pass\n'), 'missing');
+  });
+
+  it('auto-merges only on an acceptance pass (or no accept step / accept disabled)', async () => {
+    const body = (v: string) => `## Acceptance test\n\nVerdict: ${v}\n`;
+    for (const v of ['pass', 'none']) {
+      const { gh } = fake(DOCS, { body: body(v) });
+      assert.equal((await reviewPullRequest(gh, project(), '7')).outcome, 'merged', v);
+    }
+    for (const b of [body('fail'), body('blocked'), body('skipped'), '', 'no section']) {
+      const { gh, calls } = fake(DOCS, { body: b });
+      const result = await reviewPullRequest(gh, project(), '7');
+      assert.equal(result.outcome, 'ineligible', b);
+      assert.match(result.reasons.join(' '), /acceptance/);
+      assert.deepEqual(calls, ['read']);
+    }
+    const off = fakeProject({ accept: { enabled: false, kind: 'cli', readyTimeoutSeconds: 60, notes: '' } });
+    const { gh } = fake(DOCS, { body: '' });
+    assert.equal((await reviewPullRequest(gh, off, '7')).outcome, 'merged');
   });
 
   it('imports no agent module or SDK', () => {

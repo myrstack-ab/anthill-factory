@@ -36,6 +36,45 @@ export function decide(files: ChangedFile[], settings: AutoMergeSettings): { eli
     : { eligible: false, reasons: failures };
 }
 
+export type AcceptGateVerdict = 'pass' | 'fail' | 'blocked' | 'skipped' | 'none' | 'missing';
+
+/**
+ * The acceptance verdict (FACTORY_SPEC §7.6) from a pull request body: the `Verdict: <v>` line of its
+ * `## Acceptance test` section. `none` is a flow without an accept step; `missing` is no section or an
+ * unreadable verdict.
+ */
+export function acceptVerdictOf(body: string): AcceptGateVerdict {
+  const start = /^## Acceptance test[ \t]*$/m.exec(body);
+  if (start === null) return 'missing';
+  const rest = body.slice(start.index + start[0].length);
+  const end = rest.search(/^#{1,6} /m);
+  const m = /^Verdict:[ \t]*(pass|fail|blocked|skipped|none)[ \t]*$/m.exec(end < 0 ? rest : rest.slice(0, end));
+  return m === null ? 'missing' : (m[1] as AcceptGateVerdict);
+}
+
+/**
+ * Auto-merge needs `pass`, or `none` (the flow has no accept step), or a project with `accept.enabled:
+ * false`. Anything else is left to a person, with the reason.
+ */
+export function acceptDecision(body: string, project: ProjectConfig): { eligible: boolean; reasons: string[] } {
+  if (project.accept?.enabled === false) return { eligible: true, reasons: ['acceptance test turned off for this project'] };
+  const verdict = acceptVerdictOf(body);
+  switch (verdict) {
+    case 'pass':
+      return { eligible: true, reasons: ['acceptance test passed'] };
+    case 'none':
+      return { eligible: true, reasons: ['this flow has no acceptance test'] };
+    case 'fail':
+      return { eligible: false, reasons: ['acceptance test failed: needs human review'] };
+    case 'blocked':
+      return { eligible: false, reasons: ['acceptance test blocked (some scenario could not be run): needs human review'] };
+    case 'skipped':
+      return { eligible: false, reasons: ['acceptance test skipped: needs human review'] };
+    case 'missing':
+      return { eligible: false, reasons: ['no acceptance verdict in the pull request body: needs human review'] };
+  }
+}
+
 const tail = (r: ExecResult): string => r.output.trim().slice(-500) || `exit ${r.exitCode}`;
 
 export async function reviewPullRequest(gh: PrReviewGitHub, project: ProjectConfig, pr: string): Promise<PrReviewResult> {
@@ -49,6 +88,8 @@ export async function reviewPullRequest(gh: PrReviewGitHub, project: ProjectConf
   const settings = autoMergeSettings(project);
   const decision = decide(changes.files, settings);
   if (!decision.eligible) return { outcome: 'ineligible', ...base, reasons: decision.reasons };
+  const accepted = acceptDecision(changes.body, project);
+  if (!accepted.eligible) return { outcome: 'ineligible', ...base, reasons: accepted.reasons };
 
   const body = `Auto-approved by the deterministic PR review gate (${settings.mode}: ${settings.rules.join(', ')}).`;
   const approved = await gh.approve(project.repo, changes.number, body);
@@ -57,5 +98,5 @@ export async function reviewPullRequest(gh: PrReviewGitHub, project: ProjectConf
   }
   const merged = await gh.merge(project.repo, changes.number, changes.headSha);
   if (merged.exitCode !== 0) return { outcome: 'failed', ...base, reasons: [`merge failed: ${tail(merged)}`] };
-  return { outcome: 'merged', ...base, reasons: decision.reasons };
+  return { outcome: 'merged', ...base, reasons: [...decision.reasons, ...accepted.reasons] };
 }

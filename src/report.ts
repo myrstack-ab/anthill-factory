@@ -132,7 +132,8 @@ const ACCEPT_HEADLINE: Record<AcceptArtifact['verdict'], string> = {
 /** The `## Acceptance test` section (FACTORY_SPEC §7.6): the verdict, one row per scenario, the evidence. */
 export function acceptSection(accept: AcceptArtifact | undefined, evidence?: string): string[] {
   const out = ['## Acceptance test', ''];
-  if (accept === undefined) return [...out, ACCEPT_NO_STEP, ''];
+  if (accept === undefined) return [...out, 'Verdict: none', '', ACCEPT_NO_STEP, ''];
+  out.push(`Verdict: ${accept.verdict}`, '');
   if (accept.verdict === 'skipped') return [...out, `Skipped${accept.reason ? `: ${oneLine(accept.reason)}` : ''}.`, ''];
   out.push(ACCEPT_HEADLINE[accept.verdict]);
   if (accept.reason) out.push('', `Reason: ${oneLine(accept.reason)}`);

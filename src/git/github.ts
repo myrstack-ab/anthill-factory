@@ -325,6 +325,8 @@ export interface PullRequestChanges {
   draft: boolean;
   headSha: string;
   changedFiles: number;
+  /** The pull request body (the factory's report); empty when it has none. */
+  body: string;
   files: ChangedFile[];
 }
 
@@ -335,6 +337,7 @@ const changesViewSchema = z.object({
   isDraft: z.boolean().nullish(),
   headRefOid: z.string(),
   changedFiles: z.number(),
+  body: z.string().nullish(),
 });
 const changedFileSchema = z.object({ filename: z.string(), previous_filename: z.string().nullish() });
 
@@ -342,7 +345,7 @@ const changedFileSchema = z.object({ filename: z.string(), previous_filename: z.
 export async function readPullRequestChanges(repo: string, pr: string, run: GhRun = appRun(repo)): Promise<PullRequestChanges> {
   const options = { cwd: process.cwd(), timeoutMs: DEFAULT_GIT_TIMEOUT_MS };
   const view = await run(
-    `gh pr view ${quoteArg(pr.replace(/^#/, ''))} --repo ${quoteArg(repo)} --json number,url,state,isDraft,headRefOid,changedFiles`,
+    `gh pr view ${quoteArg(pr.replace(/^#/, ''))} --repo ${quoteArg(repo)} --json number,url,state,isDraft,headRefOid,changedFiles,body`,
     options,
   );
   if (view.exitCode !== 0) throw new Error(`gh pr view failed (exit ${view.exitCode}): ${view.output.trim().slice(-500)}`);
@@ -359,7 +362,7 @@ export async function readPullRequestChanges(repo: string, pr: string, run: GhRu
       const f = changedFileSchema.parse(JSON.parse(line));
       return { path: f.filename, ...(f.previous_filename ? { previousPath: f.previous_filename } : {}) };
     });
-  return { number: v.number, url: v.url, state: v.state, draft: v.isDraft ?? false, headSha: v.headRefOid, changedFiles: v.changedFiles, files };
+  return { number: v.number, url: v.url, state: v.state, draft: v.isDraft ?? false, headSha: v.headRefOid, changedFiles: v.changedFiles, body: v.body ?? '', files };
 }
 
 export function approvePullRequest(repo: string, number: number, body: string, run: GhRun = appRun(repo)): Promise<ExecResult> {

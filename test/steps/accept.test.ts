@@ -339,9 +339,9 @@ describe('the acceptance test feeds review and the report', () => {
 
   it('renderReport says when the test passed, was skipped or did not exist', async () => {
     const input = await base();
-    assert.match(renderReport({ ...input, accept: { ...ARTIFACT, verdict: 'pass' } }), /## Acceptance test\n\nPassed:/);
-    assert.match(renderReport({ ...input, accept: { ...ARTIFACT, verdict: 'skipped', reason: 'turned off', scenarios: [] } }), /## Acceptance test\n\nSkipped: turned off\./);
-    assert.match(renderReport(input), /## Acceptance test\n\nNone: this flow has no accept step\./);
+    assert.match(renderReport({ ...input, accept: { ...ARTIFACT, verdict: 'pass' } }), /## Acceptance test\n\nVerdict: pass\n\nPassed:/);
+    assert.match(renderReport({ ...input, accept: { ...ARTIFACT, verdict: 'skipped', reason: 'turned off', scenarios: [] } }), /## Acceptance test\n\nVerdict: skipped\n\nSkipped: turned off\./);
+    assert.match(renderReport(input), /## Acceptance test\n\nVerdict: none\n\nNone: this flow has no accept step\./);
   });
 
   it('the plan artifact keeps the file path', async () => {
