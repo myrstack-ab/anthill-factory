@@ -53,6 +53,7 @@ something else drops the question. Close never happens on a range or description
 ## Key files
 
 - `src/steps/controller.ts`: the controller step, its tools and the recording of the actions it decides on.
+- `src/agents/github-tool.ts`: the controller-only `github` tool: allowlisted `gh` reads and `pr merge` on the project's repository with the GitHub App token.
 - `src/prompts/controller.md`: the controller's instructions: tools, choosing the start step, closing and stopping rules.
 - `src/runs/stop.ts`: stops a run in flight and blocks the task.
 

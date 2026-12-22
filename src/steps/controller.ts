@@ -35,6 +35,7 @@ import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '
 import type { StatusReaction } from '../channel/status.js';
 import { threadFromLink } from '../debug/package.js';
 import type { ThreadArtifact } from './read-thread.js';
+import { createGitHubTool, type GitHubToolDeps } from '../agents/github-tool.js';
 
 /**
  * The statuses of a task a controller may change or resume; the others are finished. A task left
@@ -266,6 +267,8 @@ export interface ControllerOptions {
   readIssue?: (repo: string, number: number) => Promise<GithubIssue>;
   /** The PR review gate's GitHub port (FAC-32); default the GitHub CLI. Tests pass a fake. */
   prReview?: PrReviewGitHub;
+  /** The controller-only `github` tool's token source and GitHub CLI runner (FAC-51); default the registered GitHub App and the GitHub CLI. Tests pass fakes. */
+  github?: GitHubToolDeps;
 }
 
 /** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
@@ -309,7 +312,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The twenty tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
+/** The twenty tools of the controller agent (`buildControllerCall` adds `file_task` and `github`): `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -932,7 +935,7 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
   ) as unknown as SdkTool;
 }
 
-/** The controller's agent call: read access to the factory's own directories, its tools, its output schema and the prompt vars. */
+/** The controller's agent call, 21 tools (the nineteen of createControllerTools, file_task, and github, controller only): read access to the factory's own directories, its tools, its output schema and the prompt vars. */
 export async function buildControllerCall(
   ctx: RunContext,
   session: ControllerSession,
@@ -948,7 +951,11 @@ export async function buildControllerCall(
     cwd: join(home, 'runs'),
     readRoots: ['tasks', 'work', 'watch'].map((name) => join(home, name)).filter((dir) => existsSync(dir)),
     maxTurns: CONTROLLER_MAX_TURNS,
-    tools: [...createControllerTools(ctx, session, options), fileTaskTool(ctx, session, input.sourceTs)],
+    tools: [
+      ...createControllerTools(ctx, session, options),
+      fileTaskTool(ctx, session, input.sourceTs),
+      createGitHubTool(ctx.project.repo, (u) => session.updates.push(u), options.github),
+    ],
     schema: controllerSchemaFor(isFactory),
     vars: {
       ...projectVars(ctx.project),

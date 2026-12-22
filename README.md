@@ -462,7 +462,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
-A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent itself has no `gh` or token.
+A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent has no shell `gh` and no token; it reaches GitHub only through the allowlisted `github` tool (controller only: reads of pull requests, checks, issues, runs and repository data, and `gh pr merge`, with the GitHub App token). Examples: "is PR 12 mergeable and are its checks green?", "list open issues labelled bug", "merge PR 12". Interactive sessions and the overseer do not have the tool.
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own
 thread.
