@@ -292,7 +292,7 @@ export function createThreadPipeline(
           filedTasks = await Promise.all(filed.map((id) => tasks.read(id)));
           retriedTasks = await Promise.all(retried.map((id) => tasks.read(id)));
         } else if (ending.kind === 'completed' && type === 'debug') {
-          // A diagnosis that filed a fix task runs it like a filed change (FACTORY_DEBUG_SPEC.md §5).
+          // A diagnosis that filed a fix task runs it like a filed change (docs/specs/factory-debug.md §5).
           const taskId = (await run.read<FactoryDebugArtifact>('factory-debug')).taskId;
           if (taskId !== undefined) {
             filed = [taskId];
