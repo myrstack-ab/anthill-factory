@@ -106,6 +106,8 @@ export const extractStep: Step = {
     });
     if (!called.ok) return called.result;
 
+    // A controller-routed run (mention, no trigger rule) files only the triggering message's requests (FAC-53).
+    const onlyMention = ctx.mentionTs !== undefined && ctx.workflow === undefined;
     const known = new Set(thread.messages.map((m) => m.ts));
     const requests: ExtractedRequest[] = [];
     const dropped: ExtractedRequest[] = [];
@@ -113,7 +115,7 @@ export const extractStep: Step = {
     const keptAt = new Map<number, number>();
     called.output.requests.forEach((request, index) => {
       const sourceTs = request.sourceTs.trim();
-      if (known.has(sourceTs) && request.title.trim() !== '') {
+      if (known.has(sourceTs) && request.title.trim() !== '' && (!onlyMention || sourceTs === ctx.mentionTs)) {
         const after = [...new Set((request.after ?? []).filter((i) => i < index).map((i) => keptAt.get(i)).filter((i): i is number => i !== undefined))];
         const { after: _unused, ...rest } = request;
         keptAt.set(index, requests.length);

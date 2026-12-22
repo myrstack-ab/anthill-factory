@@ -341,7 +341,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     const first = await pipeline.run(THREAD);
     assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
 
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.kind, 'stopped');
     assert.equal(second.ending.step, 'file');
     assert.equal(second.ending.reason, 'no new requests');
@@ -357,7 +357,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     const { fx, agents, pipeline } = await filingRig('thread-dup');
     agents.queue('extract', extracted(request(TS1)), extracted(request(TS1)));
     await pipeline.run(THREAD);
-    await pipeline.run(THREAD, { runTs: TS2 });
+    await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
     assert.equal(fx.channel.posts.length, 2);
     assert.match(at(fx.channel.posts, 1).text, /no new requests/i);
     assert.ok(!at(fx.channel.posts, 1).text.includes('Filed'));
@@ -368,7 +368,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     const { fx, agents, pipeline } = await filingRig('thread-dup');
     agents.queue('extract', extracted(request(TS1)), extracted(request(TS1, { title: 'Say hello to everybody', type: 'feature' })));
     await pipeline.run(THREAD);
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
     assert.equal(second.ending.reason, 'no new requests');
     assert.equal((await fx.tasks.list()).length, 1);
   });
@@ -379,7 +379,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     await pipeline.run(THREAD);
 
     await writeThread(fx, THREE_MESSAGES);
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.kind, 'completed');
     assert.deepEqual(second.filed, ['FAC-3']);
     const tasks = await fx.tasks.list();
@@ -394,7 +394,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     agents.queue('extract', extracted(request(TS1), README_REQUEST), extracted(request(TS1), README_REQUEST, NAME_REQUEST));
     await pipeline.run(THREAD);
     await writeThread(fx, THREE_MESSAGES);
-    await pipeline.run(THREAD, { runTs: TS3 });
+    await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     const note = at(fx.channel.posts, 2).text;
     assert.ok(note.includes('FAC-3'), note);
     assert.ok(!note.includes('FAC-1'), note);
@@ -406,7 +406,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     agents.queue('extract', extracted(request(TS1), README_REQUEST), extracted(request(TS1), README_REQUEST, NAME_REQUEST));
     await pipeline.run(THREAD);
     await writeThread(fx, THREE_MESSAGES);
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(normPath(second.runDir ?? ''), normPath(join(fx.home, 'runs', 'threads', TS3)));
     const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
     assert.deepEqual(filed.taskIds, ['FAC-3']);
@@ -428,7 +428,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
     assert.equal((await fx.tasks.read('FAC-1')).source, (await fx.tasks.read('FAC-2')).source);
 
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
     assert.equal(second.ending.reason, 'no new requests');
     assert.equal((await fx.tasks.list()).length, 2);
   });
@@ -648,7 +648,7 @@ describe('both pipelines end to end — two tasks from one thread (spec §4.2, �
     assert.equal((await fx.tasks.read('FAC-1')).status, 'triaged');
     assert.equal((await fx.tasks.read('FAC-1')).auto, false);
 
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.filed, []);
     assert.deepEqual(second.retried, ['FAC-1']);
@@ -699,7 +699,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('a blocked task and no new request: the run completes and the blocked task runs again', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry', { 'FAC-1': 'blocked' });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.filed, []);
@@ -716,7 +716,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('the thread hears which task is retried, and nothing about "no new requests"', async () => {
     const { fx, agents, pipeline } = await afterFirstMention('thread-retry', { 'FAC-1': 'blocked' });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    await pipeline.run(THREAD, { runTs: TS3 });
+    await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     const posts = laterPosts(fx);
     assert.equal(posts.length, 1, posts.join('\n---\n'));
@@ -731,7 +731,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('the filed artifact lists the blocked task under retry, beside the skipped requests', async () => {
     const { agents, pipeline } = await afterFirstMention('thread-retry', { 'FAC-1': 'blocked' });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
     assert.deepEqual(filed.taskIds, []);
     assert.deepEqual(filed.retry, ['FAC-1']);
@@ -745,7 +745,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-and-file', { 'FAC-1': 'blocked', 'FAC-2': 'triaged' });
     await writeThread(fx, THREE_MESSAGES);
     agents.queue('extract', extracted(request(TS1), README_REQUEST, NAME_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.equal(second.ending.step, 'file');
@@ -772,7 +772,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('every blocked task of the thread runs again, in id order', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-two', { 'FAC-1': 'blocked', 'FAC-2': 'blocked' });
     agents.queue('extract', extracted(README_REQUEST, request(TS1)));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1', 'FAC-2']);
     assert.deepEqual(laterPosts(fx), [
@@ -783,7 +783,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('a waiting task runs again on a later mention, like a blocked one, in id order (ROUTE_SPEC §7)', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-waiting', { 'FAC-1': 'blocked', 'FAC-2': 'waiting' });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.filed, []);
     assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
@@ -798,7 +798,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('extract finds no request but the thread has a waiting task: the task runs again (ROUTE_SPEC §7)', async () => {
     const { agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-waiting-no-request', { 'FAC-2': 'waiting' });
     agents.queue('extract', extracted());
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
   });
@@ -807,7 +807,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     it(`a task with status ${status} and no auto: no verdict does not run again: with no new request the run stops with "no new requests"`, async () => {
       const { fx, agents, pipeline, taskPipeline } = await afterFirstMention(`thread-no-retry-${status}`, { 'FAC-1': status, 'FAC-2': status });
       agents.queue('extract', extracted(request(TS1), README_REQUEST));
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
       assert.equal(second.ending.kind, 'stopped');
       assert.equal(second.ending.step, 'file');
       assert.equal(second.ending.reason, 'no new requests');
@@ -827,7 +827,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     await fx.tasks.create({ ...elsewhere, source: `slack:C0OTHER99/${TS1}/${TS1}` });
     await fx.tasks.create({ ...elsewhere, source: 'not a source' });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.kind, 'stopped');
     assert.equal(second.ending.reason, 'no new requests');
     assert.deepEqual(second.retried, []);
@@ -838,7 +838,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('extract finds no request but the thread has a blocked task: the task runs again and no "nothing to act on" note is posted', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-retry-no-requests', { 'FAC-2': 'blocked' });
     agents.queue('extract', extracted());
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.deepEqual(second.ending, { kind: 'completed', step: 'extract', reason: 'completed' });
     assert.deepEqual(second.filed, []);
@@ -870,7 +870,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
   it('extract finds no request and no task of the thread is blocked: stop with "nothing to act on" and the short note', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-no-requests-no-blocked', { 'FAC-1': 'triaged', 'FAC-2': 'validation' });
     agents.queue('extract', extracted());
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.kind, 'stopped');
     assert.equal(second.ending.step, 'extract');
     assert.equal(second.ending.reason, 'nothing to act on');
@@ -910,7 +910,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
   it('a triaged auto: no task and no new request: the run completes and the task runs again', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge', { 'FAC-2': AUTO_NO });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.equal(second.ending.step, 'file');
@@ -932,7 +932,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
       'FAC-2': { status: 'blocked', auto: true },
     });
     agents.queue('extract', extracted(README_REQUEST, request(TS1)));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
@@ -949,7 +949,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-and-file', { 'FAC-1': AUTO_NO, 'FAC-2': { status: 'validation', auto: true } });
     await writeThread(fx, THREE_MESSAGES);
     agents.queue('extract', extracted(request(TS1), README_REQUEST, NAME_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.deepEqual(second.filed, ['FAC-3']);
     assert.deepEqual(second.retried, ['FAC-1']);
@@ -965,7 +965,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
       const yes: Verdict = { status, auto: true };
       const { fx, agents, pipeline, taskPipeline } = await afterFirstMention(`thread-auto-yes-${status}`, { 'FAC-1': yes, 'FAC-2': yes });
       agents.queue('extract', extracted(request(TS1), README_REQUEST));
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
       assert.equal(second.ending.kind, 'stopped');
       assert.equal(second.ending.step, 'file');
@@ -987,7 +987,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
   it('an auto: yes task next to an auto: no task: only the auto: no task runs again', async () => {
     const { agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-one-of-two', { 'FAC-1': { status: 'validation', auto: true }, 'FAC-2': AUTO_NO });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
   });
@@ -997,7 +997,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
       const no: Verdict = { status, auto: false };
       const { agents, pipeline, taskPipeline } = await afterFirstMention(`thread-auto-no-${status}`, { 'FAC-1': no, 'FAC-2': no });
       agents.queue('extract', extracted(request(TS1), README_REQUEST));
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
       assert.equal(second.ending.reason, 'no new requests', status);
       assert.deepEqual(second.retried, [], status);
       assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2'], status);
@@ -1007,7 +1007,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
   it('extract finds no request but the thread has a triaged auto: no task: the task runs again and no "nothing to act on" note is posted', async () => {
     const { fx, agents, pipeline, taskPipeline } = await afterFirstMention('thread-rejudge-no-requests', { 'FAC-1': AUTO_NO, 'FAC-2': { status: 'done', auto: true } });
     agents.queue('extract', extracted());
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.filed, []);
@@ -1025,7 +1025,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     const otherChannel = await fx.tasks.create({ ...elsewhere, source: `slack:C0OTHER99/${TS1}/${TS1}` });
     for (const task of [other, otherChannel]) await fx.tasks.update(task.id, { auto: false });
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(second.ending.reason, 'no new requests');
     assert.deepEqual(second.retried, []);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
@@ -1188,7 +1188,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
       .queue('judge', judged(true))
       .queue('implement', watched(implementing(GOOD_CHANGE), seen))
       .queue('review', reviewed());
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
 
     // The thread run.
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
@@ -1263,7 +1263,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
 
     // A third mention: the task is no longer blocked, so nothing runs.
     agents.queue('extract', extracted(request(TS1)));
-    const third = await pipeline.run(THREAD, { runTs: TS3 });
+    const third = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.equal(third.ending.kind, 'stopped');
     assert.equal(third.ending.reason, 'no new requests');
     assert.deepEqual(third.retried, []);
@@ -1280,7 +1280,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
       .queue('judge', judged(false, [{ method: 'inspect', text: 'The README mentions the greeting.' }], 'It is unclear what the README should say.'), judged(true))
       .queue('implement', implementing(GOOD_CHANGE))
       .queue('review', reviewed());
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
 
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.filed, ['FAC-2']);
@@ -1324,7 +1324,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
       .queue('extract', extracted())
       .queue('judge', judged(true))
       .queue('implement', watched({ kind: 'abort', reason: 'still cannot find it SECOND-RUN-GIVE-UP' }, seen));
-    const second = await pipeline.run(THREAD, { runTs: TS2 });
+    const second = await pipeline.run(THREAD, { runTs: TS2, workflow: 'change' });
 
     assert.deepEqual(second.ending, { kind: 'completed', step: 'extract', reason: 'completed' });
     assert.deepEqual(second.filed, []);
@@ -1404,7 +1404,7 @@ describe('both pipelines end to end — a later mention re-runs a triaged auto: 
       .queue('judge', judged(true), judged(false, [{ method: 'inspect', text: 'The first paragraph of the README quotes the greeting. SECOND-CRITERION' }], SECOND_NO, REVISED))
       .queue('implement', implementing(GOOD_CHANGE))
       .queue('review', reviewed());
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     // The thread run: nothing filed, both tasks run again, in id order.
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
@@ -1553,7 +1553,7 @@ describe('both pipelines end to end — a later mention resumes a waiting task a
     await pipeline.run(THREAD);
 
     agents.queue('extract', extracted(request(TS1)));
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
 
     assert.deepEqual(second.filed, []);
     assert.deepEqual(second.retried, ['FAC-1']);
@@ -1582,6 +1582,22 @@ describe('thread pipeline — controller follow-on sequences (FACTORY_SPEC §4.2
     assert.deepEqual((await (await openRunDir(result.runDir ?? '')).timeline()).map((e) => e.step), ['read-thread', 'controller', 'extract', 'file']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1']);
     assert.equal((await fx.tasks.list()).length, 1);
+  });
+
+  it('a controller-routed change retries the waiting task and files no request from an older message (FAC-53)', async () => {
+    const { fx, agents, taskPipeline, pipeline } = await filingRig('thread-route-change-older', [
+      { ts: TS1, user: 'U1', text: 'old request' },
+      { ts: TS2, user: 'U1', text: 'feedback on the plan' },
+    ]);
+    const waiting = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: taskSource(THREAD, TS3), description: 'd' });
+    await fx.tasks.update(waiting.id, { status: 'waiting' });
+    agents.queue('controller', followOn('change')).queue('extract', extracted(request(TS1, { title: 'Old held-back request' })));
+    const result = await pipeline.run(THREAD, { runTs: TS2 });
+    assert.equal(result.ending.kind, 'completed', JSON.stringify(result.ending));
+    assert.deepEqual(result.filed, []);
+    assert.deepEqual(result.retried, [waiting.id]);
+    assert.deepEqual(taskPipeline.ran, [waiting.id]);
+    assert.equal((await fx.tasks.list()).length, 1, 'no task was filed');
   });
 
   it('a status request answered by the controller makes no investigate call; a code question follows with then: question', async () => {
@@ -1765,7 +1781,7 @@ describe('several tasks in one thread (FAC-30)', () => {
 
   it('a bare go with two tasks waiting starts neither and asks which one', async () => {
     const { fx, pipeline, taskPipeline } = await twoWaiting('several-bare', '<@UBOT> go');
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, []);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
     const posts = postTexts(fx).slice(2);
@@ -1777,7 +1793,7 @@ describe('several tasks in one thread (FAC-30)', () => {
 
   it('go FAC-2 starts only FAC-2', async () => {
     const { fx, pipeline, taskPipeline } = await twoWaiting('several-named', '<@UBOT> go FAC-2');
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
     assert.equal((await fx.tasks.read('FAC-1')).status, 'waiting');
@@ -1786,7 +1802,7 @@ describe('several tasks in one thread (FAC-30)', () => {
 
   it('a link to the plan message of FAC-1 starts only FAC-1', async () => {
     const { pipeline, taskPipeline } = await twoWaiting('several-link', '<@UBOT> go https://x.slack.com/archives/C0123ABCD/p1734251100000100');
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-1']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
   });
@@ -1794,7 +1810,7 @@ describe('several tasks in one thread (FAC-30)', () => {
   it('one waiting task still starts on a bare go', async () => {
     const { fx, pipeline, taskPipeline } = await twoWaiting('several-one', '<@UBOT> go');
     await fx.tasks.update('FAC-2', { status: 'done' });
-    const second = await pipeline.run(THREAD, { runTs: TS3 });
+    const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
     assert.deepEqual(second.retried, ['FAC-1']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
   });
@@ -1825,7 +1841,7 @@ describe('several tasks in one thread (FAC-30)', () => {
 
     it('a plain mention keeps it held while the first task is unfinished', async () => {
       const { fx, pipeline, taskPipeline } = await ordered('order-plain', '<@UBOT> go');
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
       assert.deepEqual(second.retried, []);
       assert.deepEqual(taskPipeline.ran, ['FAC-1']);
       assert.equal((await fx.tasks.read('FAC-2')).status, 'blocked');
@@ -1833,7 +1849,7 @@ describe('several tasks in one thread (FAC-30)', () => {
 
     it('naming the task starts it anyway', async () => {
       const { pipeline, taskPipeline } = await ordered('order-named', '<@UBOT> go FAC-2');
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
       assert.deepEqual(second.retried, ['FAC-2']);
       assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
     });
@@ -1841,7 +1857,7 @@ describe('several tasks in one thread (FAC-30)', () => {
     it('a plain mention starts it once the first task is done', async () => {
       const { fx, pipeline, taskPipeline } = await ordered('order-done', '<@UBOT> go');
       await fx.tasks.update('FAC-1', { status: 'done' });
-      const second = await pipeline.run(THREAD, { runTs: TS3 });
+      const second = await pipeline.run(THREAD, { runTs: TS3, workflow: 'change' });
       assert.deepEqual(second.retried, ['FAC-2']);
       assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
     });
