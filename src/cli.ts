@@ -490,6 +490,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       const outcome = await pipeline.click(click, {
         dispatch: submit,
         dispatchState: () => ({ ongoing: dispatcher.ongoing, concurrency: limits.concurrencyLimit, pending: limits.pendingLimit }),
+        cancel: (id) => dispatcher.cancel(id),
       });
       out(`click ${click.actionId} ${click.thread.channel}/${click.thread.threadTs} by ${click.user} → ${outcome}`);
     },
