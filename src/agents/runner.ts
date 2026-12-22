@@ -7,7 +7,7 @@ import type { CacheTtl, RemoteMcpServer } from '../config.js';
 import type { AgentUsage } from '../metrics.js';
 import { AGENT_TOOL, collectActivity, emptyActivity } from './activity.js';
 import { loadSystemPrompt } from './prompt.js';
-import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, McpWorkflow, SdkTool } from '../types.js';
+import type { AgentAccess, AgentRequest, AgentResult, AgentRunner, McpWorkflow, SdkTool, StepResult } from '../types.js';
 
 export { AGENT_TOOL, bashReadPaths, collectActivity, emptyActivity } from './activity.js';
 
@@ -21,6 +21,7 @@ export function factoryToolName(name: string): string {
 
 /** The in-process tool an agent calls to give up, as the SDK names it. */
 export const ABORT_TOOL = factoryToolName('abort');
+export const ESCALATE_TOOL = factoryToolName('escalate');
 export const ABORT_REPLY =
   'Abort recorded. Stop now. If you called abort by mistake and can complete the step, call StructuredOutput with your result instead; a valid result replaces the abort.';
 
@@ -276,6 +277,7 @@ type Attempt =
   | { kind: 'output'; value: unknown; costUsd: number }
   | { kind: 'invalid'; message: string; costUsd: number }
   | { kind: 'abort'; reason: string }
+  | { kind: 'escalated'; result: StepResult }
   | { kind: 'error'; message: string };
 
 function errorMessage(err: unknown): string {
@@ -404,8 +406,11 @@ export function sessionRetryPrompt(invalid: string): string {
  *   `agents: { reader }` (`readerAgent`); the hook runs `reader` calls in the foreground and refuses
  *   other agent types, and applies its path rules to the readers' tool calls too. Readers need `cwd`.
  * - Every SDK message is appended to `transcriptPath` as one JSON line.
- * - A call to `abort` wins over any output. An output that fails the schema is
- *   retried once, then is an error. Exceeding the timeout is an error.
+ * - A valid output after a call to `abort` wins; without one the call is an abort. An output that
+ *   fails the schema is retried once, then is an error. Exceeding the timeout is an error.
+ * - A request with `escalate` gets an `escalate` tool in place of `abort`: the handler waits for
+ *   `escalate(message)` with the step's timer paused. A `reply` goes back to the agent; an `end`
+ *   stops the query and the call returns `escalated` with that result (FAC-57).
  * - `onAttempt` gets the tokens and cost of every attempt, failed ones included.
  * - Without `session` the SDK keeps no session (`persistSession: false`). With `session` it does;
  *   `resume: false` starts session `id` (SDK `sessionId`), `resume: true` continues it (SDK
@@ -429,30 +434,56 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     if (remaining <= 0) return { kind: 'error', message: timeoutMessage(req.timeoutMs ?? options.stepTimeoutMs) };
 
     let aborted: { reason: string } | undefined;
+    let ended: StepResult | undefined;
+    let timedOut = false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timerDue = Date.now() + remaining;
+    const arm = (ms: number): void => {
+      timerDue = Date.now() + ms;
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, ms);
+    };
+    const escalate = req.escalate;
     const extraTools = req.tools ?? [];
     const factory = createSdkMcpServer({
       name: FACTORY_SERVER,
       version: '1.0.0',
       tools: [
         ...extraTools,
-        tool(
-          'abort',
-          'Give up on this step. Call it when the step cannot be completed; give the reason in one or two sentences.',
-          { reason: z.string() },
-          async (args) => {
-            aborted = { reason: args.reason };
-            return { content: [{ type: 'text', text: ABORT_REPLY }] };
-          },
-        ),
+        escalate !== undefined
+          ? tool(
+              'escalate',
+              'Send the controller a message when you cannot proceed: describe the problem and why you cannot go on. The call waits for the controller, which answers with directions or ends the run.',
+              { message: z.string() },
+              async (args) => {
+                const left = Math.max(timerDue - Date.now(), 1);
+                clearTimeout(timer);
+                const answer = await escalate(args.message);
+                if (!timedOut && !stopped) arm(left);
+                if (answer.kind === 'reply') {
+                  return { content: [{ type: 'text', text: `The controller answered:\n${answer.text}\nContinue the step with this.` }] };
+                }
+                ended = answer.result;
+                controller.abort();
+                return { content: [{ type: 'text', text: 'The controller ended this run. Stop now.' }] };
+              },
+            )
+          : tool(
+              'abort',
+              'Give up on this step. Call it when the step cannot be completed; give the reason in one or two sentences.',
+              { reason: z.string() },
+              async (args) => {
+                aborted = { reason: args.reason };
+                return { content: [{ type: 'text', text: ABORT_REPLY }] };
+              },
+            ),
       ],
     });
 
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, remaining);
+    arm(remaining);
     let stopped = false;
     const onStop = (): void => {
       stopped = true;
@@ -470,7 +501,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       allowedTools: [
         ...tools,
         ...extraTools.map((extra) => factoryToolName(extra.name)),
-        ABORT_TOOL,
+        ...(escalate !== undefined ? [ESCALATE_TOOL] : [ABORT_TOOL]),
         ...remote.map((server) => mcpServerRule(server.name)),
       ],
       mcpServers: {
@@ -519,7 +550,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         }
       }
     } catch (err) {
-      if (aborted === undefined && !timedOut && !stopped) {
+      if (aborted === undefined && ended === undefined && !timedOut && !stopped) {
         const tail = stderrTail.trim();
         return { kind: 'error', message: `agent run failed: ${errorMessage(err)}${tail ? `\n${tail}` : ''}` };
       }
@@ -529,6 +560,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }
 
     if (stopped) return { kind: 'error', message: STOPPED_MESSAGE };
+    if (ended !== undefined) return { kind: 'escalated', result: ended };
     if (aborted !== undefined) {
       if (outcome?.kind === 'output' && outcome.value !== undefined && outcome.value !== null) return outcome;
       return { kind: 'abort', reason: aborted.reason };
@@ -579,7 +611,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         return { kind: 'error', message: `agent step ${req.step}: reader agents need a working directory` };
       }
       const extraNames = (req.tools ?? []).map((extra) => extra.name);
-      const clash = extraNames.find((name, index) => name === 'abort' || extraNames.indexOf(name) !== index);
+      const clash = extraNames.find((name, index) => name === 'abort' || name === 'escalate' || extraNames.indexOf(name) !== index);
       if (clash !== undefined) {
         return { kind: 'error', message: `agent step ${req.step}: extra tool name ${clash} is taken` };
       }
@@ -612,7 +644,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         const result = await attempt(req, prompt, session, deadline, observe);
         if (reported !== undefined) sessionId = reported;
         req.onAttempt?.(meter.usage(n, { ...counts, resumed: session?.resume === true }));
-        if (result.kind === 'abort' || result.kind === 'error') return result;
+        if (result.kind === 'abort' || result.kind === 'error' || result.kind === 'escalated') return result;
         costUsd += result.costUsd;
         if (result.kind === 'output') {
           const parsed = req.schema.safeParse(result.value);

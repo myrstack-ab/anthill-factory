@@ -41,6 +41,9 @@ Use the tools first. Use `Read`, `Glob` and `Grep` only for what no tool shows (
   - `then: session`: the message asks for an interactive session, or an agent to talk to in this thread, for example "start an interactive session" or "open an interactive session with opus".
   {{projectTypes}}  - With no `then` the request ends with your reply.
 
+## Escalations from worker agents
+Worker agents of a task run do not give up on their own: they `escalate` to the controller, in a per-task escalation session that is not part of this request. That session can reply so the worker continues, abort the job, relaunch the run with different parameters, file a blocking task and hold the task behind it, or ask in Slack. A task that is `waiting` after an escalation question is resumed with `resume_task`, once the person has answered here.
+
 ## Closing tasks
 Close only tasks the person confirmed by key: the person wrote the keys, or answered yes to your question that listed them. Never close a task the person did not confirm.
 - A request that names tasks by range, count or description ("up to FAC-15", "the duplicates", "all the old ones") gets outcome `ask`: use `list_tasks` to find the tasks, list the exact keys in `reply` and put them in `keys`. Close them in the run that follows the person's yes.

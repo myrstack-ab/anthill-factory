@@ -137,6 +137,8 @@ export interface ControllerSession {
   stops: Map<string, StopRequest>;
   /** Tasks to file, in call order (`file_task`). */
   files: FileRequest[];
+  /** Set in an escalation session (FAC-57): the task whose worker escalated, the only one `resume_task` may relaunch while its run is live. */
+  escalating?: string;
 }
 
 /** The `controller` artifact. */
@@ -321,6 +323,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     if (!session.keys.includes(task.id)) {
       return `${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`;
     }
+    if (options.resume === true && task.id === session.escalating) return undefined;
     if (await isRunLive(ctx.factory.home, task.id)) return `${task.id} has a run in flight; it can be changed or resumed when that run ends`;
     if (task.status === 'in-progress' && (await lastRunOf(ctx.factory.home, task.id))?.ended === 'crashed') return undefined;
     // A task with an open pull request can be resumed into the revision flow, and nothing else (FAC-24).
@@ -543,6 +546,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       if (!session.keys.includes(task.id)) {
         return fail(`${task.id} is not named in the request or its thread; you may only change ${session.keys.join(', ') || '(no task)'}`);
       }
+      if (session.escalating !== undefined) return fail('end the escalation with abort or relaunch instead');
       if (task.status === 'done' || task.status === 'discarded' || task.status === 'validation') {
         return fail(`${task.id} is ${task.status}: it is finished, there is no run to stop`);
       }
@@ -935,6 +939,11 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
   ) as unknown as SdkTool;
 }
 
+/** The controller-only `github` tool for a session; the escalation session uses it too (FAC-57). */
+export function sessionGitHubTool(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool {
+  return createGitHubTool(ctx.project.repo, (u) => session.updates.push(u), options.github);
+}
+
 /** The controller's agent call, 21 tools (the nineteen of createControllerTools, file_task, and github, controller only): read access to the factory's own directories, its tools, its output schema and the prompt vars. */
 export async function buildControllerCall(
   ctx: RunContext,
@@ -954,7 +963,7 @@ export async function buildControllerCall(
     tools: [
       ...createControllerTools(ctx, session, options),
       fileTaskTool(ctx, session, input.sourceTs),
-      createGitHubTool(ctx.project.repo, (u) => session.updates.push(u), options.github),
+      sessionGitHubTool(ctx, session, options),
     ],
     schema: controllerSchemaFor(isFactory),
     vars: {

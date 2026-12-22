@@ -1395,3 +1395,40 @@ describe('controller — read_slack_thread (FAC-55)', () => {
     assert.equal((await r.call({})).isError, true);
   });
 });
+
+describe('controller — escalation sessions (FAC-57)', () => {
+  it('resume_task accepts the running escalating task only when the session is the escalation of it', async () => {
+    const r = await rig('ctl-esc-resume');
+    await setup(r, { status: 'in-progress', auto: true });
+    activeTasks.add('FAC-1');
+    try {
+      const refused = await r.call('resume_task', { key: 'FAC-1', step: 'judge' });
+      assert.equal(refused.isError, true);
+      assert.match(refused.text, /run in flight/);
+      r.session.escalating = 'FAC-1';
+      const accepted = await r.call('resume_task', { key: 'FAC-1', step: 'judge' });
+      assert.equal(accepted.isError, false, accepted.text);
+      assert.ok(r.session.resumes.has('FAC-1'));
+      r.session.escalating = 'FAC-2';
+      r.session.resumes.clear();
+      assert.equal((await r.call('resume_task', { key: 'FAC-1', step: 'judge' })).isError, true);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+
+  it('stop_task refuses in an escalation: end it with abort or relaunch', async () => {
+    const r = await rig('ctl-esc-stop');
+    await setup(r, { status: 'in-progress' });
+    activeTasks.add('FAC-1');
+    try {
+      r.session.escalating = 'FAC-1';
+      const result = await r.call('stop_task', { key: 'FAC-1' });
+      assert.equal(result.isError, true);
+      assert.match(result.text, /end the escalation with abort or relaunch instead/);
+      assert.equal(r.session.stops.size, 0);
+    } finally {
+      activeTasks.delete('FAC-1');
+    }
+  });
+});
