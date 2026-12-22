@@ -41,6 +41,13 @@ describe('console channel (spec §11)', () => {
     assert.deepEqual(await channel.readThread(THREAD), MESSAGES);
   });
 
+  it('readThread keeps the factory flag of a message', async () => {
+    const file = join(dir, 'factory.json');
+    const messages = [{ ts: '1.1', user: 'B1', text: 'notice', factory: true }, { ts: '1.2', user: 'U1', text: 'hi' }];
+    await writeFile(file, JSON.stringify(messages), 'utf8');
+    assert.deepEqual(await createConsoleChannel(file, () => {}).readThread(THREAD), messages);
+  });
+
   it('readThread rejects when the file is absent or is not a list of messages', async () => {
     await assert.rejects(createConsoleChannel(join(dir, 'absent.json'), () => {}).readThread(THREAD));
 

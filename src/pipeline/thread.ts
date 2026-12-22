@@ -264,7 +264,8 @@ export function createThreadPipeline(
         let confirmedBy: string | undefined;
         if (pending !== undefined) {
           await clearShutdown(deps.factory.home, thread);
-          const reply = (await deps.channel.readThread(thread)).find((m) => m.ts === options.runTs);
+          const found = (await deps.channel.readThread(thread)).find((m) => m.ts === options.runTs);
+          const reply = found?.factory === true ? undefined : found;
           if (confirmsShutdown(pending, reply, deps.shutdown !== undefined)) {
             confirmedBy = reply!.user;
           } else {

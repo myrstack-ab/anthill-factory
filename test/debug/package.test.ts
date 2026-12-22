@@ -18,7 +18,7 @@ const MESSAGES: ThreadMessage[] = [
 ];
 const readOptions: unknown[] = [];
 const channel = {
-  readThread: async (_thread: unknown, options?: { includeOwn?: boolean }) => {
+  readThread: async (_thread: unknown, options?: unknown) => {
     readOptions.push(options);
     return MESSAGES;
   },
@@ -99,7 +99,7 @@ describe('buildDebugPackage (docs/specs/factory-debug.md §4.3)', () => {
     assert.deepEqual(thread.messages, MESSAGES);
     const md = await readFile(join(out, 'thread.md'), 'utf8');
     for (const m of MESSAGES) assert.ok(md.includes(m.text) && md.includes(m.ts), m.ts);
-    assert.deepEqual(readOptions, [{ includeOwn: true }]);
+    assert.deepEqual(readOptions, [undefined]);
     assert.match(md, /1700000001\.000100 BOT \[factory post\]: MSG-TWO/);
     assert.equal(md.split('[factory post]').length, 2, 'only the factory message is marked');
     assert.ok(pkg.files.includes('data/runs/threads/1700000001.000100/controller.json'), 'thread run found by a factory post ts');

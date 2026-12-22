@@ -1,10 +1,11 @@
+import { fromPeople } from '../channel/channel.js';
 import type { ThreadMessage } from '../channel/channel.js';
 import type { RunContext } from '../types.js';
 import type { ControllerQuestion } from '../work/order.js';
 
-/** The thread message with ts `mentionTs`, else the last message; undefined for an empty thread. */
+/** The thread message with ts `mentionTs`, else the last message from a person (never a factory post); undefined for an empty thread. */
 export function triggerMessage(thread: readonly ThreadMessage[], mentionTs: string | undefined): ThreadMessage | undefined {
-  return thread.find((m) => m.ts === mentionTs) ?? thread[thread.length - 1];
+  return thread.find((m) => m.ts === mentionTs) ?? fromPeople(thread).at(-1);
 }
 
 /** The task keys `<PREFIX>-<n>` in the text (case-insensitive, on word boundaries), upper-cased, unique, in order. */

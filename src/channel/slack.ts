@@ -201,8 +201,8 @@ function platformError(err: unknown): string | undefined {
  *   reaction (the new one is added before the previous is removed; already present or absent is not an error).
  * - `readThread` returns the messages of the thread, oldest first, as `{ ts, user, text }`;
  *   `user` is the author's user id, or the bot id for a bot message. The messages of the bot
- *   the client is authenticated as are never among them, unless `options.includeOwn` is set: then they are kept, in
- *   thread order, marked `factory: true`: its identity is resolved with
+ *   the client is authenticated as are among them, in thread order, marked `factory: true` (the thread root
+ *   included: `conversations.replies` returns it first): its identity is resolved with
  *   `auth.test` on the first read and remembered; a failing `auth.test` fails the read.
  * - `post` sends the text, neutralised (the `<@id>` of `options.mentions` stay live mentions), as a reply in the thread, and resolves with the ts
  *   `chat.postMessage` returns (the local clock before the call, as a ts, if Slack returns none).
@@ -393,7 +393,6 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
           const isOwn =
             (own.userId !== undefined && message.user === own.userId) ||
             (own.botId !== undefined && message.bot_id === own.botId);
-          if (isOwn && readOptions.includeOwn !== true) continue;
           messages.push({
             ts: message.ts,
             user: message.user ?? message.bot_id ?? 'unknown',

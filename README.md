@@ -403,6 +403,10 @@ An automatic update restarts the bot: open sessions are saved and resume in the 
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
 shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
 
+## Thread context
+
+Every thread read returns the whole thread, including the factory's own posts (notices, execution triggers, questions, errors and a factory-posted first message), each marked as a factory post. Agents therefore see everything said in the thread, and each message appears once in a prompt. A factory post still never starts a run.
+
 ## Overseer
 
 The overseer is one long-lived agent session that watches every failed job: a task run that stops

@@ -1,3 +1,4 @@
+import { threadContext } from '../channel/channel.js';
 import type { ThreadMessage } from '../channel/channel.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 
@@ -16,7 +17,7 @@ export const readThreadStep: Step = {
     const artifact: ThreadArtifact = {
       channel: ctx.thread.channel,
       threadTs: ctx.thread.threadTs,
-      messages: messages.map(({ ts, user, text }) => ({ ts, user, text })),
+      messages: threadContext(messages),
     };
     await ctx.run.write('thread', artifact);
     return { kind: 'continue' };

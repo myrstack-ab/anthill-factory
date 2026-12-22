@@ -10,6 +10,7 @@ import { isFactoryProject } from '../factory-project.js';
 import { removeWorktree, repoPath } from '../git/workspace.js';
 import { metricsSummary } from '../metrics.js';
 import type { FactoryArtifact } from '../runs/factory-commit.js';
+import { fromPeople } from '../channel/channel.js';
 import type { ThreadMessage, ThreadRef } from '../channel/channel.js';
 import { TASK_TYPES } from '../types.js';
 import type { RunContext, Step, StepResult, TaskStatus } from '../types.js';
@@ -61,12 +62,13 @@ export const NOT_IN_PROJECT = 'request type debug does not exist in this project
 
 /**
  * The thread to debug: the first Slack thread link in the mentioning message, else the first link in
- * any message of the current thread, else the current thread itself.
+ * a person's message of the current thread, else in a factory post, else the current thread itself.
  */
 export function targetThread(messages: readonly ThreadMessage[], mention: ThreadMessage | undefined, current: ThreadRef): ThreadRef {
   const fromMention = mention === undefined ? undefined : threadFromLink(mention.text);
   if (fromMention !== undefined) return fromMention;
-  const fromThread = messages.map((m) => threadFromLink(m.text)).find((t) => t !== undefined);
+  // A person's link wins over a link in a factory post.
+  const fromThread = [...fromPeople(messages), ...messages.filter((m) => m.factory === true)].map((m) => threadFromLink(m.text)).find((t) => t !== undefined);
   return fromThread ?? { channel: current.channel, threadTs: current.threadTs };
 }
 

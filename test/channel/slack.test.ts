@@ -143,42 +143,53 @@ const OWN_AS_BOT: FakeMessage = { ts: '1734251050.005500', bot_id: OWN_BOT, text
 const OWN_AS_BOTH: FakeMessage = { ts: '1734251060.006600', user: OWN_USER, bot_id: OWN_BOT, text: 'FAC-1: pull request opened' };
 const OTHER_BOT: FakeMessage = { ts: '1734251070.006900', bot_id: 'B0OTHERBOT', text: 'CI failed on main.' };
 
-describe('Slack channel — readThread leaves out the bot\'s own messages (spec §3)', () => {
-  it('returns the messages of other authors and drops those of the bot the client is authenticated as', async () => {
+describe('Slack channel — readThread keeps the bot\'s own messages as factory posts (spec §3)', () => {
+  it('returns every message in thread order, the bot\'s own marked factory, other bots\' not', async () => {
     const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT, OWN_AS_BOTH, OTHER_BOT, HUMAN_2]] });
     const messages = await createSlackChannel(slack.client).readThread(THREAD);
     assert.deepEqual(messages, [
       { ts: '1734251000.001200', user: 'U1', text: 'The greeting should address the whole world.' },
+      { ts: OWN_AS_USER.ts, user: OWN_USER, text: OWN_AS_USER.text, factory: true },
+      { ts: OWN_AS_BOT.ts, user: OWN_BOT, text: OWN_AS_BOT.text, factory: true },
+      { ts: OWN_AS_BOTH.ts, user: OWN_USER, text: OWN_AS_BOTH.text, factory: true },
       { ts: '1734251070.006900', user: 'B0OTHERBOT', text: 'CI failed on main.' },
       { ts: '1734251090.007700', user: 'U2', text: 'Also the README should mention the greeting.' },
     ]);
   });
 
-  it('a message with the bot\'s user id is dropped; one with its bot id is dropped; another bot\'s message is kept', async () => {
-    const read = async (message: FakeMessage): Promise<number> =>
-      (await createSlackChannel(fakeSlack({ pages: [[message]] }).client).readThread(THREAD)).length;
-    assert.equal(await read(OWN_AS_USER), 0, 'own user id');
-    assert.equal(await read(OWN_AS_BOT), 0, 'own bot id');
-    assert.equal(await read(OWN_AS_BOTH), 0, 'both ids');
-    assert.equal(await read(OTHER_BOT), 1, 'another bot');
-    assert.equal(await read(HUMAN_1), 1, 'a person');
+  it('a message with the bot\'s user id or bot id is marked factory; another bot\'s message and a person\'s are not', async () => {
+    const read = async (message: FakeMessage): Promise<boolean | undefined> =>
+      (await createSlackChannel(fakeSlack({ pages: [[message]] }).client).readThread(THREAD))[0]?.factory;
+    assert.equal(await read(OWN_AS_USER), true, 'own user id');
+    assert.equal(await read(OWN_AS_BOT), true, 'own bot id');
+    assert.equal(await read(OWN_AS_BOTH), true, 'both ids');
+    assert.equal(await read(OTHER_BOT), undefined, 'another bot');
+    assert.equal(await read(HUMAN_1), undefined, 'a person');
   });
 
-  it('a thread holding only the bot\'s messages reads as empty', async () => {
-    const slack = fakeSlack({ pages: [[OWN_AS_USER, OWN_AS_BOT]] });
-    assert.deepEqual(await createSlackChannel(slack.client).readThread(THREAD), []);
+  it('a factory-posted thread root is returned first, marked factory, before a person\'s reply', async () => {
+    const root: FakeMessage = { ts: THREAD.threadTs, bot_id: OWN_BOT, text: 'Overseer: FAC-3 is stuck' };
+    const reply: FakeMessage = { ts: '1734251999.000100', user: 'U1', text: 'resume it' };
+    const messages = await createSlackChannel(fakeSlack({ pages: [[root, reply]] }).client).readThread(THREAD);
+    assert.deepEqual(messages.map((m) => [m.ts, m.factory]), [[THREAD.threadTs, true], [reply.ts, undefined]]);
+  });
+
+  it('the same message on two pages is returned once', async () => {
+    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_BOT], [OWN_AS_BOT, HUMAN_2]] });
+    const messages = await createSlackChannel(slack.client).readThread(THREAD);
+    assert.deepEqual(messages.map((m) => m.ts), [HUMAN_1.ts, OWN_AS_BOT.ts, HUMAN_2.ts]);
   });
 
   it('the bot is recognised by its user id alone when auth.test gives no bot id, and by its bot id alone when it gives no user id', async () => {
     const byUser = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OTHER_BOT]], identity: { user_id: OWN_USER } });
     assert.deepEqual(
       (await createSlackChannel(byUser.client).readThread(THREAD)).map((message) => message.user),
-      ['U1', 'B0OTHERBOT'],
+      ['U1', OWN_USER, 'B0OTHERBOT'],
     );
     const byBot = fakeSlack({ pages: [[HUMAN_1, OWN_AS_BOT, OTHER_BOT]], identity: { bot_id: OWN_BOT } });
     assert.deepEqual(
       (await createSlackChannel(byBot.client).readThread(THREAD)).map((message) => message.user),
-      ['U1', 'B0OTHERBOT'],
+      ['U1', OWN_BOT, 'B0OTHERBOT'],
     );
   });
 
@@ -186,19 +197,19 @@ describe('Slack channel — readThread leaves out the bot\'s own messages (spec 
     const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]] });
     const channel = createSlackChannel(slack.client);
     assert.equal(slack.authCalls(), 0, 'building the channel calls nothing');
-    assert.equal((await channel.readThread(THREAD)).length, 1);
-    assert.equal((await channel.readThread(THREAD)).length, 1);
+    assert.equal((await channel.readThread(THREAD)).length, 2);
+    assert.equal((await channel.readThread(THREAD)).length, 2);
     assert.equal(slack.authCalls(), 1);
     assert.equal(slack.replies.length, 2);
   });
 
-  it('a failing auth.test fails the read rather than returning the bot\'s messages; the next read asks again', async () => {
+  it('a failing auth.test fails the read rather than returning unmarked messages; the next read asks again', async () => {
     const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]], authFailures: 1 });
     const channel = createSlackChannel(slack.client);
     await assert.rejects(channel.readThread(THREAD), /AUTH-FAILURE-MARKER/);
     assert.deepEqual(
       (await channel.readThread(THREAD)).map((message) => message.user),
-      ['U1'],
+      ['U1', OWN_USER],
     );
     assert.equal(slack.authCalls(), 2);
   });
@@ -206,27 +217,6 @@ describe('Slack channel — readThread leaves out the bot\'s own messages (spec 
   it('an auth.test answer with neither a user id nor a bot id fails the read', async () => {
     const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER]], identity: {} });
     await assert.rejects(createSlackChannel(slack.client).readThread(THREAD));
-  });
-});
-
-describe('Slack channel — readThread with includeOwn keeps the bot\'s own messages as factory posts', () => {
-  it('returns them in thread order, marked factory, beside the others', async () => {
-    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT, OTHER_BOT, HUMAN_2]] });
-    const messages = await createSlackChannel(slack.client).readThread(THREAD, { includeOwn: true });
-    assert.deepEqual(
-      messages.map((m) => [m.ts, m.factory]),
-      [
-        ['1734251000.001200', undefined],
-        [OWN_AS_USER.ts, true],
-        [OWN_AS_BOT.ts, true],
-        ['1734251070.006900', undefined],
-        ['1734251090.007700', undefined],
-      ],
-    );
-  });
-  it('without the option the bot\'s messages stay out', async () => {
-    const slack = fakeSlack({ pages: [[HUMAN_1, OWN_AS_USER, OWN_AS_BOT]] });
-    assert.equal((await createSlackChannel(slack.client).readThread(THREAD, {})).length, 1);
   });
 });
 
@@ -242,7 +232,7 @@ describe('Slack channel — readThread reads the whole thread, page by page (spe
     const messages = await createSlackChannel(slack.client).readThread(THREAD);
     assert.deepEqual(
       messages.map((message) => message.ts),
-      ['1734251000.001200', '1734251070.006900', '1734251090.007700'],
+      ['1734251000.001200', OWN_AS_USER.ts, OWN_AS_BOT.ts, '1734251070.006900', '1734251090.007700'],
     );
     assert.equal(slack.replies.length, 3);
   });
@@ -261,12 +251,12 @@ describe('Slack channel — readThread reads the whole thread, page by page (spe
     );
   });
 
-  it('the bot\'s own messages are dropped on every page', async () => {
+  it('the bot\'s own messages are kept, marked factory, on every page', async () => {
     const slack = fakeSlack({ pages: [[OWN_AS_USER], [HUMAN_1, OWN_AS_BOT], [OWN_AS_BOTH, HUMAN_2]] });
     const messages = await createSlackChannel(slack.client).readThread(THREAD);
     assert.deepEqual(
-      messages.map((message) => message.user),
-      ['U1', 'U2'],
+      messages.map((message) => [message.user, message.factory]),
+      [[OWN_USER, true], ['U1', undefined], [OWN_BOT, true], [OWN_USER, true], ['U2', undefined]],
     );
     assert.equal(slack.authCalls(), 1);
   });

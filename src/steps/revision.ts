@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
+import { threadContext } from '../channel/channel.js';
 import { callAgent, dataBlock, projectVars, taskBlock } from '../agents/prompt.js';
 import { readerModel } from '../config.js';
 import { exec } from '../exec.js';
@@ -215,7 +216,7 @@ export function createReviseStep(): Step {
     async run(ctx: RunContext): Promise<StepResult> {
       const { task, workspace } = await requireTaskAndWorkspace(ctx, 'revise');
       const revision = await ctx.run.read<RevisionArtifact>('revision');
-      const messages = (await ctx.channel.readThread(ctx.thread)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const messages = threadContext(await ctx.channel.readThread(ctx.thread));
       const thread: ThreadArtifact = { channel: ctx.thread.channel, threadTs: ctx.thread.threadTs, messages };
       const findings = ctx.findings;
       const attempt = ctx.rewinds + 1;
