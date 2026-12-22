@@ -1585,7 +1585,7 @@ describe('thread pipeline — controller follow-on sequences (FACTORY_SPEC §4.2
       { ts: TS1, user: 'U1', text: 'old request' },
       { ts: TS2, user: 'U1', text: 'feedback on the plan' },
     ]);
-    const waiting = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: taskSource(THREAD, TS1), description: 'd' });
+    const waiting = await fx.tasks.create({ title: 'T', type: 'tweak', project: 'fake', source: taskSource(THREAD, TS3), description: 'd' });
     await fx.tasks.update(waiting.id, { status: 'waiting' });
     agents.queue('controller', followOn('change')).queue('extract', extracted(request(TS1, { title: 'Old held-back request' })));
     const result = await pipeline.run(THREAD, { runTs: TS2 });
