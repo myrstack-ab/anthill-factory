@@ -420,7 +420,10 @@ updated after every incident, survives restarts, and is summarized with `haiku` 
 `overseer.journal-chars`. The session itself is new for every start. Near `overseer.compact-tokens` the
 overseer updates its journal and the session is compacted; if that is not possible the session
 restarts and the journal is read back to it. Systemic suggestions go to `overseer.channel`
-(default `watch.notify`). Set `overseer.enabled: false` to turn it off. Details: FACTORY_SPEC §4.8.
+(default `watch.notify`), as `Overseer suggestion — <task key> (<ending>, thread <Slack link>): …`; the key and link
+are left out when unknown. The controller, session agent and overseer can read a linked thread with the
+read-only `read_slack_thread` tool (a live read through the Slack channel, chosen over a cached transcript
+file, which would be stale and need storage). Set `overseer.enabled: false` to turn it off. Details: FACTORY_SPEC §4.8.
 
 ## Giving feedback
 

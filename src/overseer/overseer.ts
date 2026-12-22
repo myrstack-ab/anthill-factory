@@ -13,6 +13,7 @@ import type { Channel } from '../channel/channel.js';
 import { overseerSettings, stepModel } from '../config.js';
 import type { FactoryConfig } from '../config.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import { slackMessageLink } from '../report.js';
 import { createOverseerRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import type { SessionContext } from '../session/manager.js';
@@ -23,6 +24,23 @@ import type { RunContext } from '../types.js';
 import { openJournal } from './journal.js';
 import type { Journal } from './journal.js';
 import { createOverseerTools } from './tools.js';
+
+/** "FAC-1 (aborted at gates, thread <link>)"; parts that are unknown are left out, `''` when nothing is known. */
+export function taskReference(event: Pick<JobFailedEvent, 'taskId' | 'thread' | 'ending'>): string {
+  const key = typeof event.taskId === 'string' ? event.taskId.trim() : '';
+  const thread = event.thread as Partial<JobFailedEvent['thread']> | undefined;
+  const channel = thread?.channel?.trim() ?? '';
+  const ts = thread?.threadTs?.trim() ?? '';
+  const link = channel !== '' && /^\d+\.\d+$/.test(ts) ? slackMessageLink(channel, ts) : '';
+  const ending = event.ending === undefined ? '' : `${event.ending.kind} at ${event.ending.step}`;
+  const details = [ending, link === '' ? '' : `thread ${link}`].filter((p) => p !== '').join(', ');
+  return [key, details === '' ? '' : key === '' ? details : `(${details})`].filter((p) => p !== '').join(' ');
+}
+
+function suggestionPost(event: JobFailedEvent, suggestion: string): string {
+  const ref = taskReference(event);
+  return ref === '' ? `Overseer suggestion: ${suggestion}` : `Overseer suggestion — ${ref}: ${suggestion}`;
+}
 
 /** The model that summarizes a journal that grew too long. */
 export const JOURNAL_SUMMARY_MODEL = 'haiku';
@@ -162,7 +180,7 @@ export function createOverseer(deps: OverseerDeps): Overseer {
     if (out.suggestion !== undefined) {
       if (deps.notify !== undefined) {
         const notify = deps.notify;
-        await act('posting the suggestion', event, () => notify(`Overseer suggestion: ${out.suggestion}`));
+        await act('posting the suggestion', event, () => notify(suggestionPost(event, out.suggestion ?? '')));
       } else {
         lines.push(`Suggestion: ${out.suggestion}`);
       }

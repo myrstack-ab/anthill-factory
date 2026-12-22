@@ -8,6 +8,7 @@ import { applyFile, buildControllerCall, configRuleText, decisionProblems, flows
 import { toolsFor } from '../../src/agents/runner.js';
 import { writeFile } from 'node:fs/promises';
 import type { ControllerOptions, ControllerSession } from '../../src/steps/controller.js';
+import type { Channel, ReadThreadOptions, ThreadRef } from '../../src/channel/channel.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { FLOWS } from '../../src/types.js';
@@ -366,7 +367,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
     assert.deepEqual(
       (request.tools as SdkTool[]).map((t) => t.name),
-      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task', 'github'],
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task', 'github'],
     );
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
@@ -1139,7 +1140,7 @@ describe('controller — new tools (FAC-14)', () => {
     const { ctx, session } = await build('ctl-session-tools');
     const { createSessionTools } = await import('../../src/session/tools.js');
     const names = createSessionTools(ctx, session).map((t) => t.name);
-    for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
+    for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
     assert.ok(!names.includes('file_task'));
     assert.ok(!names.includes('github'));
   });
@@ -1330,5 +1331,67 @@ describe('controller — feedback tools (FAC-31)', () => {
     assert.match(prompt, /`read_feedback` and then calling `file_task`/);
     const r = await rig('ctl-fb-prompt');
     assert.ok(!createControllerTools(r.ctx, r.session).some((t) => t.name === 'file_feedback'));
+  });
+});
+
+describe('controller — read_slack_thread (FAC-55)', () => {
+  async function rigThread(label: string, readThread: Channel['readThread']) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const calls: { thread: ThreadRef; options: ReadThreadOptions | undefined }[] = [];
+    const channel = {
+      ...fx.channel,
+      readThread: async (thread: ThreadRef, options?: ReadThreadOptions) => {
+        calls.push({ thread, options });
+        return readThread(thread, options);
+      },
+      userName: async (id: string) => {
+        if (id === 'U1') return 'ann';
+        throw new Error('no name');
+      },
+    } as unknown as Channel;
+    const factory = { ...ctx.factory, slack: { ...ctx.factory.slack, channels: { C0123ABCD: 'fake' } } };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] };
+    const tool = createControllerTools({ ...ctx, channel, factory } as RunContext, session).find((t) => t.name === 'read_slack_thread')!;
+    const call = async (args: Record<string, unknown>) => {
+      const result = (await tool.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError === true };
+    };
+    return { call, calls };
+  }
+  const messages = [
+    { ts: '1700000000.000100', user: 'U1', text: 'first' },
+    { ts: '1700000000.000200', user: 'UBOT', text: 'second', factory: true },
+    { ts: '1700000000.000300', user: 'U2', text: 'third' },
+  ];
+
+  it('returns the messages in order with authors, by channel/ts and by link', async () => {
+    const r = await rigThread('slack-thread-ok', async () => messages);
+    const byTs = await r.call({ channel: 'C0123ABCD', ts: '1700000000.000100' });
+    assert.equal(byTs.isError, false);
+    const parsed = JSON.parse(byTs.text) as { messages: { ts: string; user: string; text: string; name?: string; factory?: boolean }[] };
+    assert.deepEqual(parsed.messages.map((m) => m.text), ['first', 'second', 'third']);
+    assert.deepEqual(parsed.messages.map((m) => m.user), ['U1', 'UBOT', 'U2']);
+    assert.equal(parsed.messages[0]!.name, 'ann');
+    assert.equal(parsed.messages[2]!.name, undefined);
+    assert.equal(parsed.messages[1]!.factory, true);
+    const byLink = await r.call({ link: 'https://slack.com/archives/C0123ABCD/p1700000000000100' });
+    assert.equal(byLink.isError, false);
+    assert.deepEqual(r.calls.map((c) => c.thread), [{ channel: 'C0123ABCD', threadTs: '1700000000.000100' }, { channel: 'C0123ABCD', threadTs: '1700000000.000100' }]);
+    assert.equal(r.calls[0]!.options?.includeOwn, true);
+  });
+
+  it('a Slack error is a tool error; other channels and missing arguments are refused', async () => {
+    const r = await rigThread('slack-thread-err', async () => {
+      throw new Error('ratelimited');
+    });
+    const failed = await r.call({ channel: 'C0123ABCD', ts: '1700000000.000100' });
+    assert.equal(failed.isError, true);
+    assert.match(failed.text, /ratelimited/);
+    const other = await r.call({ channel: 'CZZZ', ts: '1700000000.000100' });
+    assert.equal(other.isError, true);
+    assert.match(other.text, /not a channel of this factory/);
+    assert.equal((await r.call({})).isError, true);
   });
 });
