@@ -21,6 +21,6 @@ describe('github tool scope (FAC-51)', () => {
       if ((await readFile(file, 'utf8')).includes('github-tool')) users.push(file);
     }
     assert.deepEqual(users, [join('src', 'steps', 'controller.ts')]);
-    assert.deepEqual((await readdir('scripts')).sort(), ['claude-env.zsh', 'git-bootstrap.sh']);
+    assert.deepEqual((await readdir('scripts')).sort(), ['claude-env.zsh', 'control.sh', 'git-bootstrap.sh']);
   });
 });
