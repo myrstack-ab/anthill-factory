@@ -12,7 +12,7 @@ import { createDetachedWorktree, git, removeWorktree, repoPath } from '../src/gi
 import { createTaskPipeline, taskSteps } from '../src/pipeline/task.js';
 import { CONSOLE_CHANNEL_ID } from '../src/retry.js';
 import { createTaskStore } from '../src/tasks/store.js';
-import type { AgentRunner, RunEnding } from '../src/types.js';
+import type { AgentRunner, RunEnding, Step } from '../src/types.js';
 import { createWorkDir, readSuspended } from '../src/work/workdir.js';
 import { createDryAgents } from './dry-agents.js';
 import { evalRoundStep, hiddenCommand, runChecks, TSC, TYPE_ROOTS, writeRound } from './faults.js';
@@ -58,6 +58,8 @@ export interface CaseOptions {
   dryAgents: boolean;
   /** Progress lines. */
   log: (line: string) => void;
+  /** Edits the task pipeline's step list after `eval-round` is in (a forced fault, for a scripted demonstration). */
+  patchSteps?: (steps: Step[]) => void;
 }
 
 /** `<scenario>-<strategy>-<ttl>-<repeat>`. */
@@ -293,6 +295,7 @@ export async function runCase(options: CaseOptions): Promise<CaseResult> {
     const gates = pipeline.steps.findIndex((s) => s.name === 'gates');
     if (gates < 0) throw new Error('the task pipeline has no gates step');
     pipeline.steps.splice(gates, 0, evalRoundStep(caseDir, scenario.checks));
+    options.patchSteps?.(pipeline.steps);
 
     let answers = 0;
     for (let n = 1; ; n += 1) {

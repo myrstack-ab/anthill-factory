@@ -150,11 +150,12 @@ person would: at the command line, over HTTP, in a browser.
    reuses the plan, so the bar does not move once the code has been seen.
 2. **Start** (harness): when `accept.start` is configured, it runs in the
    worktree in its own process group with `PORT` (and `{port}` in `start` and
-   `url`) set to a free port, output to `<run>/accept/server.log`; the harness
+   `url`) set to a free port, output to `<evidence>/server.log`; the harness
    waits up to `accept.ready-timeout-seconds` for `accept.url` to answer.
 3. **Test** (agent `accept`, model `models.accept`, default `sonnet`, access
    `write` with Bash; the write tools reach only the evidence directory
-   `<run>/accept/` and a scratch directory; the shell refuses git writes). It
+   `<run>/accept/<n>/` (`n` counts the step's executions in the run, so a
+   failed round's evidence survives the rewind) and a scratch directory; the shell refuses git writes). It
    builds what a user would run, carries out every scenario, and saves per
    scenario a transcript (`<id>-transcript.txt`) and, for pages, screenshots
    (Playwright with headless Chromium, installed with the factory). It returns
@@ -171,12 +172,15 @@ The overall verdict is computed by the harness: `fail` when any scenario
 failed; else `blocked` when any is blocked, or a planned scenario was not
 reported, or the plan has none; else `pass`. `fail` returns `rewind` to
 `implement` with findings `acceptance test failed` and, per failed scenario,
-its steps, what was expected and what was observed; it counts against
+its steps, what was expected and what was observed (the first line names the
+failed scenario ids, as the report's rewind list shows it); it counts against
 `limits.rewinds`. `blocked` and `pass` continue; `review` receives the artifact
 as evidence of behaviour (it does not replace the `test` and `inspect` rules,
 §7.4) and the report shows it (§7.5). With `accept.enabled: false` the step
 writes `verdict: 'skipped'` and calls no agent. Writes the artifact `accept`:
-`{ verdict, kind?, reason?, scenarios, summary, evidenceDir?, server?, cleanup }`.
+`{ verdict, kind?, reason?, scenarios, summary, evidenceDir?, server?, cleanup }`;
+the same object goes to `<evidence>/result.json`, so each round's verdict is
+kept beside its evidence.
 
 Known limits: the tester's Bash is not sandboxed beyond the prompt's rules and
 the tidy step; a project whose user-facing surface needs secrets or remote

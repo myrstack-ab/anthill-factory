@@ -132,7 +132,8 @@ export function acceptFindings(artifact: AcceptArtifact): string {
       const steps = s.steps.map((step, i) => `${i + 1}. ${oneLine(step, 300)}`).join(' ');
       return `- ${s.id} ${oneLine(s.title, 200)}: steps: ${steps} — expected: ${oneLine(s.expected, 400)} — observed: ${oneLine(s.observed, 600)}`;
     });
-  return [`${ACCEPT_FAILED}`, ...lines].join('\n');
+  const ids = artifact.scenarios.filter((s) => s.verdict === 'fail').map((s) => s.id);
+  return [`${ACCEPT_FAILED}${ids.length > 0 ? `: ${ids.join(', ')}` : ''}`, ...lines].join('\n');
 }
 
 /** The acceptance plan as markdown, `<run>/acceptance-plan.md`. */
@@ -285,6 +286,18 @@ function playwrightDir(): string {
 
 // ---- The step ----
 
+/**
+ * The evidence directory of this execution: `<root>/<n>`, one per round (a rewind runs the step
+ * again), so a failed round's evidence and `result.json` stay beside the round that passed.
+ */
+export async function nextEvidenceDir(root: string): Promise<string> {
+  await mkdir(root, { recursive: true });
+  const rounds = (await readdir(root)).filter((name) => /^\d+$/.test(name)).map(Number);
+  const dir = join(root, String(rounds.length > 0 ? Math.max(...rounds) + 1 : 1));
+  await mkdir(dir, { recursive: true });
+  return dir;
+}
+
 /** The worktree `accept-plan` reads: the base commit, so the planner never sees the change. */
 export function acceptBaseWorktreePath(workspacePath: string): string {
   return `${workspacePath}-accept-base`;
@@ -352,8 +365,7 @@ export const acceptStep: Step = {
       return { kind: 'continue' };
     }
 
-    const evidenceDir = join(ctx.run.path, 'accept');
-    await mkdir(evidenceDir, { recursive: true });
+    const evidenceDir = await nextEvidenceDir(join(ctx.run.path, 'accept'));
     const scratch = await mkdtemp(join(tmpdir(), `accept-${task.id}-`));
     const head = await revParse(workspace.path, 'HEAD');
     const cleanup: string[] = [];
@@ -389,7 +401,7 @@ export const acceptStep: Step = {
         schema: acceptResultSchema,
         vars: {
           ...projectVars(ctx.project, task.flow),
-            task: taskText,
+          task: taskText,
           criteria: criteriaBlock(task),
           plan: dataBlock('acceptance-plan', JSON.stringify(plan.scenarios, null, 2)),
           planNotes: plan.notes.trim() === '' ? 'None.' : dataBlock('plan-notes', plan.notes.trim()),
@@ -420,6 +432,7 @@ export const acceptStep: Step = {
       cleanup,
     };
     await ctx.run.write('accept', artifact);
+    await writeFile(join(evidenceDir, 'result.json'), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8');
     if (verdict === 'fail') return { kind: 'rewind', to: implementerOf(task.flow), findings: acceptFindings(artifact) };
     return { kind: 'continue' };
   },

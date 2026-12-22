@@ -115,7 +115,8 @@ describe('accept step — pass, fail, blocked (FACTORY_SPEC §7.6)', () => {
     const artifact = await ctx.run.read<AcceptArtifact>('accept');
     assert.equal(artifact.verdict, 'pass');
     assert.equal(artifact.scenarios[0]?.title, ACCEPT_PLAN.scenarios[0]?.title);
-    assert.equal(artifact.evidenceDir, join(ctx.run.path, 'accept'));
+    assert.equal(artifact.evidenceDir, join(ctx.run.path, 'accept', '1'));
+    assert.equal(JSON.parse(readFileSync(join(ctx.run.path, 'accept', '1', 'result.json'), 'utf8')).verdict, 'pass');
     const plan = readFileSync(join(ctx.run.path, 'acceptance-plan.md'), 'utf8');
     assert.match(plan, /## S1\. Run the greeting/);
     assert.match(plan, /Expected: It prints hello, world\./);
@@ -129,7 +130,7 @@ describe('accept step — pass, fail, blocked (FACTORY_SPEC §7.6)', () => {
     assert.equal(result.kind, 'rewind');
     if (result.kind !== 'rewind') return;
     assert.equal(result.to, 'implement');
-    assert.ok(result.findings.startsWith(ACCEPT_FAILED), result.findings);
+    assert.ok(result.findings.startsWith(`${ACCEPT_FAILED}: S1`), result.findings);
     assert.match(result.findings, /observed: It printed hello\./);
     assert.equal((await ctx.run.read<AcceptArtifact>('accept')).verdict, 'fail');
   });
@@ -170,6 +171,9 @@ describe('accept step — pass, fail, blocked (FACTORY_SPEC §7.6)', () => {
     assert.equal((await acceptStep.run(ctx)).kind, 'rewind');
     assert.deepEqual(await acceptStep.run(ctx), { kind: 'continue' });
     assert.deepEqual(agents.order(), ['accept-plan', 'accept', 'accept']);
+    // Each round keeps its own evidence: the failed round's result stays beside the passing one.
+    assert.equal(JSON.parse(readFileSync(join(ctx.run.path, 'accept', '1', 'result.json'), 'utf8')).verdict, 'fail');
+    assert.equal((await ctx.run.read<AcceptArtifact>('accept')).evidenceDir, join(ctx.run.path, 'accept', '2'));
   });
 });
 
@@ -206,8 +210,8 @@ describe('accept step — what each agent sees', () => {
     assert.equal(req.access, 'write');
     assert.equal(req.cwd, workspace.path);
     assert.equal(req.gitReadOnly, true);
-    assert.equal(req.writeRoots?.[0], join(ctx.run.path, 'accept'));
-    assert.ok(req.prompt.includes(join(ctx.run.path, 'accept')));
+    assert.equal(req.writeRoots?.[0], join(ctx.run.path, 'accept', '1'));
+    assert.ok(req.prompt.includes(join(ctx.run.path, 'accept', '1')));
     assert.ok(dataBlocks(req.prompt, 'acceptance-plan')[0]?.includes('Run the greeting'));
     assert.match(req.prompt, /playwright/i);
     assert.equal(existsSync(req.writeRoots?.[1] ?? ''), false, 'the scratch directory is removed');

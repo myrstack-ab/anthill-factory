@@ -28,7 +28,7 @@ One to five scenarios that together show the task's intent works for a user. Eac
 - `id`: `S1`, `S2`, …
 - `title`: what the user is trying to do.
 - `criteria`: the numbers of the criteria it exercises (empty when it checks the intent beyond them).
-- `setup`: what must exist first (sample data, a config file, a started program), in user terms.
+- `setup`: what must exist first (sample data, a config file, a started program), in user terms. Do not name absolute paths such as `/tmp/...` for data the scenario creates: say "a notes file in the scratch directory"; the tester has a scratch directory of its own.
 - `steps`: what the user does, in order: the exact command lines with arguments, the HTTP requests, the pages and clicks. Use the project's real entry points as you found them; where the task adds a new one, name it as the task describes it.
 - `expected`: what the user observes when the task is done right: output text, exit status, response body, what the page shows. Concrete enough that a tester can say pass or fail without judgement calls.
 
