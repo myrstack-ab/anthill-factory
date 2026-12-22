@@ -76,11 +76,12 @@ interface AgentActivity {
 type AgentResult<T> =
   | { kind: 'ok'; output: T; costUsd: number; sessionId?: string; activity: AgentActivity }
   | { kind: 'abort'; reason: string }
+  | { kind: 'escalated'; result: StepResult }   // the controller ended an escalation
   | { kind: 'error'; message: string };
 interface AgentRunner { run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>; }
 ```
 
-A step maps `abort` and `error` to an `abort` step result. Prompts are
+A step maps `abort` and `error` to an `abort` step result and `escalated` to the step result the controller chose (§4.9). Worker agents (`judge`, `survey`, `ideation`, `plan`, `sketch`, `sign-off`, `implement`, `configure`, `revise`, `review`, `investigate`) have `escalate` and no `abort`; the other agents have `abort`. Prompts are
 markdown files under `src/prompts/`, one per step, with `{{name}}`
 placeholders; `plan-followup.md` and `implement-followup.md` hold the prompts
 of a resumed `plan` and `implement` call (§8 `agents.session`). `tools`,

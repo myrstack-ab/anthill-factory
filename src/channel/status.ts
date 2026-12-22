@@ -44,6 +44,7 @@ export function taskStatusReaction(status: TaskStatus): StatusReaction {
 
 /** The reaction for a task run's ending and the status the exit routine set. A stop on request is a rejection. */
 export function runEndingReaction(ending: RunEnding, status: TaskStatus): StatusReaction {
+  if (ending.kind === 'stopped' && ending.status === 'waiting') return taskStatusReaction('waiting');
   if (ending.kind === 'stopped' && status === 'blocked') return 'rejected';
   return taskStatusReaction(status);
 }

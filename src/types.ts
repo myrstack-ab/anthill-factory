@@ -84,8 +84,11 @@ export function isMcpWorkflow(value: string): value is McpWorkflow {
   return (MCP_WORKFLOWS as readonly string[]).includes(value);
 }
 
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
+
+/** The task-pipeline agents: they get `escalate` in place of `abort` (FAC-57). */
+export const WORKER_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate'];
 
 /** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug', 'session'] as const;
@@ -156,7 +159,7 @@ export type StepResult =
       kind: 'stop';
       reason: string;
       /** The status the exit routine sets instead of `triaged` (ROUTE_SPEC §7). */
-      status?: 'discarded' | 'validation' | 'blocked';
+      status?: 'discarded' | 'validation' | 'blocked' | 'waiting';
     }
   | { kind: 'abort'; reason: string; detail?: string }
   | {
@@ -186,7 +189,7 @@ export interface RunEnding {
   reason: string;
   detail?: string;
   /** A stopped run whose step asked for this status (`stop` with `status`); `blocked`: stopped by a controller request (FAC-28). */
-  status?: 'discarded' | 'validation' | 'blocked';
+  status?: 'discarded' | 'validation' | 'blocked' | 'waiting';
 }
 
 export interface RunContext {
@@ -209,6 +212,8 @@ export interface RunContext {
   task?: Task;
   /** Task pipeline only: the task's work directory `<home>/work/<ID>/` (ROUTE_SPEC §3). */
   work?: WorkDir;
+  /** Task pipeline only: hands a worker agent's escalation to the controller and waits for its answer (FAC-57). */
+  escalate?: (step: string, message: string) => Promise<EscalationAnswer>;
   /** Task pipeline only: aborts when a controller request stops the run (FAC-28). */
   signal?: AbortSignal;
   /** Task pipeline only: the standing order of the `controller` for this task (FACTORY_SPEC §4.2). */
@@ -242,6 +247,11 @@ export type SdkTool = Omit<SdkMcpToolDefinition, 'handler'> & {
   handler: (args: any, extra: unknown) => ReturnType<SdkMcpToolDefinition['handler']>;
 };
 
+/** How the controller answered a worker's escalation (FAC-57). */
+export type EscalationAnswer =
+  | { kind: 'reply'; text: string }
+  | { kind: 'end'; result: StepResult };
+
 export interface AgentRequest<T> {
   step: string;
   /** The workflow the call runs in; selects the project's per-workflow MCP servers. */
@@ -274,6 +284,8 @@ export interface AgentRequest<T> {
   gitReadOnly?: boolean;
   /** Most model turns before the SDK ends the run with `error_max_turns`. */
   maxTurns?: number;
+  /** Gives the agent an `escalate` tool in place of `abort`; the call waits for the answer (FAC-57). */
+  escalate?: (message: string) => Promise<EscalationAnswer>;
   /** Ends the call as an error `stopped by request` when it aborts (FAC-28). */
   signal?: AbortSignal;
 }
@@ -310,6 +322,7 @@ export type AgentResult<T> =
       activity: AgentActivity;
     }
   | { kind: 'abort'; reason: string }
+  | { kind: 'escalated'; result: StepResult }
   | { kind: 'error'; message: string };
 
 export interface AgentRunner {

@@ -23,7 +23,7 @@ export interface NewTask {
 
 /** The fields `update` can change; a key set to undefined is left as it is. */
 export type TaskUpdate = Partial<
-  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'flow' | 'sketch' | 'signoff' | 'ideation' | 'unsupervised' | 'project' | 'source' | 'description'>
+  Pick<Task, 'title' | 'type' | 'status' | 'auto' | 'flow' | 'sketch' | 'signoff' | 'ideation' | 'unsupervised' | 'project' | 'source' | 'description' | 'after'>
 >;
 
 export interface TaskStore {

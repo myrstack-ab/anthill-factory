@@ -2285,3 +2285,91 @@ describe('failure events on the bus (FAC-47)', () => {
     assert.equal(flow.run.ending.kind, 'aborted');
   });
 });
+
+describe('escalation — how a worker escalation ends a run (FAC-57)', () => {
+  /** A worker script that escalates `times` times, like the SDK runner: an `end` answer ends the call as `escalated`. */
+  function escalating(times: number, after: AgentScript): AgentScript {
+    return async (req: AnyAgentRequest) => {
+      assert.ok(req.escalate, 'a worker request carries escalate');
+      for (let i = 0; i < times; i++) {
+        const answer = await req.escalate(`stuck ${i + 1}`);
+        if (answer.kind === 'end') return { kind: 'escalated', result: answer.result };
+      }
+      return typeof after === 'function' ? after(req) : after;
+    };
+  }
+  const controllerCall = (outcome: string, reply: string, calls: { tool: string; args: Record<string, unknown> }[] = []): AgentScript =>
+    async (req: AnyAgentRequest) => {
+      for (const call of calls) await req.tools!.find((t) => t.name === call.tool)!.handler(call.args, {});
+      return okResult({ outcome, reply });
+    };
+  const watch = () => {
+    const bus = createBus<BusEvents>({ log: () => {} });
+    const events: JobFailedEvent[] = [];
+    bus.subscribe('job.failed', (e) => void events.push(e));
+    return { bus, events };
+  };
+
+  it('a controller abort ends the run aborted, blocks the task and publishes job.failed', async () => {
+    const { bus, events } = watch();
+    const flow = await drive('esc-abort', (agents) => agents.queue('judge', escalating(1, judged(true))).queue('escalation', controllerCall('abort', 'Not worth doing.')), { bus });
+    assert.equal(flow.run.ending.kind, 'aborted');
+    assert.equal(flow.run.ending.step, 'judge');
+    assert.match(flow.run.ending.reason, /^controller aborted judge: Not worth doing\./);
+    assert.equal(flow.task.status, 'blocked');
+    assert.equal(events.length, 1);
+    assert.equal(events[0]!.cause, 'aborted');
+    assert.equal(flow.agents.callsTo('escalation').length, 1);
+  });
+
+  it('the third escalation in a step cancels the run as an error without another controller turn', async () => {
+    const { bus, events } = watch();
+    const flow = await drive(
+      'esc-limit',
+      (agents) => agents.queue('judge', escalating(5, judged(true))).queue('escalation', controllerCall('continue', 'one'), controllerCall('continue', 'two')),
+      { bus },
+    );
+    assert.equal(flow.run.ending.kind, 'aborted');
+    assert.equal(flow.run.ending.reason, 'escalation limit reached (3) at judge');
+    assert.equal(flow.task.status, 'blocked');
+    assert.equal(flow.agents.callsTo('escalation').length, 2);
+    assert.equal(events.length, 1);
+  });
+
+  it('a question leaves the task waiting, posts no ending message and publishes no failure', async () => {
+    const { bus, events } = watch();
+    const flow = await drive('esc-ask', (agents) => agents.queue('judge', escalating(1, judged(true))).queue('escalation', controllerCall('ask', 'Which API do you want?')), { bus });
+    assert.equal(flow.run.ending.kind, 'stopped');
+    assert.equal(flow.run.ending.status, 'waiting');
+    assert.equal(flow.task.status, 'waiting');
+    assert.equal(flow.run.status, 'waiting');
+    assert.ok(postTexts(flow.fx).some((t) => t.includes('Which API do you want?')));
+    assert.ok(!postTexts(flow.fx).some((t) => t.includes('FAC-1: stopped')));
+    assert.equal(events.length, 0);
+    assert.equal(existsSync(join(flow.fx.home, 'work', 'FAC-1', 'escalation.json')), true);
+  });
+
+  it('a relaunch halts the run and starts the next one at the requested step, with the second run as the result', async () => {
+    const flow = await drive('esc-relaunch', (agents) =>
+      agents
+        .queue('judge', escalating(1, judged(true)), judged(false))
+        .queue('escalation', controllerCall('relaunch', 'Try again with guidance.', [{ tool: 'resume_task', args: { key: 'FAC-1', step: 'judge', guidance: 'Be careful.' } }])),
+    );
+    assert.equal(flow.agents.callsTo('judge').length, 2);
+    assert.match(flow.run.runDir ?? '', /FAC-1[\\/]2$/);
+    assert.equal(flow.run.ending.kind, 'stopped');
+    const first = await openRunDir((flow.run.runDir ?? '').replace(/2$/, '1')).then((run) => run.read<RunEnding>('ending'));
+    assert.equal(first.kind, 'stopped');
+    assert.equal(first.reason, 'halted by the controller to relaunch from judge');
+    assert.ok(postTexts(flow.fx).some((t) => t.includes('FAC-1: halted at judge — halted by the controller to relaunch from judge. Relaunching from judge.')));
+    assert.ok((flow.task.log.join('\n')).includes('escalation 1 at judge: stuck 1'));
+  });
+
+  it('taskEndingMessage: a waiting stop says nothing; a relaunch names the step', () => {
+    assert.equal(taskEndingMessage('FAC-1', { kind: 'stopped', step: 'plan', reason: 'waiting for guidance: x', status: 'waiting' }), undefined);
+    assert.equal(
+      taskEndingMessage('FAC-1', { kind: 'stopped', step: 'plan', reason: 'halted by the controller to relaunch from plan', status: 'blocked' }, { startAt: 'prepare' }),
+      'FAC-1: halted at plan — halted by the controller to relaunch from plan. Relaunching from prepare.',
+    );
+  });
+});

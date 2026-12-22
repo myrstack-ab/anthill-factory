@@ -50,6 +50,9 @@ something else drops the question. Close never happens on a range or description
 2. Read its reply: it says what it will do, then the run's messages go to the task's own thread.
 3. Ask something vague ("close the old ones") and answer its question with "yes" or the keys.
 
+## Escalations from worker agents
+Worker agents of a task run `escalate` to the controller instead of aborting (FACTORY_SPEC §4.9). The first escalation of a task opens a controller session with the thread, the task, its log and the run; later ones continue it. The controller replies so the worker continues, aborts the job, halts and relaunches the task (`resume_task`), files a blocking task and holds the task behind it (`file_blocker`), or asks in Slack, which leaves the task `waiting` until it is resumed with `resume_task`. The third escalation of a step in a run cancels the run as an error.
+
 ## Key files
 
 - `src/steps/controller.ts`: the controller step, its tools and the recording of the actions it decides on.
