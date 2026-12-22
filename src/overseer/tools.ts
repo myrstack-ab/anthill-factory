@@ -14,7 +14,7 @@ import type { RunContext, SdkTool } from '../types.js';
 import type { Journal } from './journal.js';
 
 /** The controller tools the overseer keeps: all read-only; `shutdown_factory` and every tool that changes a task are left out. */
-export const OVERSEER_CONTROLLER_TOOLS: readonly string[] = ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback'];
+export const OVERSEER_CONTROLLER_TOOLS: readonly string[] = ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback'];
 
 export const DEFAULT_LOG_LINES = 200;
 export const MAX_LOG_LINES = 2000;

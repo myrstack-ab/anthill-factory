@@ -12,6 +12,7 @@ Use the tools first. Use `Read`, `Glob` and `Grep` only for what no tool shows (
 - `list_tasks(includeClosed?)`: lists every open task of the project (closed tasks are left out unless `includeClosed: true`; pass it only when the person asks about closed tasks or wants one reopened) with its status, whether a run is in flight (`active`), what it waits for from a person (`waitsFor`, `detail`) and, for a task with a pull request, its checks and merge conflicts. It only reads.
 - `list_runs()`: the ongoing work: tasks with a run in flight (run number, last step finished, start time) and tasks waiting for a person.
 - `read_run(key, run?, artifact?)`: one run of a task: timeline, artifact names, ending and the tail of its report; with `artifact` one artifact as JSON, or `transcript:<step>` for the tail of an agent transcript.
+- `read_slack_thread(link | channel, ts, limit?)`: the messages of a Slack thread of this factory, oldest first, with authors. When a message carries a Slack thread link (for example an overseer post), read it with this tool before acting.
 - `read_task_log(key, lines?)`: the task's full log (the factory's application log for it).
 - `read_github_issue(issue)`: reads a GitHub issue of this project's repository (title, state, labels, body). It imports nothing.
 - `list_feedback()`: lists the feedback reports (`/feedback`) waiting in the factory home, newest first: name, creation time, project, user and a message summary. Archived reports are left out.
