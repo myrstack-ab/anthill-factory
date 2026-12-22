@@ -46,6 +46,11 @@ response message.
 
 ## Where the token goes
 
+The controller-only `github` tool (`src/agents/github-tool.ts`) also takes its token from
+`githubEnv(owner)`: `GH_TOKEN` goes only into the child `gh` environment (never the argv), there is
+no fallback to the host login (it refuses when no app is registered or the app is not installed on
+the owner), and output is redacted of the token and of any `gh*_` token pattern.
+
 A process-wide registration (`setGitHubApp`) holds the client; the CLI and the watch set it at
 start when the app is configured. `githubEnv(owner?)` returns the environment additions for one
 command, `{}` when no app is registered:

@@ -40,6 +40,8 @@ import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
 import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
 import { clearStopMarker, closeRunSignal, openRunSignal, readStopMarker } from '../runs/stop.js';
 import type { SessionControl, SessionLauncher } from '../session/manager.js';
+import { failureCause } from '../bus.js';
+import type { FactoryBus } from '../bus.js';
 import { runPipeline } from './runner.js';
 
 /** Everything a pipeline needs from outside; tests pass fakes and a local remote here. */
@@ -66,6 +68,8 @@ export interface PipelineDeps {
   sessions?: SessionLauncher;
   /** Lists and ends interactive sessions for the controller; absent outside the Slack listener. */
   sessionControl?: SessionControl;
+  /** The internal message bus: a run that ends stopped or aborted publishes `job.failed` on it (FAC-47). */
+  bus?: FactoryBus;
 }
 
 /** The task store of a set of dependencies. */
@@ -316,10 +320,15 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     });
   }
   let flow: FlowName | undefined;
+  let stored: TaskStatus | undefined;
   await attempt('read flow', async () => {
-    flow = (await tasks.read(taskId)).flow;
+    const read = await tasks.read(taskId);
+    flow = read.flow;
+    stored = read.status;
   });
-  const status = exitStatus(ending, pr, flow);
+  // A run stopped after the Remove button keeps the task discarded (FAC-54).
+  const removed = ending.kind === 'stopped' && ending.status === 'blocked' && stored === 'discarded';
+  const status = removed ? 'discarded' : exitStatus(ending, pr, flow);
 
   if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
   await attempt('set status', () => tasks.update(taskId, { status }));
@@ -351,7 +360,7 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     await attempt('keep unfinished work', () => commitAll(path, `${taskId}: unfinished work${run !== undefined ? ` of run ${run.n}` : ''}`));
   }
   // A stop that came too late leaves no marker behind (FAC-28).
-  if (!(ending.kind === 'stopped' && ending.status === 'blocked')) await attempt('clear stop marker', () => clearStopMarker(home, taskId));
+  if (removed || !(ending.kind === 'stopped' && ending.status === 'blocked')) await attempt('clear stop marker', () => clearStopMarker(home, taskId));
   const paths = new Set<string>();
   if (input.workspacePath !== undefined) paths.add(input.workspacePath);
   if (run !== undefined) {
@@ -474,7 +483,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics });
       activeTasks.delete(taskId);
       closeRunSignal(taskId);
-      return {
+      const result: TaskRunResult = {
         taskId,
         ending,
         runDir: run?.path,
@@ -482,6 +491,26 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         harnessError: isHarnessError(ending) || exit.errors.length > 0 || startErrors.length > 0,
         exitErrors: [...startErrors, ...exit.errors],
       };
+      const cause = failureCause(ending);
+      if (cause !== undefined) {
+        try {
+          deps.bus?.publish('job.failed', {
+            taskId,
+            project: deps.project.name,
+            thread: { channel: thread.channel, threadTs: thread.threadTs },
+            ending,
+            status: result.status,
+            runDir: result.runDir,
+            harnessError: result.harnessError,
+            exitErrors: result.exitErrors,
+            cause,
+            at: new Date().toISOString(),
+          });
+        } catch {
+          // Publishing never fails the run.
+        }
+      }
+      return result;
     },
   };
 }

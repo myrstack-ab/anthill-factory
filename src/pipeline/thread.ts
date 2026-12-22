@@ -11,8 +11,8 @@ import type { FactoryArtifact } from '../runs/factory-commit.js';
 import { createThreadRunDir } from '../runs/rundir.js';
 import type { RunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
-import { controllerMessage, createControllerStep, elsewhere, filedMessage, resumeLines } from '../steps/controller.js';
-export { filedMessage };
+import { controllerMessage, createControllerStep, elsewhere, resumeLines } from '../steps/controller.js';
+import { postFiledPrompt } from './filed-prompt.js';
 import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from './shutdown.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
 import type { ControllerArtifact } from '../steps/controller.js';
@@ -78,7 +78,7 @@ function flat(text: string): string {
 
 /**
  * The thread message for a thread pipeline that did not complete, or
- * undefined for a completed one (which posts `filedMessage` and `retryMessage` instead).
+ * undefined for a completed one (which posts a filed-task prompt and `retryMessage` instead).
  */
 export function threadEndingMessage(ending: RunEnding): string | undefined {
   switch (ending.kind) {
@@ -200,7 +200,7 @@ export interface ThreadPipeline {
   /** Runs the thread pipeline, posts its outcome, then runs every filed task and every task of the thread due a new run. It never throws. */
   run(thread: ThreadRef, options?: ThreadRunOptions): Promise<ThreadRunResult>;
   /** Handles a button click with plain code (no agent); see `handleButton`. */
-  click(click: ButtonClick, options?: Pick<ThreadRunOptions, 'dispatch' | 'dispatchState'>): Promise<ButtonOutcome>;
+  click(click: ButtonClick, options?: Pick<ThreadRunOptions, 'dispatch' | 'dispatchState' | 'cancel'>): Promise<ButtonOutcome>;
 }
 
 /**
@@ -397,10 +397,20 @@ export function createThreadPipeline(
       }
 
       const note = threadEndingMessage(ending);
-      if (controller !== undefined && (controller.then === undefined || controllerActed(controller))) await post(controllerMessage(controller, thread));
+      const prompt = async (task: Pick<Task, 'id' | 'type' | 'title' | 'after'>): Promise<void> => {
+        try {
+          await postFiledPrompt(deps.channel, thread, task);
+        } catch (err) {
+          errors.push(`post to thread: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+      if (controller !== undefined && (controller.then === undefined || controllerActed(controller))) {
+        await post(controllerMessage(controller, thread));
+        for (const f of controller.filed ?? []) await prompt({ id: f.taskId, type: f.type, title: f.title, ...(f.after !== undefined ? { after: f.after } : {}) });
+      }
       if (note !== undefined) await post(note);
       else {
-        if (filedTasks.length > 0) await post(filedMessage(filedTasks));
+        for (const task of filedTasks) await prompt(task);
         if (retriedTasks.length > 0) await post(retryMessage(retriedTasks));
         for (const note of notes) await post(note);
       }

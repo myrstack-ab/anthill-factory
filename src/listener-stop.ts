@@ -9,6 +9,8 @@ export interface ListenerStopDeps {
   dispatcher: Pick<Dispatcher, 'drain' | 'idle'>;
   /** Interactive sessions: waited for and saved once the listener stopped taking messages. */
   sessions?: { suspend(): Promise<void> };
+  /** The overseer (FAC-47): waited for after the dispatcher is idle, since the last failures reach it then. */
+  overseer?: { idle(): Promise<void> };
   deferTask(job: TaskJob): Promise<void>;
   deferredTasksFile: string;
   out(line: string): void;
@@ -38,6 +40,7 @@ export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps:
     await listener.queue.idle();
     await deps.sessions?.suspend();
     await dispatcher.idle();
+    await deps.overseer?.idle();
     await offline();
     return;
   }
@@ -51,6 +54,7 @@ export async function stopListener(reason: 'signal' | 'drain' | 'restart', deps:
   for (const job of deferred) await deps.deferTask(job);
   if (deferred.length > 0) out(`deferred ${deferred.length} queued task(s) → ${deps.deferredTasksFile}`);
   await dispatcher.idle();
+  await deps.overseer?.idle();
   await listener.disconnect();
   if (reason === 'drain') await offline();
   out('drained');

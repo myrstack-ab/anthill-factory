@@ -144,6 +144,11 @@ repositories of other owners use the machine's authentication. Details:
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
+| `models.overseer` | The model of the overseer (below); optional, default `sonnet`. |
+| `overseer.enabled` | `false` turns the overseer off; default `true`. |
+| `overseer.compact-tokens` | The context size (integer, at least 20000; default 200000) at which the overseer updates its journal and compacts its session. |
+| `overseer.journal-chars` | The longest journal in characters (at least 2000; default 20000); a longer one is summarized with `haiku`. |
+| `overseer.channel` | Slack channel id for the overseer's systemic suggestions; default `watch.notify`, else the thread. |
 | `dry-run` | `true`: write the verification report, skip the push and the pull request. |
 | `agents.session` | How a `plan` revision round or an `implement` call with findings gets its context: `cold` (default, a new session with the full prompt), `warm` (resumes the step's previous session), `notes` (a new session told which files the previous call read), `auto` (`warm` within `agents.warm-minutes` of the previous call, else `notes`); see [EVAL_SPEC.md](EVAL_SPEC.md) Part A. |
 | `agents.cache-ttl` | The prompt cache lifetime of every agent call: `5m` (default) or `1h`. `agents.warm-minutes` defaults to 4 with `5m` and 55 with `1h`, and must be below the lifetime. |
@@ -200,6 +205,10 @@ checks starts a revision from `pr-checkout` (workflow `revision`); a green one (
 in the task's thread (workflow `notify`). `workflow` can be set per trigger; on `green` it can also be `pr-review` (see [PR review and auto-merge](#pr-review-and-auto-merge)). A trigger starts at most
 `max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
 same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
+
+`factory slack` also lists the merged pull requests on each poll and marks the matching task `done` when its own
+pull request (the newest one it opened, on a `factory/<ID>-…` branch) was merged while the task is in `validation`.
+The task log and thread get a note; nothing needs to be asked.
 
 ## PR review and auto-merge
 
@@ -270,7 +279,7 @@ waiting for input (sign-off, go/no-go) stops counting against the running limit,
 task starts; the answer in the same thread puts it back in the queue. If every ongoing job waits for
 input nothing new starts (an accepted deadlock) until someone answers or discards one. Each task run
 and each read-only step works in its own git worktree. One line per mention and per finished task run
-goes to the log file `<home>/logs/factory.log`, as do error lines and crashes (not stdout or stderr); the terminal shows only `factory: logging to <path>`. At each start the previous log is moved to `<home>/logs/archive/factory-<timestamp>.log` and archives older than 7 days are deleted. Ctrl+C stops listening.
+goes to the log file `<home>/logs/factory.log`, as do error lines (marked `ERROR` after the time) and crashes (not stdout or stderr); the terminal shows only `factory: logging to <path>`. At each start the previous log is moved to `<home>/logs/archive/factory-<timestamp>.log` and archives older than 7 days are deleted. Ctrl+C stops listening.
 
 When the listener has started it posts `Anthill factory online. Running on <user>@<host>` (the OS user and hostname of the process) in every project channel, with a line `<project> · <repo>@<base> · issues: <label> / <n> min` (`issues: off`, and the headline ending `(issue listening is off)`, when `github-issues` is not enabled). When it stops it posts `Anthill factory offline. Was running on <user>@<host>` after the work in flight has finished. A failed post is logged to the log file and does not stop anything.
 
@@ -394,6 +403,28 @@ An automatic update restarts the bot: open sessions are saved and resume in the 
 session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
 shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
 
+## Overseer
+
+The overseer is one long-lived agent session that watches every failed job: a task run that stops
+without being delivered (a failed check or test, an exception, an agent that gives up or refuses, a
+stop). The factory publishes a `job.failed` event on an internal message bus; the overseer handles
+the events one at a time. It looks into the task, the run, the factory log and its error lines, then
+posts in the job's thread what happened (also when the failure was expected, such as a task for
+another project) and what it does next. If it is sure of a bug with an identifiable cause it files a
+fix task (never started automatically). If it is unsure, or the fix may have side effects or changes a
+concept, it asks in the thread, and a reply mentioning the bot files it. It has the controller's read
+tools and a log reader, no tool that changes a task, and no way to shut the factory down.
+
+Its journal, `<home>/overseer/journal.md`, holds notes about themes and recurring issues. It is
+updated after every incident, survives restarts, and is summarized with `haiku` when it passes
+`overseer.journal-chars`. The session itself is new for every start. Near `overseer.compact-tokens` the
+overseer updates its journal and the session is compacted; if that is not possible the session
+restarts and the journal is read back to it. Systemic suggestions go to `overseer.channel`
+(default `watch.notify`), as `Overseer suggestion — <task key> (<ending>, thread <Slack link>): …`; the key and link
+are left out when unknown. The controller, session agent and overseer can read a linked thread with the
+read-only `read_slack_thread` tool (a live read through the Slack channel, chosen over a cached transcript
+file, which would be stale and need storage). Set `overseer.enabled: false` to turn it off. Details: FACTORY_SPEC §4.8.
+
 ## Giving feedback
 
 Tag the bot with `/feedback` first in the message: `@factory /feedback the plan ignored my screenshot`.
@@ -416,6 +447,9 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
 | "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
 | "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| Click **Suspend** on the task's prompt | Every filed task is announced by a message with three buttons. Suspend cancels a queued run, stops a running one and leaves the task `blocked` until you ask the controller to resume it. |
+| Click **Remove** on the prompt | Does the same, then discards the task (not while it has an open pull request). |
+| Click **OK** on the prompt | Hides the buttons; nothing else changes. |
 | "import issue #12" | Imports that GitHub issue of the project as a task (own thread, dispatched, labelled and commented) even without the auto-import label. Needs `github-issues` enabled. |
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
@@ -431,7 +465,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
-A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent itself has no `gh` or token.
+A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent has no shell `gh` and no token; it reaches GitHub only through the allowlisted `github` tool (controller only: reads of pull requests, checks, issues, runs and repository data, and `gh pr merge`, with the GitHub App token). Examples: "is PR 12 mergeable and are its checks green?", "list open issues labelled bug", "merge PR 12". Interactive sessions and the overseer do not have the tool.
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own
 thread.
@@ -589,7 +623,9 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   controller/            questions the controller asked in a thread and waits for an answer to
   deferred-mentions.jsonl  mentions recorded by a drained listener, replayed on its next start
   slack-intake.json      when the listener was last connected and the messages it took in, for the catch-up after downtime
-  logs/factory.log       the listener's log (info and error lines, crashes), rotated at start
+  overseer/journal.md    the overseer's journal (survives restarts)
+  runs/overseer/         the overseer's agent transcripts
+  logs/factory.log       the listener's log (info lines, `ERROR` lines, crashes), rotated at start
   logs/archive/          earlier logs as factory-<timestamp>.log, deleted after 7 days
   watch/                 the watch's lock, verify worktrees and refused-sha logs
 ```

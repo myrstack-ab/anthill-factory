@@ -17,6 +17,8 @@ default `./data`, ignored by the code repo's git):
   controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
   feedback/<channel>-<messageTs>/  one feedback report per `/feedback` message (below)
   feedback/archive/<name>/ reports the controller marked handled (below)
+  overseer/journal.md      the overseer's journal; survives restarts (§4.8)
+  runs/overseer/           the overseer's run directory: its agent transcripts (§4.8)
   logs/factory.log         the listener's log file (below)
   logs/archive/factory-<time>.log  earlier log files, kept 7 days (below)
 ```
@@ -25,7 +27,7 @@ default `./data`, ignored by the code repo's git):
 
 `factory slack` writes everything it used to print to stdout or stderr to one file,
 `<home>/logs/factory.log`: info and error lines interleaved in the order they happened, plus uncaught
-errors and crashes. Each line is `<ISO time> <message>`, with no level tag. When the listener starts,
+errors and crashes. An info line is `<ISO time> <message>`; an error line is `<ISO time> ERROR <message>`, so the overseer's `read_factory_log` can filter to errors (§4.8). When the listener starts,
 the previous `factory.log` is moved to `logs/archive/factory-<timestamp>.log` (the timestamp is the
 ISO time with `:` and `.` replaced by `-`; a name clash gets `-2`, `-3`, …), a fresh `factory.log` is
 begun, and archived logs more than 7 days old (by the time in their name) are deleted. Rotation and
