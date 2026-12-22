@@ -206,6 +206,10 @@ in the task's thread (workflow `notify`). `workflow` can be set per trigger; on 
 `max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
 same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
 
+`factory slack` also lists the merged pull requests on each poll and marks the matching task `done` when its own
+pull request (the newest one it opened, on a `factory/<ID>-…` branch) was merged while the task is in `validation`.
+The task log and thread get a note; nothing needs to be asked.
+
 ## PR review and auto-merge
 
 A deterministic gate (no model) approves and squash-merges a pull request when hard-coded rules allow it. For now

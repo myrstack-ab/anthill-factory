@@ -8,7 +8,7 @@ import type { PrWatchTrigger, PrWatchTriggerSettings } from '../../src/config.js
 import type { TaskJob } from '../../src/dispatch/dispatcher.js';
 import type { PrReviewResult } from '../../src/pr-review/gate.js';
 import type { WatchedPullRequest } from '../../src/git/github.js';
-import { classifyPullRequest, createPrWatcher, factoryTaskOf } from '../../src/pr-watch/watcher.js';
+import { classifyPullRequest, createPrWatcher, factoryTaskOf, startPrWatching } from '../../src/pr-watch/watcher.js';
 import { createTaskStore } from '../../src/tasks/store.js';
 import type { TaskStore } from '../../src/tasks/store.js';
 import { readOrder } from '../../src/work/order.js';
@@ -61,6 +61,8 @@ describe('createPrWatcher (FAC-8)', () => {
   let jobs: TaskJob[];
   let posts: string[];
   let prs: WatchedPullRequest[];
+  let mergedPrs: WatchedPullRequest[];
+  let listMerged: (() => Promise<WatchedPullRequest[]>) | undefined;
 
   before(async () => {
     home = await makeTmpDir('pr-watch');
@@ -88,6 +90,7 @@ describe('createPrWatcher (FAC-8)', () => {
       tasks,
       channel: { post: async (_thread, text) => (posts.push(text), { ts: '2' }) },
       listPullRequests: async () => prs,
+      listMergedPullRequests: async () => (listMerged !== undefined ? listMerged() : mergedPrs),
       review: async (p) => (reviews.push(p.url), reviewResult),
       dispatch: (job) => (jobs.push(job), 'queued'),
       log: () => undefined,
@@ -102,6 +105,8 @@ describe('createPrWatcher (FAC-8)', () => {
     jobs = [];
     posts = [];
     prs = [];
+    mergedPrs = [];
+    listMerged = undefined;
   });
 
   const revision = (extra: Partial<PrWatchTriggerSettings> = {}): PrWatchTriggerSettings => ({ workflow: 'revision', maxInvocations: 3, ...extra });
@@ -190,6 +195,139 @@ describe('createPrWatcher (FAC-8)', () => {
     prs = [pr({ conflicts: true, headSha: 'sha2' })];
     await watcher({ conflict: revision() }).poll();
     assert.equal('guidance' in ((await readOrder(createWorkDir(home, id))) ?? {}), false);
+  });
+
+  describe('merged pull requests (FAC-50)', () => {
+    const merged = (overrides: Partial<WatchedPullRequest> = {}): WatchedPullRequest => pr({ state: 'MERGED', ...overrides });
+    const status = async (id: string) => (await tasks.read(id)).status;
+    const bare = (over: Partial<Parameters<typeof createPrWatcher>[0]>) =>
+      createPrWatcher({
+        project: fakeProject({ prWatch: { intervalMinutes: 5, triggers: {} } }),
+        home,
+        taskPrefix: 'FAC',
+        tasks,
+        channel: { post: async (_t, text) => (posts.push(text), { ts: '2' }) },
+        listPullRequests: async () => prs,
+        listMergedPullRequests: async () => mergedPrs,
+        dispatch: () => 'queued',
+        log: () => undefined,
+        ...over,
+      });
+
+    it('marks a validation task done when its own PR is merged', async () => {
+      const id = await makeTask();
+      mergedPrs = [merged()];
+      const result = await watcher({}).poll();
+      assert.equal(await status(id), 'done');
+      assert.ok((await tasks.read(id)).log.some((l) => l.includes(`pr-watch: pull request ${URL} was merged`)));
+      assert.equal(posts.length, 1);
+      assert.deepEqual(result.done, [id]);
+    });
+
+    it('ignores merged PRs that do not match', async () => {
+      const id = await makeTask();
+      const w = watcher({});
+      for (const st of ['in-progress', 'blocked'] as const) {
+        await tasks.update(id, { status: st });
+        mergedPrs = [merged()];
+        assert.deepEqual((await w.poll()).done, []);
+        assert.equal(await status(id), st);
+      }
+      await tasks.update(id, { status: 'validation' });
+      for (const other of [merged({ url: 'https://github.com/owner/fake/pull/8' }), merged({ branch: 'feature/x' }), merged({ crossRepository: true })]) {
+        mergedPrs = [other];
+        assert.deepEqual((await w.poll()).done, []);
+        assert.equal(await status(id), 'validation');
+      }
+      await tasks.update(id, { project: 'other' });
+      mergedPrs = [merged()];
+      assert.deepEqual((await w.poll()).done, []);
+      assert.equal(await status(id), 'validation');
+      assert.equal(posts.length, 0);
+    });
+
+    it('is idempotent', async () => {
+      const id = await makeTask();
+      mergedPrs = [merged()];
+      const w = watcher({});
+      assert.deepEqual((await w.poll()).done, [id]);
+      assert.deepEqual((await w.poll()).done, []);
+      assert.equal(posts.length, 1);
+      assert.equal((await tasks.read(id)).log.filter((l) => l.includes('was merged')).length, 1);
+    });
+
+    it('records a merged-list failure and still runs the open pass', async () => {
+      await makeTask();
+      prs = [pr({ conflicts: true })];
+      listMerged = async () => {
+        throw new Error('listing down');
+      };
+      const result = await watcher({ conflict: revision() }).poll();
+      assert.ok(result.errors.some((e) => e.startsWith('list merged: listing down')));
+      assert.equal(jobs.length, 1);
+    });
+
+    it('records an open-list failure and still runs the merged pass', async () => {
+      const id = await makeTask();
+      mergedPrs = [merged()];
+      const result = await bare({
+        listPullRequests: async () => {
+          throw new Error('open down');
+        },
+      }).poll();
+      assert.ok(result.errors.some((e) => e.startsWith('list: open down')));
+      assert.equal(await status(id), 'done');
+    });
+
+    it('a failure on one merged PR does not stop the others', async () => {
+      const first = await makeTask();
+      const second = await makeTask();
+      const url2 = 'https://github.com/owner/fake/pull/9';
+      await writeFile(join(home, 'runs', second, '1', 'pr.json'), JSON.stringify({ url: url2 }));
+      mergedPrs = [merged({ branch: `factory/${first}-x` }), merged({ branch: `factory/${second}-x`, url: url2 })];
+      const w = bare({ tasks: { ...tasks, update: async (x: string, f) => (x === first ? Promise.reject(new Error('write boom')) : tasks.update(x, f)) } as TaskStore });
+      const result = await w.poll();
+      assert.ok(result.errors.some((e) => e.startsWith(`${URL}: write boom`)));
+      assert.deepEqual(result.done, [second]);
+      assert.equal(await status(second), 'done');
+    });
+
+    it('open or closed PRs never mark done', async () => {
+      const id = await makeTask();
+      const w = watcher({ green: { workflow: 'notify', maxInvocations: 3 } });
+      for (const state of ['OPEN', 'CLOSED']) {
+        mergedPrs = [merged({ state })];
+        await w.poll();
+        assert.equal(await status(id), 'validation');
+      }
+      mergedPrs = [];
+      prs = [pr()];
+      await w.poll();
+      assert.equal(await status(id), 'validation');
+    });
+
+    it('a project without pr-watch lists nothing', async () => {
+      const id = await makeTask();
+      let calls = 0;
+      mergedPrs = [merged()];
+      const w = bare({
+        project: fakeProject({ prWatch: undefined }),
+        listPullRequests: async () => (calls++, prs),
+        listMergedPullRequests: async () => (calls++, mergedPrs),
+      });
+      await w.poll();
+      assert.equal(calls, 0);
+      assert.equal(await status(id), 'validation');
+    });
+
+    it('runs from startPrWatching with no prompt', async () => {
+      const id = await makeTask();
+      mergedPrs = [merged()];
+      const timers = { now: () => 0, setTimeout: () => 1, clearTimeout: () => undefined };
+      const watching = startPrWatching(watcher({}), 60_000, timers, () => undefined);
+      await watching.stop();
+      assert.equal(await status(id), 'done');
+    });
   });
 
   describe('pr-review workflow (FAC-32)', () => {
