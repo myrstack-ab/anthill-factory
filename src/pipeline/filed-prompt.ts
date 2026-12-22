@@ -64,7 +64,7 @@ export async function handleFiledClick(deps: FiledClickDeps, click: ButtonClick)
       return 'stale';
     }
     const cancelled = deps.cancel?.(id) === true;
-    if (await isRunLive(home, id).catch(() => false)) await stop();
+    if (signalStop(id) || (await isRunLive(home, id).catch(() => false))) await stop();
     await tasks.update(id, { status: 'discarded' });
     await clearSuspended(createWorkDir(home, id));
     try {

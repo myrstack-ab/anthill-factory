@@ -82,6 +82,16 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   fallback, and the only way to ask for changes. **Manual manifest update** for an existing app: set
   `interactivity.is_enabled: true` (App Manifest, or Interactivity & Shortcuts → On), save, restart
   `factory watch`; see README *Slack setup*.
+
+- **Filed-task prompt (FAC-54).** Every task the factory files (controller `file_task`, extract `file`
+  and workflow triggers, `factory-debug`, GitHub issue import, the overseer) is announced by one
+  message per task, built and posted by `src/pipeline/filed-prompt.ts` (`postFiledPrompt`): `Filed
+  FAC-n (type): title`, plus ` — after …` for dependencies, and three buttons. **Suspend** cancels a
+  queued run, stops a running one (stop marker plus in-process signal, as `stop_task`) and sets the
+  task `blocked` until a controller `resume_task`. **Remove** does the same and sets the task
+  `discarded` (refused in `validation`; a run stopped by it ends `discarded`). **OK** only removes the
+  buttons and changes nothing. Any user in the channel may click; the clicker is logged. A click on a
+  finished or missing task replaces the message with a note.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and
