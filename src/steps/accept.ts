@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import type { AcceptKind } from '../config.js';
 import { exec } from '../exec.js';
+import { chromiumAvailable } from '../render/render.js';
 import { createDetachedWorktree, git, removeWorktree, repoPath, revParse } from '../git/workspace.js';
 import { implementerOf } from '../types.js';
 import type { RunContext, Step, StepResult, Task } from '../types.js';
@@ -284,6 +285,13 @@ function playwrightDir(): string {
   }
 }
 
+/** What the tester is told about a browser: Playwright's script setup when headless Chromium launches, else that there is none. */
+export function browserText(playwright: string, available: boolean): string {
+  return available
+    ? `Playwright with headless Chromium is installed with the factory at \`${playwright}\`. Write a CommonJS script in the scratch directory (\`const { chromium } = require('${playwright}');\`) and run it with \`node\`. Save screenshots to the evidence directory.`
+    : 'None: headless Chromium does not start on this machine. Test over HTTP (curl, or fetch in a node script) and read the HTML; say in the summary that no browser was used. Do not mark a scenario blocked only because there is no browser if its steps can be done over HTTP.';
+}
+
 // ---- The step ----
 
 /**
@@ -409,7 +417,7 @@ export const acceptStep: Step = {
           evidenceDir,
           scratch,
           server: serverText,
-          playwright: playwrightDir(),
+          browser: browserText(playwrightDir(), await chromiumAvailable()),
         },
       });
     } finally {

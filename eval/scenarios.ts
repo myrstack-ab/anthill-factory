@@ -9,7 +9,7 @@ export const FACTORY_ROOT = resolve(EVAL_DIR, '..');
 /** The commit of this repository the `self` fixture starts from. */
 export const SELF_COMMIT = '9d12112';
 
-export type FixtureName = 'notes' | 'self';
+export type FixtureName = 'notes' | 'self' | 'pages';
 
 /** The prompt cache lifetime a case runs with (`agents.cache-ttl`, EVAL_SPEC.md A1b). */
 export type { CacheTtl } from '../src/config.js';
@@ -116,8 +116,31 @@ export const SCENARIOS: readonly Scenario[] = [
   solution('sd-revise-1-test-2', [REVISE_1, APPROVE], [check('self', 't1', 'test', 1), check('self', 't2', 'test', 2)], '$7–12'),
 ];
 
+/** The task of the `web-accept` scenario: a user-visible feature of a small web app, for the `accept` step's web path. */
+export const WEB_TASK: ScenarioTask = {
+  title: 'Search the bookmarks',
+  description: [
+    'The bookmarks page gets a search: `GET /?q=<text>` lists only the bookmarks whose title contains the text (case-insensitive),',
+    'and the page has a search form (a text input named `q`, GET) above the list, showing the current text.',
+    '`GET /api/bookmarks?q=<text>` filters the JSON the same way. Without `q`, or with an empty `q`, everything is listed.',
+    'When nothing matches, the page shows the text "No bookmarks match" instead of an empty list.',
+  ].join(' '),
+  criteria: [
+    { method: 'test', text: 'q filters the page and the JSON, case-insensitively' },
+    { method: 'inspect', text: 'the page has a search form and a no-match message' },
+  ],
+};
+
+/**
+ * Scenarios of the `accept` step's web path (FACTORY_SPEC §7.6). They need real agents (the dry agents know
+ * no `pages` fixture), so `run all` leaves them out; run one by id.
+ */
+export const WEB_SCENARIOS: readonly Scenario[] = [
+  { id: 'web-accept', fixture: 'pages', flow: 'one-shot', task: WEB_TASK, answers: [], checks: [], cost: '$1–2' },
+];
+
 export function findScenario(id: string): Scenario | undefined {
-  return SCENARIOS.find((s) => s.id === id);
+  return [...SCENARIOS, ...WEB_SCENARIOS].find((s) => s.id === id);
 }
 
 /** `limits.rewinds` of a scenario: its fault count + 2 (room for organic rewinds). */

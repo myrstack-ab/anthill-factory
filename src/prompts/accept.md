@@ -35,7 +35,7 @@ Planner's notes:
 - Scratch directory (builds, data, scripts; deleted after): {{scratch}}
 - Evidence directory (kept with the run and linked from the pull request): {{evidenceDir}}
 - Program: {{server}}
-- Browser: Playwright with headless Chromium is installed with the factory at `{{playwright}}`. Write a CommonJS script in the scratch directory (`const { chromium } = require('{{playwright}}');`) and run it with `node`. Save screenshots to the evidence directory.
+- Browser: {{browser}}
 
 ## How to test
 1. Build what a user would run (use the project's commands; put binaries in the scratch directory).

@@ -116,7 +116,7 @@ interface RawCommands {
 }
 
 function rawCommands(scenario: Scenario): RawCommands {
-  if (scenario.fixture === 'notes') {
+  if (scenario.fixture === 'notes' || scenario.fixture === 'pages') {
     return { build: `node "${posix(TSC)}" --noEmit -p tsconfig.json --typeRoots "${posix(TYPE_ROOTS)}"`, test: 'node --test "test/**/*.test.ts"' };
   }
   return { install: `node "${posix(join(EVAL_DIR, 'link-modules.js'))}"`, build: 'npm run typecheck', test: 'npm test' };
@@ -143,6 +143,25 @@ async function projectYaml(scenario: Scenario, caseDir: string): Promise<Record<
       limits,
     };
   }
+  if (scenario.fixture === 'pages') {
+    return {
+      name: 'pages',
+      repo: 'eval/pages',
+      base: 'main',
+      stack: 'TypeScript on Node 24 without dependencies: a tiny web app (node:http) listing bookmarks. Tests use node:test on .ts files (node strips types).',
+      commands,
+      tests: ['test/**'],
+      protected: [],
+      limits,
+      accept: {
+        kind: 'web',
+        start: 'node src/server.ts',
+        url: 'http://127.0.0.1:{port}/',
+        'ready-timeout-seconds': 30,
+        notes: 'A web app: `GET /` is the page, `GET /api/bookmarks` the JSON. Use curl (or Playwright when its browser works) against the started server.',
+      },
+    };
+  }
   const self = await loadProjectConfig(join(FACTORY_ROOT, 'projects', 'anthill-factory.yml'));
   return { name: self.name, repo: self.repo, base: 'main', stack: self.stack, commands, tests: self.tests, protected: self.protected, limits };
 }
@@ -158,12 +177,12 @@ export function fixturePatchOf(scenario: Scenario): string | null {
 /** Creates the case's bare origin repository; returns its path. */
 async function createOrigin(scenario: Scenario, caseDir: string): Promise<string> {
   const origin = join(caseDir, 'origin.git');
-  if (scenario.fixture === 'notes') {
+  if (scenario.fixture === 'notes' || scenario.fixture === 'pages') {
     const src = join(caseDir, 'origin-src');
-    await cp(join(EVAL_DIR, 'fixtures', 'notes'), src, { recursive: true, filter: (path) => !/[\\/]node_modules([\\/]|$)/.test(path) });
+    await cp(join(EVAL_DIR, 'fixtures', scenario.fixture), src, { recursive: true, filter: (path) => !/[\\/]node_modules([\\/]|$)/.test(path) });
     await git(src, 'init -b main');
     await git(src, 'add -A');
-    await git(src, 'commit -m "notes fixture"');
+    await git(src, `commit -m "${scenario.fixture} fixture"`);
     await git(caseDir, `clone --bare "${posix(src)}" origin.git`);
     return origin;
   }

@@ -6,7 +6,7 @@ import type { CacheTtl, SessionStrategy } from '../src/config.js';
 import { analyzeHome, renderAnalysis } from './analyze.js';
 import { caseName, runCase } from './harness.js';
 import { buildReport, readResults, renderReport } from './report.js';
-import { EVAL_DIR, SCENARIOS } from './scenarios.js';
+import { EVAL_DIR, SCENARIOS, WEB_SCENARIOS } from './scenarios.js';
 import type { Scenario } from './scenarios.js';
 
 const USAGE = [
@@ -43,7 +43,7 @@ async function analyze(args: string[]): Promise<number> {
 class UsageError extends Error {}
 
 function list(): number {
-  for (const s of SCENARIOS) {
+  for (const s of [...SCENARIOS, ...WEB_SCENARIOS]) {
     const faults = s.checks.map((c) => `${c.round} → ${c.kind} (${c.id})`).join(', ') || 'none';
     console.log(`${s.id.padEnd(20)} ${s.fixture.padEnd(6)} ${s.flow.padEnd(9)} answers ${s.answers.length}  faults ${faults}  ${s.cost}`);
   }
@@ -64,7 +64,7 @@ export function parseModels(text: string | undefined): Record<string, string> {
 
 /** The scenarios and strategies a `run` selects. */
 export function selectCases(which: string, strategy: string, cacheTtl: string): { scenarios: Scenario[]; strategies: SessionStrategy[]; ttls: CacheTtl[] } {
-  const scenarios = which === 'all' ? [...SCENARIOS] : SCENARIOS.filter((s) => s.id === which);
+  const scenarios = which === 'all' ? [...SCENARIOS] : [...SCENARIOS, ...WEB_SCENARIOS].filter((s) => s.id === which);
   if (scenarios.length === 0) throw new UsageError(`unknown scenario ${which} (see \`list\`)`);
   if (strategy !== 'all' && !(SESSION_STRATEGIES as readonly string[]).includes(strategy)) throw new UsageError(`--strategy is ${SESSION_STRATEGIES.join(', ')} or all`);
   if (cacheTtl !== 'both' && !(CACHE_TTLS as readonly string[]).includes(cacheTtl)) throw new UsageError(`--cache-ttl is ${CACHE_TTLS.join(', ')} or both`);
@@ -91,6 +91,7 @@ async function run(args: string[]): Promise<number> {
   });
   if (positionals.length !== 1) throw new UsageError('run needs one scenario id or all');
   const { scenarios, strategies, ttls } = selectCases(positionals[0]!, values.strategy, values['cache-ttl']);
+  if (values['dry-agents'] && scenarios.some((s) => s.fixture === 'pages')) throw new UsageError('the pages fixture has no dry agents; run it with real agents');
   const repeat = Number(values.repeat);
   const delay = Number(values['feedback-delay']);
   if (!Number.isInteger(repeat) || repeat < 1) throw new UsageError('--repeat is a positive integer');

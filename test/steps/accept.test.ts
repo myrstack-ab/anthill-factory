@@ -16,6 +16,7 @@ import {
   acceptFindings,
   acceptStep,
   acceptVerdict,
+  browserText,
   processesUnder,
   withPort,
 } from '../../src/steps/accept.js';
@@ -213,8 +214,18 @@ describe('accept step — what each agent sees', () => {
     assert.equal(req.writeRoots?.[0], join(ctx.run.path, 'accept', '1'));
     assert.ok(req.prompt.includes(join(ctx.run.path, 'accept', '1')));
     assert.ok(dataBlocks(req.prompt, 'acceptance-plan')[0]?.includes('Run the greeting'));
-    assert.match(req.prompt, /playwright/i);
+    assert.match(req.prompt, /- Browser: (Playwright|None: headless Chromium)/);
     assert.equal(existsSync(req.writeRoots?.[1] ?? ''), false, 'the scratch directory is removed');
+  });
+});
+
+describe('accept step — the browser line', () => {
+  it('names the Playwright package when Chromium launches, and says there is no browser otherwise', () => {
+    const yes = browserText('/f/node_modules/playwright', true);
+    assert.match(yes, /require\('\/f\/node_modules\/playwright'\)/);
+    const no = browserText('/f/node_modules/playwright', false);
+    assert.match(no, /^None: headless Chromium does not start/);
+    assert.doesNotMatch(no, /require\(/);
   });
 });
 

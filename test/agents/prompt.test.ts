@@ -215,7 +215,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         evidenceDir: '/runs/FAC-7/1/accept',
         scratch: '/tmp/accept-FAC-7',
         server: 'The factory started nothing.',
-        playwright: '/factory/node_modules/playwright',
+        browser: 'None: headless Chromium does not start on this machine.',
       },
       review: {
         task: taskBlock(TASK),

@@ -158,7 +158,7 @@ person would: at the command line, over HTTP, in a browser.
    failed round's evidence survives the rewind) and a scratch directory; the shell refuses git writes). It
    builds what a user would run, carries out every scenario, and saves per
    scenario a transcript (`<id>-transcript.txt`) and, for pages, screenshots
-   (Playwright with headless Chromium, installed with the factory). It returns
+   (Playwright with headless Chromium; the step launches it once to check and, when it does not start on the machine, tells the tester there is no browser so it tests over HTTP and says so in the summary). It returns
    per scenario `{ id, verdict: 'pass' | 'fail' | 'blocked', observed, evidence }`
    and a `summary`. `blocked` means the environment, not the change, kept the
    scenario from running (a missing credential or service).

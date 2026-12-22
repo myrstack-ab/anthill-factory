@@ -1,0 +1,12 @@
+{
+  "name": "pages",
+  "version": "0.1.0",
+  "description": "A tiny web app: a page listing links.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "start": "node src/server.ts"
+  },
+  "engines": { "node": ">=24" }
+}

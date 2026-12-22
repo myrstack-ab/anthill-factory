@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -6,7 +7,8 @@ import { activeChecks, ACTIVE_FILE, evalRoundStep, failedChecksIn, failedLine, h
 import { lastAnswerText } from '../../eval/dry-agents.js';
 import { answerTs, caseName, tsOf } from '../../eval/harness.js';
 import type { HiddenCheck } from '../../eval/scenarios.js';
-import { findScenario, rewindsFor, SCENARIOS } from '../../eval/scenarios.js';
+import { EVAL_DIR, findScenario, rewindsFor, SCENARIOS, WEB_SCENARIOS } from '../../eval/scenarios.js';
+import { exec } from '../../src/exec.js';
 import type { RunContext } from '../../src/types.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
 
@@ -77,6 +79,19 @@ describe('eval scenarios and harness helpers', () => {
     assert.equal(rewindsFor(findScenario('os-test-3')!), 5);
     assert.deepEqual(findScenario('os-mixed')!.checks.map((c) => [c.id, c.kind, c.round]), [['b1', 'build', 1], ['t1', 'test', 2]]);
     for (const s of SCENARIOS) if (s.flow === 'solution') assert.match(s.answers.at(-1)!, /^Approved/);
+  });
+
+  it('keeps the web-accept scenario out of SCENARIOS but finds it by id, on the pages fixture', () => {
+    const web = findScenario('web-accept')!;
+    assert.equal(web.fixture, 'pages');
+    assert.ok(!SCENARIOS.some((s) => s.id === 'web-accept'));
+    assert.ok(WEB_SCENARIOS.includes(web));
+    assert.ok(existsSync(join(EVAL_DIR, 'fixtures', 'pages', 'src', 'server.ts')));
+  });
+
+  it('the pages fixture passes its own tests', async () => {
+    const result = await exec('node --test "test/**/*.test.ts"', { cwd: join(EVAL_DIR, 'fixtures', 'pages'), timeoutMs: 60_000 });
+    assert.equal(result.exitCode, 0, result.output);
   });
 
   it('names cases and orders answer ts after the post', () => {
