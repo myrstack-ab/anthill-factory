@@ -224,6 +224,38 @@ describe('createPrWatcher (FAC-8)', () => {
       assert.deepEqual(result.done, [id]);
     });
 
+    it('sets the :rocket: reaction on the thread of a merged task, and survives a failure', async () => {
+      const statuses: string[] = [];
+      const logs: string[] = [];
+      const id = await makeTask();
+      mergedPrs = [merged()];
+      const w = bare({ channel: { post: async (_t, text) => (posts.push(text), { ts: '2' }), setStatus: async (_t, s) => void statuses.push(s) } });
+      await w.poll();
+      assert.deepEqual(statuses, ['shipped']);
+      const id2 = await makeTask();
+      mergedPrs = [merged({ branch: `factory/${id2}-x` })];
+      posts = [];
+      const failing = bare({
+        log: (t) => void logs.push(t),
+        channel: { post: async (_t, text) => (posts.push(text), { ts: '2' }), setStatus: async () => Promise.reject(new Error('slack down')) },
+      });
+      const result = await failing.poll();
+      assert.equal(await status(id2), 'done');
+      assert.equal(posts.length, 1);
+      assert.deepEqual(result.done, [id2]);
+      assert.ok(logs.some((l) => l.includes('slack down')));
+      assert.equal(await status(id), 'done');
+    });
+
+    it('makes no reaction change for a merged PR that does not conclude a task', async () => {
+      const statuses: string[] = [];
+      const id = await makeTask();
+      await tasks.update(id, { status: 'blocked' });
+      mergedPrs = [merged()];
+      await bare({ channel: { post: async () => ({ ts: '2' }), setStatus: async (_t, s) => void statuses.push(s) } }).poll();
+      assert.deepEqual(statuses, []);
+    });
+
     it('ignores merged PRs that do not match', async () => {
       const id = await makeTask();
       const w = watcher({});

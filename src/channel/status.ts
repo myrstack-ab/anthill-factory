@@ -15,6 +15,8 @@ export const STATUS_REACTIONS = {
   failed: 'bug',
   rejected: 'x',
   done: 'white_check_mark',
+  /** PR-Watch concluded the task because its pull request was merged. */
+  shipped: 'rocket',
   /** An interactive session is open on the thread; the harness swaps it for `done` when the session ends. */
   conversing: 'speech_balloon',
 } as const;
