@@ -374,7 +374,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
         const context = sessionContexts.get(name);
         return context === undefined ? undefined : { project: context.project, agents: context.agents, tasks: createTaskStore(factory.home, factory.taskPrefix) };
       },
-      notify: createNotifier({ channel: overseerConfig.channel ?? watchSettings(factory).notify, token: tokens.botToken, log: logErr }).notify,
+      notify: createNotifier({ channel: overseerConfig.channel ?? watchSettings(factory).notify, token: tokens.botToken, linkPrefixes: ['https://slack.com/archives/'], log: logErr }).notify,
       log: logErr,
     });
     const watching = overseer;

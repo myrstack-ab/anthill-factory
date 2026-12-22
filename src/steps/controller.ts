@@ -33,6 +33,7 @@ import { existingTasksOf } from './extract.js';
 import { parseTaskSource, taskSource } from './file.js';
 import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '../feedback/report.js';
 import type { StatusReaction } from '../channel/status.js';
+import { threadFromLink } from '../debug/package.js';
 import type { ThreadArtifact } from './read-thread.js';
 
 /**
@@ -308,7 +309,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The nineteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
+/** The twenty tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -802,6 +803,50 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const readSlackThread = tool(
+    'read_slack_thread',
+    'Reads the messages of a Slack thread of this factory, oldest first, with their authors — for example the thread an overseer post links. Give `link`, or `channel` and `ts`. Read-only.',
+    {
+      channel: z.string().optional().describe('The channel id.'),
+      ts: z.string().optional().describe('The ts of the thread root.'),
+      link: z.string().optional().describe('A Slack thread link.'),
+      limit: z.number().int().positive().optional().describe('How many of the last messages; default 100.'),
+    },
+    async (args: { channel?: string; ts?: string; link?: string; limit?: number }) => {
+      const thread =
+        args.link !== undefined && args.link.trim() !== ''
+          ? threadFromLink(args.link)
+          : args.channel !== undefined && args.ts !== undefined && args.channel.trim() !== '' && args.ts.trim() !== ''
+            ? { channel: args.channel.trim(), threadTs: args.ts.trim() }
+            : undefined;
+      if (thread === undefined) return fail('give a Slack link, or channel and ts');
+      if (!Object.prototype.hasOwnProperty.call(ctx.factory.slack.channels, thread.channel)) return fail(`not a channel of this factory: ${thread.channel}`);
+      try {
+        const messages = await ctx.channel.readThread(thread, { includeOwn: true });
+        const names = new Map<string, string | undefined>();
+        const nameOf = async (id: string): Promise<string | undefined> => {
+          if (names.has(id)) return names.get(id);
+          let value: string | undefined;
+          try {
+            value = (await ctx.channel.userName?.(id)) ?? undefined;
+          } catch {
+            value = undefined;
+          }
+          names.set(id, value);
+          return value;
+        };
+        const out: Record<string, unknown>[] = [];
+        for (const m of messages.slice(-(args.limit ?? 100))) {
+          const name = await nameOf(m.user);
+          out.push({ ts: m.ts, user: m.user, ...(name === undefined ? {} : { name }), text: m.text, ...(m.factory === true ? { factory: true } : {}) });
+        }
+        return ok(cut(JSON.stringify({ channel: thread.channel, threadTs: thread.threadTs, messages: out }, null, 2)));
+      } catch (err) {
+        return fail(`could not read the Slack thread ${thread.channel}/${thread.threadTs}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  );
+
   const readGithubIssue = tool(
     'read_github_issue',
     "Reads one GitHub issue of this project's repository (number, #number, owner/repo#number or URL): title, state, labels, url and body. It imports nothing; use import_github_issue for that. Read-only.",
@@ -851,7 +896,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readSlackThread, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
 }
 
 /**
