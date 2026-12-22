@@ -366,7 +366,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
     assert.deepEqual(
       (request.tools as SdkTool[]).map((t) => t.name),
-      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task'],
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task', 'github'],
     );
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
@@ -1141,6 +1141,7 @@ describe('controller — new tools (FAC-14)', () => {
     const names = createSessionTools(ctx, session).map((t) => t.name);
     for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
     assert.ok(!names.includes('file_task'));
+    assert.ok(!names.includes('github'));
   });
 
   it('list_runs shows a live run with its step and a waiting task', async () => {

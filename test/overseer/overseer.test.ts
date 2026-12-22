@@ -146,7 +146,7 @@ describe('overseer — its session and tools (FAC-47)', () => {
     assert.equal(second!.session?.resume, true);
     assert.equal(second!.session?.id, first!.session?.id);
     assert.deepEqual([...names(first!)].sort(), [...OVERSEER_CONTROLLER_TOOLS, 'read_factory_log', 'journal'].sort());
-    for (const banned of ['shutdown_factory', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'archive_feedback', 'file_task']) {
+    for (const banned of ['shutdown_factory', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'archive_feedback', 'file_task', 'github']) {
       assert.ok(!names(first!).includes(banned), banned);
     }
     assert.equal(first!.access, 'read');
