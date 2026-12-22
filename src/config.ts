@@ -129,6 +129,10 @@ export const factoryConfigSchema = z
       ideation: z.string().min(1).optional(),
       /** The `configure` step's model; default `DEFAULT_MODELS.configure`. */
       configure: z.string().min(1).optional(),
+      /** The `accept-plan` agent's model (the acceptance scenarios, FACTORY_SPEC §7.6); default `DEFAULT_MODELS['accept-plan']`. */
+      'accept-plan': z.string().min(1).optional(),
+      /** The `accept` agent's model (runs the acceptance scenarios as a user); default `DEFAULT_MODELS.accept`. */
+      accept: z.string().min(1).optional(),
       /** The `survey` step's model; default `DEFAULT_MODELS.survey`. */
       survey: z.string().min(1).optional(),
       /** The model of the reader agents a step delegates reading to (SURVEY_SPEC.md §2); default `DEFAULT_MODELS.reader`. */
@@ -355,6 +359,8 @@ export const DEFAULT_MODELS = {
   session: 'sonnet',
   survey: 'haiku',
   ideation: 'sonnet',
+  'accept-plan': 'sonnet',
+  accept: 'sonnet',
   reader: 'haiku',
   'factory-debug': 'opus',
   'product-debug': 'sonnet',
@@ -433,6 +439,25 @@ export const DEFAULT_AUTO_MERGE: AutoMergeSettings = { mode: 'explicit_approve',
 
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
+
+/** How a user meets a project (FACTORY_SPEC §7.6): what the `accept` step exercises. */
+export const ACCEPT_KINDS = ['cli', 'web', 'service', 'library'] as const;
+export type AcceptKind = (typeof ACCEPT_KINDS)[number];
+/** The default of `accept.ready-timeout-seconds`. */
+export const DEFAULT_ACCEPT_READY_SECONDS = 60;
+
+/** A project's `accept` block, loaded. */
+export interface AcceptSettings {
+  enabled: boolean;
+  kind: AcceptKind;
+  /** A long-running command the step starts before the agent and stops after; `{port}` is a free port. */
+  start?: string;
+  /** Where the started program answers; `{port}` is the same port. */
+  url?: string;
+  readyTimeoutSeconds: number;
+  /** Free text: how a user exercises the project. */
+  notes: string;
+}
 
 function prWatchTrigger(name: PrWatchTrigger) {
   const greenOnly = name === 'green' ? '' : ' `pr-review` is rejected here (allowed only on green).';
@@ -565,6 +590,23 @@ export const projectConfigSchema = z
       })
       .optional()
       .describe('PR review settings; optional block, absent means the defaults. PR watching is configured under `pr-watch`, not here.'),
+    accept: z
+      .strictObject({
+        enabled: z.boolean().default(true).describe('Whether the `accept` step runs; `false` records it as skipped.'),
+        kind: z.enum(ACCEPT_KINDS).describe('How a user meets the project: `cli` (a command line), `web` (pages in a browser), `service` (an HTTP API) or `library` (code that imports it).'),
+        start: command.describe(
+          'Long-running command the step starts in the worktree before the agent and stops after (its whole process group), e.g. a dev server. `{port}` is replaced by a free port, also given as `PORT`.',
+        ),
+        url: z.string().min(1).optional().describe('Where the started program answers, e.g. `http://127.0.0.1:{port}/`; the step waits until it responds.'),
+        'ready-timeout-seconds': z
+          .number()
+          .positive()
+          .default(DEFAULT_ACCEPT_READY_SECONDS)
+          .describe('Seconds the step waits for `url` to respond after `start`.'),
+        notes: z.string().default('').describe('Free text for the agent: how a user runs and exercises the project (commands, pages, sample data, credentials to avoid).'),
+      })
+      .optional()
+      .describe('The acceptance test (`accept` step): how an agent uses the project as a user would. Optional block; absent, the agent works it out from the stack and the README.'),
     mcp: projectMcpBlock(),
     debug: z
       .strictObject({
@@ -590,6 +632,18 @@ export const projectConfigSchema = z
       revisionRounds: c.limits['revision-rounds'],
     } as ProjectLimits,
     ...(c.mcp === undefined ? {} : { mcp: c.mcp as Partial<Record<McpWorkflow, string[]>> }),
+    ...(c.accept === undefined
+      ? {}
+      : {
+          accept: {
+            enabled: c.accept.enabled,
+            kind: c.accept.kind,
+            ...(c.accept.start !== undefined ? { start: c.accept.start } : {}),
+            ...(c.accept.url !== undefined ? { url: c.accept.url } : {}),
+            readyTimeoutSeconds: c.accept['ready-timeout-seconds'],
+            notes: c.accept.notes.trim(),
+          } as AcceptSettings,
+        }),
     ...(c.debug === undefined
       ? {}
       : {

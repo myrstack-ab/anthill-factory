@@ -8,9 +8,10 @@ Verification answers three separate questions, each with its own mechanism:
 |---|---|---|
 | Is the target defined in checkable terms? | Acceptance criteria | `judge`, before any code is written |
 | Does the change break anything or go out of bounds? | Gates and the red/green proof | the harness, by running commands |
+| Does the change do, for a user, what the task intends? | Acceptance test (§7.6) | a planner that never sees the change, and a tester agent that uses the built project |
 | Does the change do what was asked, and only that? | Review | a reviewer agent with a fresh context |
 
-A human reading the pull request is the fourth and final check.
+A human reading the pull request is the final check.
 
 ### 7.1 Acceptance criteria
 
@@ -89,7 +90,7 @@ removed in every case. Writes the artifact `prove`:
 
 The reviewer starts with a fresh context and read access to the worktree. Its
 input is the task description, the acceptance criteria, the diff from the base
-commit, the `gates` and `prove` artifacts (in the `config-change` flow, which has no `prove` step, the `config-check` artifact instead), and the task's references (§4.5:
+commit, the `gates`, `prove` and `accept` artifacts (in the `config-change` flow, which has neither a `prove` nor an `accept` step, the `config-check` artifact instead), and the task's references (§4.5:
 the spec, the sign-offs, the approved sketch). It never receives the
 implementer's summary or transcript.
 
@@ -125,4 +126,58 @@ the failing criteria and blocking findings as text.
   user id), when, the plan round or the option and sketch round, a link to
   their message, and their message quoted;
 - gate results (command, exit code) and the red/green result;
+- the acceptance test (§7.6) under `## Acceptance test`: the verdict, one row per
+  scenario (criteria, result, what was observed), the program the step started, and
+  where the plan and the evidence lie (the run directory, relative to the factory home);
 - the number of rewinds the run used, with their findings' first lines.
+
+### 7.6 Acceptance test (harness + agents)
+
+Unit tests show what the implementer thought to test; review reads the code.
+Neither uses the product. The `accept` step, between `prove` and `review` in
+the `one-shot` and `solution` flows, checks the task's *intent* the way a
+person would: at the command line, over HTTP, in a browser.
+
+1. **Plan, blind to the change** (agent `accept-plan`, model
+   `models.accept-plan`, default `sonnet`). Input: the task (its intent when
+   there is one, else its description), the acceptance criteria, the project's
+   stack, commands and `accept` block (§8). Read access to a temporary worktree
+   at the **base commit**, so it learns how a user runs the project today and
+   never sees the diff, the spec or the implementer's account. It returns one to
+   five scenarios `{ id, title, criteria, setup, steps, expected }` in user
+   terms (exact command lines, requests, pages) and `notes`. The harness writes
+   them to `<run>/acceptance-plan.md` and the artifact `accept-plan`. A rewind
+   reuses the plan, so the bar does not move once the code has been seen.
+2. **Start** (harness): when `accept.start` is configured, it runs in the
+   worktree in its own process group with `PORT` (and `{port}` in `start` and
+   `url`) set to a free port, output to `<run>/accept/server.log`; the harness
+   waits up to `accept.ready-timeout-seconds` for `accept.url` to answer.
+3. **Test** (agent `accept`, model `models.accept`, default `sonnet`, access
+   `write` with Bash; the write tools reach only the evidence directory
+   `<run>/accept/` and a scratch directory; the shell refuses git writes). It
+   builds what a user would run, carries out every scenario, and saves per
+   scenario a transcript (`<id>-transcript.txt`) and, for pages, screenshots
+   (Playwright with headless Chromium, installed with the factory). It returns
+   per scenario `{ id, verdict: 'pass' | 'fail' | 'blocked', observed, evidence }`
+   and a `summary`. `blocked` means the environment, not the change, kept the
+   scenario from running (a missing credential or service).
+4. **Tidy** (harness, always): stops the started program's process group (TERM,
+   then KILL), kills every process whose working directory is in the worktree,
+   the scratch or the evidence directory, resets the worktree to the commit
+   `gates` made (dropping edits, new files and commits the tester left) and
+   deletes the scratch directory. What it did is recorded under `cleanup`.
+
+The overall verdict is computed by the harness: `fail` when any scenario
+failed; else `blocked` when any is blocked, or a planned scenario was not
+reported, or the plan has none; else `pass`. `fail` returns `rewind` to
+`implement` with findings `acceptance test failed` and, per failed scenario,
+its steps, what was expected and what was observed; it counts against
+`limits.rewinds`. `blocked` and `pass` continue; `review` receives the artifact
+as evidence of behaviour (it does not replace the `test` and `inspect` rules,
+§7.4) and the report shows it (§7.5). With `accept.enabled: false` the step
+writes `verdict: 'skipped'` and calls no agent. Writes the artifact `accept`:
+`{ verdict, kind?, reason?, scenarios, summary, evidenceDir?, server?, cleanup }`.
+
+Known limits: the tester's Bash is not sandboxed beyond the prompt's rules and
+the tidy step; a project whose user-facing surface needs secrets or remote
+services is mostly `blocked`; the merge gate (§16) does not yet read the verdict.

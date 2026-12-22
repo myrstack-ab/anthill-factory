@@ -33,10 +33,10 @@ export type SketchPlan = (typeof SKETCH_PLANS)[number];
 export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'config-change'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
-  'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+  'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report'],
   solution: [
     'judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare',
-    'implement', 'gates', 'prove', 'review', 'open-pr', 'report',
+    'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
@@ -46,7 +46,7 @@ export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
 export const FACTORY_ONLY_FLOWS: readonly FlowName[] = ['config-change'];
 /** The only files the config-change flow may change. */
 export const CONFIG_CHANGE_PATHS = ['projects/*.yml'] as const;
-/** The step that writes the code of a flow, the target of rewinds from gates, prove and review. */
+/** The step that writes the code of a flow, the target of rewinds from gates, prove, accept and review. */
 export function implementerOf(flow: FlowName | undefined): 'implement' | 'configure' {
   return flow === 'config-change' ? 'configure' : 'implement';
 }
@@ -84,11 +84,11 @@ export function isMcpWorkflow(value: string): value is McpWorkflow {
   return (MCP_WORKFLOWS as readonly string[]).includes(value);
 }
 
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'accept-plan', 'accept', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** The task-pipeline agents: they get `escalate` in place of `abort` (FAC-57). */
-export const WORKER_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate'];
+export const WORKER_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'accept-plan', 'accept', 'review', 'investigate'];
 
 /** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug', 'session'] as const;

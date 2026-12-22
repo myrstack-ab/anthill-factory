@@ -255,7 +255,7 @@ describe('route end to end — mention 3 ("option 2"): nothing new filed, sketch
     assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
     assert.equal(run.harnessError, false);
     const steps = (await timeline(run.runDir)).map((e) => e.split(':')[0]);
-    assert.deepEqual(steps, ['sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report']);
+    assert.deepEqual(steps, ['sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report']);
     assert.equal(agents.callsTo('sketch').length, 1, 'sketch did not run again');
     assert.equal(agents.callsTo('sign-off').length, 2);
     assert.equal(await readSuspended(work()), undefined);

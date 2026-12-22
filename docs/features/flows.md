@@ -11,7 +11,7 @@ section of [README.md](../../README.md).
 
 | Flow | For | Steps |
 |---|---|---|
-| `one-shot` | Very straightforward changes with no product ambiguity | judge, prepare, implement, gates, prove, review, open-pr, report |
+| `one-shot` | Very straightforward changes with no product ambiguity | judge, prepare, implement, gates, prove, accept, review, open-pr, report |
 | `solution` | New abstractions, core infrastructure, new dependencies, UX design, product ambiguity, matters of taste | adds survey, ideation, plan, sketch and their sign-offs before prepare |
 | `investigate` | A question about the project | judge, investigate: the answer is posted with `path:line` sources; no branch, commit or PR |
 | `revision` | Feedback, comments or merge conflicts on an open PR of a task in `validation` | judge, pr-checkout, revise, revision-checks, push-revision |

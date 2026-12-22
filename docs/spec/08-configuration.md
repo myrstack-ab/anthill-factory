@@ -39,6 +39,8 @@ models:                # model per agent step
   plan: opus           # optional, default opus
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
+  accept-plan: sonnet  # optional, default sonnet (the acceptance scenarios, planned blind to the change, §7.6)
+  accept: sonnet       # optional, default sonnet (the acceptance tester that uses the built project, §7.6)
   sign-off: haiku      # optional, default haiku (both sign-off gates)
   controller: sonnet   # optional, default sonnet (the Controller agent, the entry point of every mention, §4.2)
   session: sonnet      # optional, default sonnet (the interactive session agent when the launch message names no model, §4.7)
@@ -149,6 +151,14 @@ limits:                       # files and lines are raised by the `solution` flo
 mcp:                          # optional: MCP servers per workflow; absent or a missing workflow means no MCP
   solution: [paper]           # names from factory.yml `mcp`; keys: the flows, question, debug, product-debug, session
   one-shot: [paper]
+accept:                       # optional: how the acceptance tester uses the project (§7.6)
+  enabled: true               # optional, default true; false: the accept step is skipped
+  kind: cli                   # required inside the block: cli | web | service | library
+  start: ./spark gui --no-open --port {port}  # optional long-running program, started and stopped by the harness
+  url: http://127.0.0.1:{port}/               # optional: the harness waits until it answers
+  ready-timeout-seconds: 60   # optional, default 60
+  notes: >                    # optional free text for the tester
+    Build with `go build -o <scratch>/spark .`; use a fresh SPARK_DB in the scratch directory.
 debug:                        # optional: the product-debug workflow (§4.2; not in anthill-factory)
   context: |                  # optional free text injected into the debugger's prompt
     Read docs/ARCHITECTURE.md first. Reproduce with the test suite before guessing.
@@ -164,6 +174,12 @@ github-issues:                # optional: absent means GitHub issues sync is off
 call of a listed workflow gets the named servers and all their tools, next to those given by `steps`. A workflow with
 no entry gets no MCP server (the default). A name not defined in `factory.yml` `mcp` fails the load; an unknown
 workflow key is rejected.
+
+`accept` tells the `accept` step (§7.6) how a person meets the project. `kind` names the surface; `start` is a
+long-running program (a dev server) the harness starts in the worktree before the tester and stops after, with
+`{port}` in `start` and `url` (and `PORT` in its environment) set to a free port; `url` is where it answers;
+`notes` is free text for the tester: how to build and run the project, sample data, what never to touch. Without
+the block the step still runs and the tester works it out from the stack and the README; `enabled: false` skips it.
 
 `debug` configures the `product-debug` workflow, which is mutually exclusive with `factory-debug` (it exists only
 in projects other than `anthill-factory`). `context` holds project-specific instructions for the debugger agent

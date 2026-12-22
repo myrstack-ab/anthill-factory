@@ -183,7 +183,7 @@ describe('task pipeline — its steps (spec §4.2)', () => {
   it('is the ordered array (investigate last) judge, survey, plan, plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove, review, open-pr, report, the revision steps', () => {
     assert.deepEqual(
       taskSteps().map((step) => step.name),
-      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'configure', 'config-check', 'gates', 'prove', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'configure', 'config-check', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report', 'pr-checkout', 'revise', 'revision-checks', 'push-revision', 'investigate'],
     );
   });
 });
@@ -203,10 +203,10 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
   const names = (flow: FlowName): string => FLOWS[flow].join(' ');
 
   it('one-shot and solution are ordered lists of step names', () => {
-    assert.equal(names('one-shot'), 'judge prepare implement gates prove review open-pr report');
+    assert.equal(names('one-shot'), 'judge prepare implement gates prove accept review open-pr report');
     assert.equal(
       names('solution'),
-      'judge survey ideation intent-sign-off plan plan-sign-off sketch sketch-sign-off prepare implement gates prove review open-pr report',
+      'judge survey ideation intent-sign-off plan plan-sign-off sketch sketch-sign-off prepare implement gates prove accept review open-pr report',
     );
     const all = taskSteps().map((step) => step.name);
     assert.deepEqual([...FLOWS.solution], all.filter((name) => name !== 'investigate' && name !== 'configure' && name !== 'config-check' && !(FLOWS.revision.includes(name) && name !== 'judge')));
@@ -335,7 +335,7 @@ describe('flows (FACTORY_SPEC §4.2)', () => {
     assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
     assert.equal(await readSuspended(work), undefined);
     const timeline = await (await openRunDir(run.runDir ?? '')).timeline();
-    assert.deepEqual(timeline.map((entry) => entry.step), ['prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report']);
+    assert.deepEqual(timeline.map((entry) => entry.step), ['prepare', 'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report']);
   });
 
   describe('size limits follow the flow', () => {
@@ -396,7 +396,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
   it('runs every step once, in order', () => {
     assert.deepEqual(
       flow.timeline.map((entry) => entry.step),
-      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+      ['judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report'],
     );
     assert.ok(flow.timeline.every((entry) => entry.result.kind === 'continue'));
   });
@@ -479,7 +479,7 @@ describe('ending: completed, in dry-run (spec §4.2, §4.3, §7.5, §8 dry-run)'
 
   it('the run directory holds the step artifacts, the ending and the timeline (spec §6)', async () => {
     const dir = flow.run.runDir ?? '';
-    for (const name of ['judge', 'plan', 'baseline', 'implement', 'gates', 'prove', 'review', 'pr', 'ending', 'run']) {
+    for (const name of ['judge', 'plan', 'baseline', 'implement', 'gates', 'prove', 'accept', 'review', 'pr', 'ending', 'run']) {
       assert.ok(existsSync(join(dir, `${name}.json`)), `${name}.json`);
     }
     const run = await openRunDir(dir);
@@ -760,6 +760,7 @@ describe('rewind from gates (spec §4.1, §7.2, §7.5)', () => {
         'implement:continue',
         'gates:continue',
         'prove:continue',
+        'accept:continue',
         'review:continue',
         'open-pr:continue',
         'report:continue',
@@ -854,10 +855,12 @@ describe('rewind from review (spec §4.1, §7.4, §7.5)', () => {
         'implement:continue',
         'gates:continue',
         'prove:continue',
+        'accept:continue',
         'review:rewind',
         'implement:continue',
         'gates:continue',
         'prove:continue',
+        'accept:continue',
         'review:continue',
         'open-pr:continue',
         'report:continue',
@@ -993,6 +996,7 @@ describe('red/green in the pipeline (spec §7.3)', () => {
         'implement:continue',
         'gates:continue',
         'prove:continue',
+        'accept:continue',
         'review:continue',
         'open-pr:continue',
         'report:continue',
@@ -1642,7 +1646,7 @@ describe('a flaky baseline command in a full dry-run pipeline (spec §7.2, §7.5
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'accept:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.result.harnessError, false, flow.run.exitErrors.join('\n'));
   });
@@ -1692,7 +1696,7 @@ describe('a change made only of test files in the pipeline (spec §7.3, §7.5)',
     assert.equal(flow.run.ending.kind, 'completed', JSON.stringify(flow.run.ending));
     assert.deepEqual(
       flow.timeline.map((entry) => `${entry.step}:${entry.result.kind}`),
-      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
+      ['judge:continue', 'survey:continue', 'ideation:continue', 'intent-sign-off:continue', 'plan:continue', 'plan-sign-off:continue', 'sketch:continue', 'sketch-sign-off:continue', 'prepare:continue', 'implement:continue', 'gates:continue', 'prove:continue', 'accept:continue', 'review:continue', 'open-pr:continue', 'report:continue'],
     );
     assert.equal(flow.agents.callsTo('implement').length, 1);
   });

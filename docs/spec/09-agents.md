@@ -18,6 +18,8 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 | `configure` | write (worktree; reads the work directory), reader agents; its prompt holds the project config reference (§8.1) | `{ summary: string }` (the `config-change` flow, §4.2); may change only `projects/*.yml` |
 | `revise` | write (worktree), git read-only (§9.1), reader agents | `{ summary: string }` (the `revision` flow, §4.2) |
 | `factory-debug` | read (detached worktree of the factory at `origin/<base>`; reads the work package), extra tool `git` (read-only: log, show, diff, blame, grep, rev-parse, rev-list, ls-files, ls-tree, cat-file, shortlog, describe, merge-base, name-rev, status; no shell, no write command), reader agents on the step's model; no Slack tool. Only in project `anthill-factory`, as the thread step of a `debug` request | `{ diagnosis: string; evidence: string[]; nextSteps: string[]; fix?: { title: string; type: 'bug' \| 'feature' \| 'tweak'; description: string } }` (§4.2, docs/specs/factory-debug.md §4) |
+| `accept-plan` | read (a temporary worktree at the base commit) | `{ scenarios: { id; title; criteria; setup; steps; expected }[]; notes }` (§7.6) |
+| `accept` | write (cwd the worktree; write tools reach the evidence and scratch directories only; Bash with read-only git) | `{ scenarios: { id; verdict: 'pass' \| 'fail' \| 'blocked'; observed; evidence }[]; summary }` (§7.6) |
 | `review` | read (worktree and the work directory) | §7.4 |
 | `investigate` | read (project clone), reader agents | `{ answer: string; sources: string[] }` (§4.2) |
 
@@ -81,7 +83,7 @@ type AgentResult<T> =
 interface AgentRunner { run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>; }
 ```
 
-A step maps `abort` and `error` to an `abort` step result and `escalated` to the step result the controller chose (§4.9). Worker agents (`judge`, `survey`, `ideation`, `plan`, `sketch`, `sign-off`, `implement`, `configure`, `revise`, `review`, `investigate`) have `escalate` and no `abort`; the other agents have `abort`. Prompts are
+A step maps `abort` and `error` to an `abort` step result and `escalated` to the step result the controller chose (§4.9). Worker agents (`judge`, `survey`, `ideation`, `plan`, `sketch`, `sign-off`, `implement`, `configure`, `revise`, `accept-plan`, `accept`, `review`, `investigate`) have `escalate` and no `abort`; the other agents have `abort`. Prompts are
 markdown files under `src/prompts/`, one per step, with `{{name}}`
 placeholders; `plan-followup.md` and `implement-followup.md` hold the prompts
 of a resumed `plan` and `implement` call (§8 `agents.session`). `tools`,

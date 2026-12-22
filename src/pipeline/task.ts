@@ -22,6 +22,7 @@ import { openPrStep } from '../steps/open-pr.js';
 import type { PrArtifact } from '../steps/open-pr.js';
 import { createPrepareStep } from '../steps/prepare.js';
 import { proveStep } from '../steps/prove.js';
+import { acceptStep } from '../steps/accept.js';
 import { reportStep } from '../steps/report.js';
 import { reviewStep } from '../steps/review.js';
 import { createPlanStep } from '../steps/plan.js';
@@ -81,7 +82,7 @@ export function tasksOf(deps: PipelineDeps): TaskStore {
 /**
  * The task pipeline as an ordered array (FACTORY_SPEC §4.2): judge, survey, plan,
  * plan-sign-off, sketch, sketch-sign-off, prepare, implement, gates, prove,
- * review, open-pr, report. `survey`, `plan`, `sketch` and the gates continue at once when
+ * accept, review, open-pr, report. `survey`, `plan`, `sketch` and the gates continue at once when
  * the task's route does not include them (FACTORY_SPEC §4.5). Adding a step to
  * the process is inserting an element.
  */
@@ -104,6 +105,7 @@ export function taskSteps(options: { remote?: string; pullRequests?: PullRequest
     configCheckStep,
     gatesStep,
     proveStep,
+    acceptStep,
     reviewStep,
     openPrStep,
     reportStep,

@@ -9,6 +9,7 @@ import { buildReferences } from './references.js';
 import type { GatesArtifact } from './gates.js';
 import type { ConfigCheckArtifact } from './config-check.js';
 import type { ProveArtifact } from './prove.js';
+import type { AcceptArtifact } from './accept.js';
 
 export const reviewSchema = z.object({
   criteria: z.array(
@@ -30,6 +31,9 @@ export const MAX_DIFF_CHARS = 150_000;
 
 /** What the review prompt says in place of the proof in a flow without a prove step. */
 export const NO_PROOF_NOTE = 'No red/green proof: this flow has no prove step (config-change).';
+
+/** What the review prompt says in place of the acceptance test when there is none. */
+export const NO_ACCEPT_NOTE = 'No acceptance test: this flow has no accept step.';
 
 /** What the review prompt says in place of the config check in a flow without a config-check step. */
 export const NO_CONFIG_CHECK_NOTE = 'No config check: this flow has no config-check step.';
@@ -59,7 +63,7 @@ export function reviewFailures(acceptance: readonly Criterion[], review: ReviewA
 /**
  * The `review` step: an agent with read access to the worktree checks the
  * diff against the acceptance criteria. Its input is the task, the criteria,
- * the diff from the base commit and the `gates` and `prove` artifacts — never
+ * the diff from the base commit and the `gates`, `prove` and `accept` artifacts — never
  * the `implement` artifact or transcript — and the task's references (FACTORY_SPEC §4.5),
  * with the work directory as a read root when there are any. A failed review rewinds to `implement`.
  */
@@ -71,6 +75,7 @@ export const reviewStep: Step = {
     // A flow without a prove step (config-change) has no proof to read.
     const prove = flowHasStep(ctx.task?.flow, 'prove') ? await ctx.run.read<ProveArtifact>('prove') : undefined;
     const configCheck = flowHasStep(ctx.task?.flow, 'config-check') ? await ctx.run.read<ConfigCheckArtifact>('config-check') : undefined;
+    const accept = flowHasStep(ctx.task?.flow, 'accept') && (await ctx.run.has('accept')) ? await ctx.run.read<AcceptArtifact>('accept') : undefined;
     const references = await buildReferences(ctx);
 
     let diff = await diffFromBase(workspace.path, workspace.baseSha);
@@ -93,6 +98,7 @@ export const reviewStep: Step = {
         gates: dataBlock('gates', JSON.stringify(gates, null, 2)),
         configCheck: configCheck === undefined ? NO_CONFIG_CHECK_NOTE : dataBlock('config-check', JSON.stringify(configCheck, null, 2)),
         prove: prove === undefined ? NO_PROOF_NOTE : dataBlock('prove', JSON.stringify(prove, null, 2)),
+        accept: accept === undefined ? NO_ACCEPT_NOTE : dataBlock('accept', JSON.stringify(accept, null, 2)),
       },
     });
     if (!called.ok) return called.result;

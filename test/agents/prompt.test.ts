@@ -81,7 +81,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'accept-plan', 'accept', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -205,12 +205,25 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         conflicts: 'None.',
         findings: 'None.',
       },
+      'accept-plan': { task: taskBlock(TASK), criteria: criteriaBlock(TASK) },
+      accept: {
+        task: taskBlock(TASK),
+        criteria: criteriaBlock(TASK),
+        plan: dataBlock('acceptance-plan', '[]'),
+        planNotes: 'None.',
+        worktree: '/w',
+        evidenceDir: '/runs/FAC-7/1/accept',
+        scratch: '/tmp/accept-FAC-7',
+        server: 'The factory started nothing.',
+        playwright: '/factory/node_modules/playwright',
+      },
       review: {
         task: taskBlock(TASK),
         criteria: criteriaBlock(TASK),
         diff: dataBlock('diff', 'diff --git a/x b/x'),
         gates: dataBlock('gates', '[]'),
         prove: dataBlock('prove', '{}'),
+        accept: dataBlock('accept', '{}'),
         configCheck: 'none',
         references: 'None.',
       },

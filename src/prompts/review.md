@@ -40,6 +40,11 @@ The factory ran the project's test command on the base commit with only the chan
 
 {{prove}}
 
+## Acceptance test
+Before you, an acceptance tester used the changed project as a user would (the CLI, HTTP or a browser), following scenarios written from the task alone before the change was seen. `verdict` is `pass`, `blocked` (some scenario could not be run: the environment, not the change) or `skipped`; a failed test never reaches you. Each scenario lists its steps, what was expected, what was observed and the evidence files. Use it as evidence of behaviour: name a scenario in the `evidence` of the criteria it exercised, and in the `manualSteps` of a `human` criterion it covered, point the person at its evidence. It never replaces the rules below for `test` and `inspect` criteria.
+
+{{accept}}
+
 ## Config check
 In the config-change flow the factory itself committed the change and ran the config check (the same check as `npm run check-config`, spec §8) on the worktree's config. Its result is below; in other flows it says there is none.
 

@@ -21,3 +21,12 @@ github-issues:
   enabled: true
   label: auto
   interval-minutes: 1
+accept:                          # the acceptance test: how an agent uses the portal as a person would
+  kind: service
+  notes: >
+    A Cloudflare Worker (Hono). Locally it runs with `npx wrangler dev --local
+    --port <port>` (D1 and queues are simulated; apply migrations with `npx
+    wrangler d1 migrations apply --local` when the change needs the database).
+    Exercise the HTTP routes the task touches with curl, and pages with a
+    browser. Never call production URLs, deploy scripts or real GitHub
+    webhooks; post webhook payloads to the local worker instead.

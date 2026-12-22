@@ -3,6 +3,7 @@ import type { GateResult } from './steps/gates.js';
 import type { BaselineArtifact } from './steps/prepare.js';
 import { PROVE_TEST_ONLY } from './steps/prove.js';
 import type { ProveArtifact } from './steps/prove.js';
+import type { AcceptArtifact } from './steps/accept.js';
 import type { Task } from './types.js';
 import type { SignoffRecord } from './work/slots.js';
 
@@ -25,6 +26,10 @@ export interface ReportInput {
   gates: GateResult[];
   /** Absent in a flow without a prove step (config-change). */
   prove?: ProveArtifact;
+  /** Absent in a flow without an accept step (config-change), or a run whose steps were replaced. */
+  accept?: AcceptArtifact;
+  /** The evidence directory of the acceptance test as the report shows it (relative to the factory home). */
+  acceptEvidence?: string;
   review: ReviewArtifact;
   rewinds: RewindRecord[];
   /** Link to the Slack thread the task came from. */
@@ -85,8 +90,9 @@ export function slackMessageLink(channel: string, ts: string, threadTs?: string)
   return threadTs === undefined || threadTs === ts ? link : `${link}?thread_ts=${threadTs}&cid=${channel}`;
 }
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+function oneLine(text: string, max?: number): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return max !== undefined && line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 function cell(text: string): string {
@@ -112,6 +118,38 @@ export const PROOF_NOT_APPLICABLE =
 
 /** The report's red/green text in a flow without a prove step. */
 export const PROOF_NO_STEP = 'Not applicable: this flow (config-change) has no prove step.';
+
+/** The report's acceptance text without an acceptance test. */
+export const ACCEPT_NO_STEP = 'None: this flow has no accept step.';
+
+const ACCEPT_HEADLINE: Record<AcceptArtifact['verdict'], string> = {
+  pass: 'Passed: an agent used the change as a user would, and every scenario behaved as the task asks.',
+  fail: 'Failed: some scenario did not behave as the task asks.',
+  blocked: 'Blocked: some scenario could not be run here; the scenarios that ran are below. Check the blocked ones by hand.',
+  skipped: 'Skipped',
+};
+
+/** The `## Acceptance test` section (FACTORY_SPEC §7.6): the verdict, one row per scenario, the evidence. */
+export function acceptSection(accept: AcceptArtifact | undefined, evidence?: string): string[] {
+  const out = ['## Acceptance test', ''];
+  if (accept === undefined) return [...out, ACCEPT_NO_STEP, ''];
+  if (accept.verdict === 'skipped') return [...out, `Skipped${accept.reason ? `: ${oneLine(accept.reason)}` : ''}.`, ''];
+  out.push(ACCEPT_HEADLINE[accept.verdict]);
+  if (accept.reason) out.push('', `Reason: ${oneLine(accept.reason)}`);
+  if (accept.summary.trim() !== '') out.push('', oneLine(accept.summary, 1200));
+  if (accept.scenarios.length > 0) {
+    out.push('', '| Scenario | Criteria | Result | Observed |', '|---|---|---|---|');
+    for (const s of accept.scenarios) {
+      out.push(`| ${s.id}. ${cell(s.title)} | ${s.criteria.join(', ') || '—'} | ${s.verdict} | ${cell(oneLine(s.observed, 300))} |`);
+    }
+  }
+  if (accept.server !== undefined) {
+    out.push('', `Started \`${cell(accept.server.command)}\`${accept.server.url ? ` at ${accept.server.url}` : ''}: ${accept.server.ready ? 'ready' : 'never became ready'}.`);
+  }
+  if (evidence !== undefined) out.push('', `Plan and evidence (transcripts, screenshots): \`${evidence}\` in the factory home.`);
+  out.push('');
+  return out;
+}
 
 /** Renders `report.md`: the pull request body and the task's evidence. Pure. */
 export function renderReport(input: ReportInput): string {
@@ -201,6 +239,8 @@ export function renderReport(input: ReportInput): string {
     );
   }
   out.push('');
+
+  out.push(...acceptSection(input.accept, input.acceptEvidence));
 
   out.push('## Review', '');
   out.push(review.summary.trim() === '' ? 'No summary.' : review.summary.trim());

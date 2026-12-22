@@ -110,7 +110,19 @@ export function projectVars(project: ProjectConfig, flow?: FlowName): Record<str
     protected: list(project.protected) + (flow === 'config-change' ? CONFIG_CHANGE_PROTECTED_SUFFIX : ''),
     limitFiles: String(project.limits.files),
     limitLines: String(project.limits.lines),
+    accept: acceptConfigText(project),
   };
+}
+
+/** The `accept` placeholder: the project's `accept` block in words (FACTORY_SPEC §7.6). */
+export function acceptConfigText(project: ProjectConfig): string {
+  const accept = project.accept;
+  if (accept === undefined) return 'No `accept` block is configured: work out from the stack, the README and the commands how a user runs the project.';
+  const lines = [`Kind: ${accept.kind}`];
+  if (accept.start !== undefined) lines.push(`Start command: \`${accept.start}\` (the factory starts and stops it for you)`);
+  if (accept.url !== undefined) lines.push(`URL: ${accept.url}`);
+  if (accept.notes !== '') lines.push(`Notes: ${accept.notes}`);
+  return lines.join('\n');
 }
 
 /**

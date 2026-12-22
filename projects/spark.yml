@@ -14,3 +14,13 @@ limits:
   lines: 400
   rewinds: 2
   step-timeout-minutes: 20
+accept:                       # the acceptance test: how an agent uses spark as a person would
+  kind: cli
+  notes: >
+    Build the binary into the scratch directory (`go build -o <scratch>/spark .`)
+    and run it as a user would (`spark --help`; see the Command reference in
+    README.md) against a fresh database in the scratch directory
+    (`SPARK_DB=<scratch>/spark.db` or `--db`), never the user's real graph in
+    ~/.spark. The web GUI (`spark gui --no-open --port <port> --db <db>`) is
+    used in a browser; the MCP server (see README.md) by speaking JSON-RPC to it over
+    stdin/stdout.

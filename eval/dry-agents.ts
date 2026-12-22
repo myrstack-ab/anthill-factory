@@ -13,7 +13,7 @@ import type { Scenario } from './scenarios.js';
 // Scripted agents for `run --dry-agents` (EVAL_SPEC.md B1): they exercise the whole harness loop
 // without a model. `survey` writes a brief through a reader agent, `plan` writes a spec, `sign-off` reads the scripted answer, `implement` writes a
 // naive change on its first attempt when the scenario has hidden checks (so a fault triggers) and
-// the reference change after, `review` passes. Each call appends a synthetic SDK transcript and
+// the reference change after, `accept-plan` plans one scenario and `accept` passes it, `review` passes. Each call appends a synthetic SDK transcript and
 // reports usage, so metrics, transcripts and the case result have real-shaped data.
 
 /** Text replacements applied to a file; each `from` must occur in the file. */
@@ -272,6 +272,16 @@ export function createDryAgents(scenario: Scenario, cacheTtl: CacheTtl = '5m'): 
         const reads = scenario.fixture === 'notes' ? ['src/notes.ts', 'src/cli.ts', 'src/store.ts'] : ['src/cli.ts', 'src/metrics.ts'];
         return { output: { summary: `${reference ? 'Reference' : 'Naive'} change (dry attempt ${implementCalls}).` }, reads };
       }
+      case 'accept-plan':
+        return {
+          output: {
+            scenarios: [{ id: 'S1', title: 'Use the change as a user', criteria: [1], setup: 'None.', steps: ['Run the command the task adds.'], expected: 'It does what the task asks.' }],
+            notes: 'Dry acceptance plan.',
+          },
+          reads: ['README.md'],
+        };
+      case 'accept':
+        return { output: { scenarios: [{ id: 'S1', verdict: 'pass', observed: 'Dry acceptance: as expected.', evidence: [] }], summary: 'Dry acceptance: every scenario passed.' }, reads: [] };
       case 'review':
         return {
           output: {

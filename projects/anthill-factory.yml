@@ -26,3 +26,16 @@ pr-watch:
   green:
     enabled: true
     workflow: pr-review
+accept:                           # the acceptance test: how an agent uses the factory as a person would
+  kind: cli
+  notes: >
+    People meet the factory as the `factory` CLI (`npx tsx src/cli.ts --help`;
+    `run`, `retry`, `attach`, `check-config`, `config-reference`), as a Slack
+    bot, and as the admin web UI (`node --import tsx src/web/cli.ts --config
+    <factory.yml>`, then open http://127.0.0.1:<port>/ in a browser). Never reach
+    real Slack, GitHub or a model: copy factory.yml into a scratch directory with
+    `home:` pointing at a scratch home and `dry-run: true`. The whole pipeline
+    runs offline with scripted agents through `npm run eval -- run <scenario>
+    --dry-agents` (scenarios under eval/; see EVAL_SPEC.md). Pick the surface the
+    task changes: a CLI change through the command, a pipeline change through an
+    eval run and the run directory it writes, a web UI change in the browser.

@@ -9,6 +9,7 @@ import { requireTaskAndWorkspace, stepTimeoutMs, tailLines } from './gates.js';
 import type { GatesArtifact } from './gates.js';
 import type { BaselineArtifact } from './prepare.js';
 import type { ProveArtifact } from './prove.js';
+import type { AcceptArtifact } from './accept.js';
 import { readIntentSlot, readSignoffSlot, readSpecSlot, SIGNOFF_SLOTS } from '../work/slots.js';
 import type { SignoffRecord } from '../work/slots.js';
 
@@ -31,6 +32,7 @@ export const openPrStep: Step = {
     const { task, workspace } = await requireTaskAndWorkspace(ctx, 'open-pr');
     const gates = await ctx.run.read<GatesArtifact>('gates');
     const prove = flowHasStep(ctx.task?.flow, 'prove') ? await ctx.run.read<ProveArtifact>('prove') : undefined;
+    const accept = flowHasStep(ctx.task?.flow, 'accept') && (await ctx.run.has('accept')) ? await ctx.run.read<AcceptArtifact>('accept') : undefined;
     const review = await ctx.run.read<ReviewArtifact>('review');
     // A run whose steps were replaced may have no baseline; the report then says nothing about it.
     const baseline = (await ctx.run.has('baseline')) ? await ctx.run.read<BaselineArtifact>('baseline') : undefined;
@@ -50,6 +52,7 @@ export const openPrStep: Step = {
       task,
       gates,
       prove,
+      ...(accept !== undefined ? { accept, acceptEvidence: reportEvidencePath(ctx.factory.home, ctx.run.path) } : {}),
       review,
       rewinds: rewindHistory(await ctx.run.timeline()),
       threadLink: slackThreadLink(task.source),

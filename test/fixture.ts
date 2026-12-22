@@ -423,6 +423,9 @@ export function scriptedAgents(): ScriptedAgents {
       if (req.step === 'controller' && !queues.get('controller')?.length) return followOn('change', 'default') as AgentResult<T>;
       // Likewise an unqueued survey call writes `SURVEY_BRIEF`: tests that do not care about the brief stay as they are.
       if (req.step === 'survey' && !queues.get('survey')?.length) return surveyed() as AgentResult<T>;
+      // Likewise unqueued acceptance calls plan one scenario and pass it: tests that do not care about the acceptance test stay as they are.
+      if (req.step === 'accept-plan' && !queues.get('accept-plan')?.length) return acceptPlanned() as AgentResult<T>;
+      if (req.step === 'accept' && !queues.get('accept')?.length) return accepted() as AgentResult<T>;
       calls.push(request);
       const next = queues.get(req.step)?.shift();
       if (next === undefined) throw new Error(`scripted agents: no result queued for step ${req.step}`);
@@ -431,6 +434,22 @@ export function scriptedAgents(): ScriptedAgents {
     },
   };
   return agents;
+}
+
+/** The default acceptance plan: one scenario covering criterion 1. */
+export const ACCEPT_PLAN = {
+  scenarios: [{ id: 'S1', title: 'Run the greeting', criteria: [1], setup: 'None.', steps: ['node -e "console.log(require(\'./src/greet.js\')())"'], expected: 'It prints hello, world.' }],
+  notes: '',
+};
+
+/** The `accept-plan` agent's answer: `ACCEPT_PLAN`, or the given scenarios. */
+export function acceptPlanned(scenarios: unknown[] = ACCEPT_PLAN.scenarios, notes = ''): AnyAgentResult {
+  return okResult({ scenarios, notes });
+}
+
+/** The `accept` agent's answer: every given scenario id with one verdict. */
+export function accepted(verdict: 'pass' | 'fail' | 'blocked' = 'pass', ids: string[] = ['S1'], observed = 'It printed hello, world.'): AnyAgentResult {
+  return okResult({ scenarios: ids.map((id) => ({ id, verdict, observed, evidence: [] })), summary: `Dry acceptance: ${verdict}.` });
 }
 
 /** A marker only the brief carries. */

@@ -260,7 +260,7 @@ describe('controller request — resuming (FAC-14)', () => {
     const run = result.tasks[0]!;
     assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
     const timeline = await (await openRunDir(run.runDir ?? '')).timeline();
-    assert.deepEqual(timeline.map((e) => e.step), ['plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report']);
+    assert.deepEqual(timeline.map((e) => e.step), ['plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare', 'implement', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report']);
     assert.equal(agents.callsTo('judge').length, judgeCalls, 'judge is not asked again');
     assert.equal(agents.callsTo('plan').length, 1);
     const task = await fx.tasks.read('FAC-1');
@@ -451,7 +451,7 @@ describe('controller — continuing from earlier code', () => {
     const run = result.tasks[0]!;
     assert.equal(run.ending.kind, 'completed', JSON.stringify(run.ending));
     const timeline = await (await openRunDir(run.runDir ?? '')).timeline();
-    assert.deepEqual(timeline.map((e) => e.step), ['prepare', 'gates', 'prove', 'review', 'open-pr', 'report']);
+    assert.deepEqual(timeline.map((e) => e.step), ['prepare', 'gates', 'prove', 'accept', 'review', 'open-pr', 'report']);
   });
 
   it('from gates: a check that sends the work back reaches implement', async () => {
