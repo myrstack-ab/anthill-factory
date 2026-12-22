@@ -19,7 +19,7 @@ import type { ListenerSupervisor, SpawnListener, Timers } from './supervisor.js'
 import { createUpdater, runUpdateCycle, watchDir } from './updater.js';
 import type { Updater } from './updater.js';
 
-/** `exec`, with the GitHub App's credentials added to `git fetch` (GITHUB_APP_SPEC.md). */
+/** `exec`, with the GitHub App's credentials added to `git fetch` (docs/specs/github-app.md). */
 async function fetchAsApp(command: string, options: ExecOptions): Promise<ExecResult> {
   if (!/^git\s+fetch\b/.test(command)) return exec(command, options);
   try {

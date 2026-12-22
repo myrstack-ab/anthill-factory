@@ -127,5 +127,5 @@ it started with, when there is one), `workspace` (`{ branch, baseSha }`, from
 (`{ commit }`: HEAD of the factory checkout when the run started, `null` when
 unknown; runs made before it existed have none). The thread run of a `debug`
 request also holds `debug-package/`, the work package of the `factory-debug` step
-(§4.2, FACTORY_DEBUG_SPEC.md §4: request, thread, a copy of the data files of the
+(§4.2, docs/specs/factory-debug.md §4: request, thread, a copy of the data files of the
 target thread's tasks and runs, commits, an index).

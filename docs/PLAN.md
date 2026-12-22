@@ -32,7 +32,7 @@ README line ranges are from the current file.
 | `github-app.md` | README GitHub App 88-114; GITHUB_APP_SPEC | `src/git/github-app.ts`, `src/git/github.ts` | App credentials in config |
 | `admin-gui.md` — read-only web dashboard | README Watch 492-497 | `src/web/*` (`server.ts`, `api.ts`, `ui/`) | `http://127.0.0.1:4280/` (`web.host`/`web.port`); task detail `#/tasks/<ID>`; `/api/v1/overview`, `/api/v1/tasks/:id` |
 | `watch.md` — self-updating run, shutdown | README Watch 458-503; WATCH_SPEC | `src/watch/*`, `src/listener-stop.ts` | `factory watch`; "shut down the factory" |
-| `factory-debug.md` — debug/diagnose requests (factory project only) | FACTORY_DEBUG_SPEC | `src/steps/factory-debug.ts`, `product-debug.ts`, `src/debug/package.ts`, `src/runs/diagnosis.ts` | Mention asking to diagnose a run, in the `anthill-factory` project (`then: debug`) |
+| `factory-debug.md` — debug/diagnose requests (factory project only) | the old factory-debug spec | `src/steps/factory-debug.ts`, `product-debug.ts`, `src/debug/package.ts`, `src/runs/diagnosis.ts` | Mention asking to diagnose a run, in the `anthill-factory` project (`then: debug`) |
 | `projects-and-config.md` — prerequisites, where to run, configuration, adding a project, state on disk, agent session strategies | README 8-36, 115-141, 183-208, 504-529; EVAL_SPEC Part A; docs/macos-server.md (link only) | `src/config.ts`, `src/tasks/store.ts`, `src/runs/rundir.ts`, `factory.yml` | `factory.yml`; `factory config`; `factory run/retry/attach` |
 
 Not a feature doc: README Development 530-540 stays in README (plus loop-back eval pointer).
@@ -44,7 +44,7 @@ Not a feature doc: README Development 530-540 stays in README (plus loop-back ev
 | README.md | 540 | split, then slim | Content moves to feature docs; see item 12 |
 | FACTORY_SPEC.md | 35 | keep in place | Index of the maintained contract in `docs/spec/`; update links only |
 | EVAL_SPEC.md | 560 | keep-and-condense (Part B → `docs/specs/loop-back-eval.md`); Part A folded into `projects-and-config.md` | Eval harness design and the session-strategy rationale are non-obvious; the scripted-scenario detail is bulk |
-| FACTORY_DEBUG_SPEC.md | 177 | fold into `factory-debug.md`; keep a condensed `docs/specs/factory-debug.md` for the restrictions | Factory-only gating and the output rules are non-obvious |
+| old factory-debug spec (removed) | 177 | fold into `factory-debug.md`; keep a condensed `docs/specs/factory-debug.md` for the restrictions | Factory-only gating and the output rules are non-obvious |
 | GITHUB_APP_SPEC.md | 92 | fold into `github-app.md`; condense any residue to `docs/specs/` | Small; auth fallback and bot-identity decisions worth keeping |
 | PLAN_SPEC.md | 147 | delete | Its header says the maintained contract is in FACTORY_SPEC; it only records the original build design |
 | ROUTE_SPEC.md | 277 | delete | Same: superseded by FACTORY_SPEC §4.5/§5/§6; build-time design only |
@@ -68,7 +68,7 @@ at most 3 files and updates links that point to a removed/moved file.
 6. `github-issues.md` + `pr-watch.md` — README 142-182; `docs/spec/15` (11).
 7. `github-app.md` — README 88-114; GITHUB_APP_SPEC (92); then condense residue.
 8. `admin-gui.md` + `watch.md` — README 458-503; WATCH_SPEC (213); `docs/spec/14`; then `docs/specs/watch.md`.
-9. `factory-debug.md` — FACTORY_DEBUG_SPEC (177); condense to `docs/specs/factory-debug.md`.
+9. `factory-debug.md` — the old factory-debug spec (177); condense to `docs/specs/factory-debug.md`.
 10. `projects-and-config.md` — README 8-36, 115-141, 183-208, 504-529; EVAL_SPEC Part A (first ~250 lines).
 11. Specs group: condense EVAL_SPEC Part B and SURVEY_SPEC to `docs/specs/`; delete PLAN_SPEC.md and ROUTE_SPEC.md (after confirming FACTORY_SPEC §4.2/4.5/5/6/8/9/10 cover them); update links in FACTORY_SPEC.md and README (~900 lines in).
 12. Final: slim README.md to a short overview (what it is, quick start, link list to `docs/features/*`, `docs/specs/`, `FACTORY_SPEC.md`, Development). Verify no dangling links (`grep -rn "_SPEC.md"`). Input: README (540) plus the new feature file names.

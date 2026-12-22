@@ -60,7 +60,7 @@ export async function git(cwd: string, args: string, timeoutMs: number = DEFAULT
 
 /**
  * Runs a git command that talks to GitHub (clone, fetch, push) with the registered GitHub App's
- * credentials (GITHUB_APP_SPEC.md); throws `GitError` on a non-zero exit.
+ * credentials (docs/specs/github-app.md); throws `GitError` on a non-zero exit.
  */
 export async function networkGit(cwd: string, args: string, timeoutMs: number = DEFAULT_GIT_TIMEOUT_MS): Promise<string> {
   const result = await exec(`git ${args}`, { cwd, timeoutMs, env: await githubEnv() });

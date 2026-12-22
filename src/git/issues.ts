@@ -11,7 +11,7 @@ export type Run = (command: string, options: { cwd: string; timeoutMs: number })
 
 const TIMEOUT_MS = 60_000;
 
-/** Runs `gh` with the registered GitHub App's token for the repository's owner (GITHUB_APP_SPEC.md). */
+/** Runs `gh` with the registered GitHub App's token for the repository's owner (docs/specs/github-app.md). */
 function asApp(repo: string): Run {
   return (command, options) => execAsApp(command, options, repoOwner(repo));
 }

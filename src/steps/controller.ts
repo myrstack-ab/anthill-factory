@@ -173,7 +173,7 @@ export function controllerSchemaFor(isFactory: boolean) {
 }
 export const controllerSchema = controllerSchemaFor(true);
 
-/** The prompt rules of the request types that exist only in the factory's own project (FACTORY_DEBUG_SPEC.md §3). */
+/** The prompt rules of the request types that exist only in the factory's own project (docs/specs/factory-debug.md §3). */
 export const FACTORY_TYPES_TEXT = `- \`debug\` (this project only): the request asks to debug or diagnose what went wrong in an interaction with the factory in a Slack thread (a link to a thread, or "this thread"): a failed run, a wrong answer, a stuck task, unexpected behaviour. A question about the factory's code that does not concern a specific interaction is \`question\`; a request to change how the factory behaves is new work to file; a request to re-run or operate a filed task is yours.`;
 
 /** The prompt rule of the request type that exists only outside the factory's own project. */

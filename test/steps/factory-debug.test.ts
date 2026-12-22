@@ -75,7 +75,7 @@ async function runStep(script: AgentScript | undefined, options: { project?: str
   return { ctx, agents, result, artifact, cwd, existed, mentionTs, posts: fx.channel.posts.slice(posted).map((p) => p.text) };
 }
 
-describe('factory-debug — target thread (FACTORY_DEBUG_SPEC.md §4.2)', () => {
+describe('factory-debug — target thread (docs/specs/factory-debug.md §4.2)', () => {
   const other = { ts: '1.0', user: 'U', text: `see ${LINK}` };
   it('a link in the mentioning message wins', () => {
     const mention = { ts: '2.0', user: 'U', text: 'debug https://x.slack.com/archives/C1/p1700000000000100' };
@@ -91,7 +91,7 @@ describe('factory-debug — target thread (FACTORY_DEBUG_SPEC.md §4.2)', () => 
   });
 });
 
-describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
+describe('factory-debug — the step (docs/specs/factory-debug.md §4)', () => {
   it('aborts outside the factory project, with no agent call', async () => {
     const run = await runStep(undefined, { project: 'fake' });
     assert.deepEqual(run.result, { kind: 'abort', reason: NOT_IN_PROJECT });
@@ -208,7 +208,7 @@ describe('factory-debug — the step (FACTORY_DEBUG_SPEC.md §4)', () => {
   });
 });
 
-describe('factory-debug — status header (FACTORY_DEBUG_SPEC.md §4.9)', () => {
+describe('factory-debug — status header (docs/specs/factory-debug.md §4.9)', () => {
   const head = 'Status: diagnosis found; fix proposed as FAC-9';
   const earlier = (status: TaskStatus, auto?: boolean): string => debugStatus({ id: 'FAC-9', filed: false, status, ...(auto !== undefined ? { auto } : {}) });
 
