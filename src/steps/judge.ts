@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { fromPeople, threadContext } from '../channel/channel.js';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { createDetachedWorktree, ensureClone, git, quoteArg, worktreePath } from '../git/workspace.js';
 import { CRITERION_METHODS, DEFAULT_FLOW, SKETCH_PLANS, flowLimits } from '../types.js';
@@ -298,7 +299,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const task = await ctx.tasks.read(ctx.task.id);
       ctx.task = task;
 
-      const messages = (await ctx.channel.readThread(ctx.thread)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const messages = threadContext(await ctx.channel.readThread(ctx.thread));
       const thread: ThreadArtifact = { channel: ctx.thread.channel, threadTs: ctx.thread.threadTs, messages };
       await ctx.run.write('thread', thread);
 
@@ -332,7 +333,7 @@ export function createJudgeStep(options: JudgeOptions = {}): Step {
       const agentReason = output.reason.replace(/\s+/g, ' ').trim() || (output.auto ? 'routine change' : 'no reason given');
       // The flow is decided first: an investigation has no change to verify, so it needs no criteria.
       const flowAnswer = (output as Partial<JudgeOutput>).flow;
-      const unsupervised = unsupervisedDecision(task, output.unsupervised, [{ text: task.description }, ...messages]);
+      const unsupervised = unsupervisedDecision(task, output.unsupervised, [{ text: task.description }, ...fromPeople(messages)]);
       const unsupervisedOn = task.unsupervised === true || unsupervised !== undefined;
       const answer = unsupervisedPlanAnswer((output as Partial<JudgeOutput>).plan, unsupervisedOn);
       const ideation = ideationDecision(task, output.ideation, unsupervisedOn);

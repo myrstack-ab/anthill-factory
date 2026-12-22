@@ -21,16 +21,34 @@ export interface ThreadMessage {
   ts: string;
   user: string;
   text: string;
-  /** True for a message the factory itself posted; set only when a read keeps the bot's own messages. */
+  /** True for a message the factory itself posted (the bot's user id or bot id); absent for everyone else. */
   factory?: boolean;
   /** The files attached to the message; set only when the read asked for `includeFiles`. */
   files?: ThreadFile[];
 }
 
+/** The messages written by people: the factory's own posts (`factory: true`) left out. */
+export function fromPeople<T extends ThreadMessage>(messages: readonly T[]): T[] {
+  return messages.filter((m) => m.factory !== true);
+}
+
+/**
+ * The thread as an agent's context: in order, each ts once (the first wins), the ts in `omit` left out
+ * (messages the prompt shows in another block), mapped to `{ ts, user, text, factory? }` (no files).
+ */
+export function threadContext(messages: readonly ThreadMessage[], omit: Iterable<string> = []): ThreadMessage[] {
+  const seen = new Set<string>(omit);
+  const out: ThreadMessage[] = [];
+  for (const m of messages) {
+    if (seen.has(m.ts)) continue;
+    seen.add(m.ts);
+    out.push({ ts: m.ts, user: m.user, text: m.text, ...(m.factory === true ? { factory: true } : {}) });
+  }
+  return out;
+}
+
 /** Options of `readThread`. */
 export interface ReadThreadOptions {
-  /** Keep the bot's own messages, marked `factory: true`. Default: they are left out. */
-  includeOwn?: boolean;
   /** Fill `files` of each message. Default: left out. */
   includeFiles?: boolean;
 }

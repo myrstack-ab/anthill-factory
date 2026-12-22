@@ -63,6 +63,7 @@ Name: {{project}}
 {{message}}
 
 ## The thread it was written in
+The request above and the question below are shown in their own sections and left out of this thread. Messages with `factory: true` were posted by the factory itself.
 {{thread}}
 
 ## The question you asked earlier in this thread

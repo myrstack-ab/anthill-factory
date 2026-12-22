@@ -69,7 +69,7 @@ export async function storeFeedbackReport(input: FeedbackInput): Promise<Feedbac
 
   let messages: ThreadMessage[];
   try {
-    messages = await input.channel.readThread(thread, { includeOwn: true, includeFiles: true });
+    messages = await input.channel.readThread(thread, { includeFiles: true });
   } catch (err) {
     errors.push(`could not read the thread: ${describe(err)}`);
     messages = [{ ts: messageTs, user: input.user, text: input.message }];

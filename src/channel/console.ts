@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Button, Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
-const threadFileSchema = z.array(z.object({ ts: z.string(), user: z.string(), text: z.string() }));
+const threadFileSchema = z.array(z.object({ ts: z.string(), user: z.string(), text: z.string(), factory: z.boolean().optional() }));
 
 export interface ConsoleChannel extends Channel {
   /** Every `post`, in order. */

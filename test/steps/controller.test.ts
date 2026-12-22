@@ -1379,7 +1379,7 @@ describe('controller — read_slack_thread (FAC-55)', () => {
     const byLink = await r.call({ link: 'https://slack.com/archives/C0123ABCD/p1700000000000100' });
     assert.equal(byLink.isError, false);
     assert.deepEqual(r.calls.map((c) => c.thread), [{ channel: 'C0123ABCD', threadTs: '1700000000.000100' }, { channel: 'C0123ABCD', threadTs: '1700000000.000100' }]);
-    assert.equal(r.calls[0]!.options?.includeOwn, true);
+    assert.equal(r.calls[0]!.options, undefined, 'no per-call option: every read returns the factory posts');
   });
 
   it('a Slack error is a tool error; other channels and missing arguments are refused', async () => {

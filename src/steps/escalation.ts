@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { threadContext } from '../channel/channel.js';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { isFactoryProject } from '../factory-project.js';
 import { postFiledPrompt } from '../pipeline/filed-prompt.js';
@@ -128,7 +129,7 @@ async function handle(ctx: RunContext, step: string, message: string, options: C
         ...projectVars(ctx.project),
         flows: flowsText(isFactory),
         task: taskBlock(fresh),
-        thread: dataBlock('thread', JSON.stringify(await ctx.channel.readThread(ctx.thread, { includeOwn: true }), null, 2)),
+        thread: dataBlock('thread', JSON.stringify(threadContext(await ctx.channel.readThread(ctx.thread)), null, 2)),
         log: dataBlock('log', fresh.log.join('\n') || '(empty)'),
         run: dataBlock('run', `Run directory: ${ctx.run.path}\n${JSON.stringify(await ctx.run.timeline(), null, 2)}`),
         step,

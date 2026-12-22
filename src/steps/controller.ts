@@ -1,4 +1,6 @@
 import { shutdownButtons } from '../channel/buttons.js';
+import { threadContext } from '../channel/channel.js';
+import type { ThreadMessage } from '../channel/channel.js';
 import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -829,7 +831,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
       if (thread === undefined) return fail('give a Slack link, or channel and ts');
       if (!Object.prototype.hasOwnProperty.call(ctx.factory.slack.channels, thread.channel)) return fail(`not a channel of this factory: ${thread.channel}`);
       try {
-        const messages = await ctx.channel.readThread(thread, { includeOwn: true });
+        const messages = await ctx.channel.readThread(thread);
         const names = new Map<string, string | undefined>();
         const nameOf = async (id: string): Promise<string | undefined> => {
           if (names.has(id)) return names.get(id);
@@ -937,6 +939,16 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
       return ok(`recorded as request #${session.files.length - 1}; filed when you finish with done`);
     },
   ) as unknown as SdkTool;
+}
+
+/**
+ * The thread block of the controller prompt: the thread without the triggering message (shown in the
+ * `message` block) and the factory posts holding the stored question (shown in the `question` block); each ts once.
+ */
+export function controllerThread(messages: readonly ThreadMessage[], trigger: ThreadMessage, question: string | undefined): ThreadMessage[] {
+  const needle = question?.trim() ?? '';
+  const questionTs = needle === '' ? [] : messages.filter((m) => m.factory === true && m.text.trim().includes(needle)).map((m) => m.ts);
+  return threadContext(messages, [trigger.ts, ...questionTs]);
 }
 
 /** The controller-only `github` tool for a session; the escalation session uses it too (FAC-57). */
@@ -1108,7 +1120,7 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
     const keys = await controllableKeys(ctx, thread.messages, message, asked);
     const session: ControllerSession = { keys, requestedBy: message.user, request: message.text, updates: [], resumes: new Map(), stops: new Map(), files: [] };
 
-    const call = await buildControllerCall(ctx, session, { message, thread: thread.messages, question: asked?.question, keys, sourceTs: message.ts }, options);
+    const call = await buildControllerCall(ctx, session, { message, thread: controllerThread(thread.messages, message, asked?.question), question: asked?.question, keys, sourceTs: message.ts }, options);
     const called = await callAgent(ctx, call);
     if (!called.ok) {
       const result = called.result;

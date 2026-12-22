@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, taskBlock } from '../agents/prompt.js';
 import { planButtons } from '../channel/buttons.js';
+import { fromPeople } from '../channel/channel.js';
 import type { Button, ThreadMessage } from '../channel/channel.js';
 import { revisionRoundsOf } from '../config.js';
 import { slackMessageLink } from '../report.js';
@@ -174,7 +175,9 @@ export function tsToIso(ts: string): string {
 export function requesterOf(messages: readonly ThreadMessage[], source: string): string | undefined {
   const messageTs = parseTaskSource(source)?.messageTs;
   if (messageTs === undefined) return undefined;
-  const user = messages.find((m) => m.ts === messageTs)?.user;
+  const sourceMessage = messages.find((m) => m.ts === messageTs);
+  if (sourceMessage?.factory === true) return undefined;
+  const user = sourceMessage?.user;
   return user === undefined || user === '' || user === 'unknown' ? undefined : user;
 }
 
@@ -277,7 +280,7 @@ export function subjectKindText(subject: SignoffSubject, round: number, options:
  * - First entry (no `suspended.json` naming this step with a `postedAt`): posts the subject,
  *   pinging the requester, and returns `suspend` with the message's ts and the round.
  * - Resume: an agent without tools (`sign-off`) classifies the thread messages after the subject
- *   message (the channel never returns the bot's own) and the step acts on the decision: `approve`
+ *   message (the people's messages; factory posts are ignored) and the step acts on the decision: `approve`
  *   fills the slot, adds the gate's criteria and continues; `revise` rewinds to `gate.revise` with
  *   the feedback (`budget: false`), or aborts at `limits.revision-rounds`; `reject` stops and
  *   discards the task; `none` posts a reminder and suspends again.
@@ -336,7 +339,7 @@ export function createSignOffGate(gate: SignOffGate): Step {
       const click = await readSignOffClick(work);
       if (click !== undefined) await clearSignOffClick(work);
       const clicked = click !== undefined && click.step === gate.name && click.postedAt === postedAt ? click : undefined;
-      const answers = clicked !== undefined ? [] : messages.filter((m) => tsAfter(m.ts, postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix)).map(({ ts, user, text }) => ({ ts, user, text }));
+      const answers = clicked !== undefined ? [] : fromPeople(messages).filter((m) => tsAfter(m.ts, postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix)).map(({ ts, user, text }) => ({ ts, user, text }));
       let agent: SignOffOutput | undefined;
       let costUsd = 0;
       if (answers.length > 0) {

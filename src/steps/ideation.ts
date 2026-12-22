@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { callAgent, criteriaBlock, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
+import { fromPeople, threadContext } from '../channel/channel.js';
 import { readerModel, revisionRoundsOf } from '../config.js';
 import type { RunContext, Step, StepResult } from '../types.js';
 import { MAX_INTENT_CHARS, readIntentSlot, renderIntentSlot } from '../work/slots.js';
@@ -68,6 +69,11 @@ export async function writeIdeationState(work: WorkDir, state: IdeationState): P
 
 export async function clearIdeationState(work: WorkDir): Promise<void> {
   await rm(join(work.path, STATE_FILE), { force: true });
+}
+
+/** The ts of every message the transcript shows: each exchange's question post and its answers. */
+export function transcriptTs(exchanges: readonly IdeationExchange[]): string[] {
+  return exchanges.flatMap((e) => [e.postedAt, ...e.answers.map((a) => a.ts)]);
 }
 
 /** The exchanges as text for the prompt: each batch of questions with the answers it got. */
@@ -138,7 +144,7 @@ export function createIdeationStep(options: IdeationOptions = {}): Step {
       const suspended = await readSuspended(work);
       const last = state.exchanges[state.exchanges.length - 1];
       if (last !== undefined && last.answers.length === 0 && suspended?.step === 'ideation' && suspended.postedAt === last.postedAt) {
-        const answers = messages
+        const answers = fromPeople(messages)
           .filter((m) => tsAfter(m.ts, last.postedAt) && addressedTo(m.text, task.id, ctx.factory.taskPrefix))
           .map(({ ts, user, text }) => ({ ts, user, text }));
         if (answers.length === 0) {
@@ -166,7 +172,7 @@ export function createIdeationStep(options: IdeationOptions = {}): Step {
           criteria: criteriaBlock(task),
           brief: await briefBlock(work, clone),
           context: context === undefined ? 'None.' : dataBlock('context', context.trim()),
-          thread: dataBlock('thread', JSON.stringify(messages.map(({ ts, user, text }) => ({ ts, user, text })), null, 2)),
+          thread: dataBlock('thread', JSON.stringify(threadContext(messages, transcriptTs(state.exchanges)), null, 2)),
           transcript: transcriptText(state.exchanges),
           previous: state.previous === undefined ? 'None.' : dataBlock('previous-intent', state.previous),
           feedback: state.feedback === undefined ? 'None.' : dataBlock('feedback', state.feedback),

@@ -81,7 +81,7 @@ export async function buildDebugPackage(input: DebugPackageInput): Promise<Debug
 
   await writeFile(join(out, 'request.md'), `${input.request.text}\n`, 'utf8');
 
-  const messages = (await input.channel.readThread(target, { includeOwn: true })).map(
+  const messages = (await input.channel.readThread(target)).map(
     ({ ts, user, text, factory }) => ({ ts, user, text, ...(factory === true ? { factory: true } : {}) }),
   );
   await writeFile(join(out, 'thread.json'), `${JSON.stringify({ channel: target.channel, threadTs: target.threadTs, messages }, null, 2)}\n`, 'utf8');
