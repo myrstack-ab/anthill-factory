@@ -74,7 +74,7 @@ export interface PrWatcherDeps {
   home: string;
   taskPrefix: string;
   tasks: TaskStore;
-  channel: Pick<Channel, 'post'>;
+  channel: Pick<Channel, 'post' | 'setStatus'>;
   listPullRequests: (repo: string) => Promise<WatchedPullRequest[]>;
   /** Recently merged pull requests (FAC-50). */
   listMergedPullRequests: (repo: string) => Promise<WatchedPullRequest[]>;
@@ -165,7 +165,14 @@ export function createPrWatcher(deps: PrWatcherDeps): PrWatcher {
     await tasks.appendLog(id, `pr-watch: pull request ${pr.url} was merged — status done`);
     result.done.push(id);
     const thread = parseTaskSource(task.source)?.thread;
-    if (thread !== undefined) await channel.post(thread, `*${id}: pull request ${pr.url} was merged; the task is done.*`);
+    if (thread !== undefined) {
+      try {
+        await channel.setStatus?.(thread, 'shipped');
+      } catch (err) {
+        log(`PR watch ${pr.url}: status reaction — ${errorText(err)}`);
+      }
+      await channel.post(thread, `*${id}: pull request ${pr.url} was merged; the task is done.*`);
+    }
     return true;
   }
 

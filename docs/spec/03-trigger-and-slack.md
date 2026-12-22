@@ -25,6 +25,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   | `:bug:` | failed or crashed (an abort) |
   | `:x:` | rejected, closed, stopped on request, or concluded without carrying out the request |
   | `:white_check_mark:` | completed (an investigation concluded, a retry submitted, an interactive session ended) |
+  | `:rocket:` | shipped: PR-Watch saw the task's pull request merged and set the task `done` |
   | `:speech_balloon:` | an interactive session is open on the thread; the checkmark replaces it when the session ends |
 
   A failing reaction call never fails a run: it is logged or reported in the run's errors.
