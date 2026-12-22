@@ -38,6 +38,7 @@ import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js
 import type { SlotName, WorkDir } from '../work/workdir.js';
 import { clearOrder, overriddenLimits, readOrder } from '../work/order.js';
 import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.js';
+import { clearEscalation, escalate, readEscalation, writeEscalation } from '../steps/escalation.js';
 import { clearStopMarker, closeRunSignal, openRunSignal, readStopMarker } from '../runs/stop.js';
 import type { SessionControl, SessionLauncher } from '../session/manager.js';
 import { failureCause } from '../bus.js';
@@ -222,11 +223,15 @@ export function abortDetailBlock(detail: string): string | undefined {
  * An abort that carries a detail has the detail's last lines below the reason,
  * as a code block (spec §4.3).
  */
-export function taskEndingMessage(taskId: string, ending: RunEnding): string | undefined {
+export function taskEndingMessage(taskId: string, ending: RunEnding, relaunch?: { startAt: string }): string | undefined {
   switch (ending.kind) {
     case 'completed':
       return undefined;
     case 'stopped':
+      if (ending.status === 'waiting') return undefined;
+      if (ending.status === 'blocked' && relaunch !== undefined) {
+        return `${taskId}: halted at ${ending.step} — ${flat(ending.reason)}. Relaunching from ${relaunch.startAt}.`;
+      }
       if (ending.status === 'blocked') {
         return `${taskId}: stopped at ${ending.step} — ${flat(ending.reason)}. It stays blocked until a controller request resumes it.`;
       }
@@ -294,6 +299,8 @@ interface ExitInput {
   logStart: number | undefined;
   workspacePath: string | undefined;
   metrics: RunMetrics | undefined;
+  /** The relaunch an escalation's controller asked for. */
+  relaunch?: { startAt: string; keepResults: boolean };
 }
 
 /**
@@ -346,16 +353,17 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     await tasks.appendLog(taskId, exitLogLine(run !== undefined ? `run ${run.n}` : 'run', ending, reasonLogged, pr));
   });
 
-  const message = taskEndingMessage(taskId, ending);
+  const message = taskEndingMessage(taskId, ending, input.relaunch);
   if (message !== undefined) await attempt('post to thread', () => deps.channel.post(thread, message + metricsSummary(input.metrics)));
 
   const home = deps.factory.home;
   if (ending.kind === 'completed' || status === 'discarded') {
     await attempt('clear order', () => clearOrder(createWorkDir(home, taskId)));
     await attempt('clear sessions', () => clearSessions(createWorkDir(home, taskId)));
+    await attempt('clear escalation', () => clearEscalation(home, taskId));
   }
   // What an aborted attempt left uncommitted is kept on its branch: a later run can continue from it.
-  if (input.workspacePath !== undefined && (ending.kind === 'aborted' || ending.status === 'blocked') && ending.step !== 'prepare') {
+  if (input.workspacePath !== undefined && (ending.kind === 'aborted' || ending.status === 'blocked' || ending.status === 'waiting') && ending.step !== 'prepare') {
     const path = input.workspacePath;
     await attempt('keep unfinished work', () => commitAll(path, `${taskId}: unfinished work${run !== undefined ? ` of run ${run.n}` : ''}`));
   }
@@ -404,7 +412,7 @@ export interface TaskPipeline {
  */
 export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps(deps)): TaskPipeline {
   const tasks = tasksOf(deps);
-  return {
+  const pipeline: TaskPipeline = {
     steps,
     async run(taskId: string, thread: ThreadRef, options: TaskRunOptions = {}): Promise<TaskRunResult> {
       let run: (RunDir & { n: number }) | undefined;
@@ -461,6 +469,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           signal,
           ...(order !== undefined ? { order } : {}),
           rewinds: 0,
+          escalate: (step, message) => escalate(context, step, message, { ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}) }),
         };
         ctx = context;
         ending = await runPipeline(steps, context, {
@@ -480,7 +489,11 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         };
       }
 
-      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics });
+      let relaunch: { startAt: string; keepResults: boolean } | undefined;
+      if (ending.kind === 'stopped' && ending.status === 'blocked') {
+        relaunch = await readEscalation(deps.factory.home, taskId).then((record) => record?.relaunch, () => undefined);
+      }
+      const exit = await exitRoutine({ deps, tasks, thread, taskId, ending, run, logStart, workspacePath: ctx?.workspace?.path, metrics: ctx?.metrics, ...(relaunch !== undefined ? { relaunch } : {}) });
       activeTasks.delete(taskId);
       closeRunSignal(taskId);
       const result: TaskRunResult = {
@@ -491,6 +504,14 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
         harnessError: isHarnessError(ending) || exit.errors.length > 0 || startErrors.length > 0,
         exitErrors: [...startErrors, ...exit.errors],
       };
+      if (relaunch !== undefined && exit.status !== 'discarded') {
+        // The controller halted the task to run it again: the next run keeps this one's dispatcher slot.
+        await (async () => {
+          const record = await readEscalation(deps.factory.home, taskId);
+          if (record !== undefined) await writeEscalation(deps.factory.home, taskId, { ...record, relaunch: undefined });
+        })().catch(() => undefined);
+        return pipeline.run(taskId, thread, { startAt: relaunch.startAt, keepResults: relaunch.keepResults });
+      }
       const cause = failureCause(ending);
       if (cause !== undefined) {
         try {
@@ -513,4 +534,5 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
       return result;
     },
   };
+  return pipeline;
 }

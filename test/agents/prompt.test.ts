@@ -17,6 +17,7 @@ import {
   renderTemplate,
   taskBlock,
 } from '../../src/agents/prompt.js';
+import { WORKER_STEPS } from '../../src/types.js';
 import type { Task } from '../../src/types.js';
 import { dataBlocks, factoryConfig, fakeProject, hasPlaceholder, makeFixture, newRun, okResult, scriptedAgents, withoutDataBlocks } from '../fixture.js';
 
@@ -80,7 +81,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -103,9 +104,15 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       });
     }
 
-    it(`${step}.md tells the agent it can abort (spec §2.4)`, async () => {
+    it(`${step}.md tells the agent how it gives up: ${WORKER_STEPS.includes(step) ? 'escalate' : 'abort'} (spec §2.4, FAC-57)`, async () => {
       const template = await loadPrompt(step);
-      assert.match(`${template.system}\n${template.prompt}`, /`abort`/);
+      const text = `${template.system}\n${template.prompt}`;
+      if (WORKER_STEPS.includes(step)) {
+        assert.match(text, /`escalate`/);
+        assert.doesNotMatch(text, /`abort`/);
+      } else {
+        assert.match(text, /`abort`/);
+      }
     });
   }
 
@@ -114,6 +121,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
     const stepVars: Partial<Record<(typeof AGENT_STEPS)[number], Record<string, string>>> = {
       extract: { thread: dataBlock('thread', '[]'), tasks: dataBlock('tasks', '[]') },
       judge: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), planFields: '- `sketch`: undecided — decide it.' },
+      escalation: { task: taskBlock(TASK), thread: dataBlock('thread', '[]'), log: dataBlock('log', 'x'), run: dataBlock('run', 'x'), step: 'implement', message: dataBlock('message', 'x'), flows: '- solution' },
       'factory-debug': {
         request: dataBlock('request', 'Why did this thread fail?'),
         package: dataBlock('package', '# Debug package'),
@@ -241,13 +249,14 @@ describe('system-only prompt files (SURVEY_SPEC.md §2.4)', () => {
 
 describe('follow-up prompt files (EVAL_SPEC.md A4, A5)', () => {
   it('are plan-followup, implement-followup and the overseer', () => {
-    assert.deepEqual([...FOLLOWUP_PROMPTS], ['plan-followup', 'implement-followup', 'overseer-compact', 'overseer-journal']);
+    assert.deepEqual([...FOLLOWUP_PROMPTS], ['plan-followup', 'implement-followup', 'escalation-followup', 'overseer-compact', 'overseer-journal']);
   });
 
   it('each loads, its system section says it is not sent, and its prompt renders completely', async () => {
     const vars: Record<(typeof FOLLOWUP_PROMPTS)[number], Record<string, string>> = {
       'plan-followup': { previousRound: '1', round: '2', feedback: dataBlock('feedback', 'x'), baseSha: 'abc123', specFile: '/work/plan-draft/spec.md', brief: 'None.' },
       'implement-followup': { from: 'gates', findingsBlock: dataBlock('findings', 'x'), brief: 'None.', readingRule: '' },
+      'escalation-followup': { step: 'implement', message: dataBlock('message', 'x') },
       'overseer-compact': {},
       'overseer-journal': { journal: dataBlock('journal', 'x'), limit: '2000', half: '1000' },
     };
@@ -255,7 +264,8 @@ describe('follow-up prompt files (EVAL_SPEC.md A4, A5)', () => {
       const template = await loadPrompt(name);
       assert.match(template.system, /not sent/);
       assert.equal(hasPlaceholder(renderTemplate(template.prompt, vars[name])), false, name);
-      assert.match(template.prompt, /`abort`/);
+      if (name === 'plan-followup' || name === 'implement-followup') assert.match(template.prompt, /`escalate`/);
+      else assert.doesNotMatch(template.prompt, /`escalate`/);
     }
   });
 });
@@ -335,7 +345,7 @@ describe('configure prompt and the config-change protected text (FAC-33)', () =>
     assert.match(template.system, /project config reference/);
     assert.match(template.system, /Before you edit `projects\/<name>\.yml`, look up every key and value/);
     assert.match(template.system, /do not invent keys/i);
-    assert.match(template.system, /call `abort`/);
+    assert.match(template.system, /call `escalate`/);
     assert.doesNotMatch(template.system, /docs\/spec\/08-configuration\.md/);
   });
 
@@ -403,6 +413,56 @@ describe('mcpWorkflowOf and callAgent workflow (FAC-37)', () => {
       ctx.agents = agents;
       await callAgent(ctx, { step: 'product-debug', access: 'read', schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
       assert.equal((agents.calls[0] as { workflow?: string }).workflow, 'session');
+    } finally {
+      await fx.cleanup();
+    }
+  });
+});
+
+describe('callAgent and escalate (FAC-57)', () => {
+  const schema = z.object({ ok: z.boolean() });
+  /** Any placeholder renders as x. */
+  const anyVars = new Proxy({}, { get: () => 'x' }) as Record<string, string>;
+
+  it('passes escalate to worker steps only when the run has one, naming the pipeline step', async () => {
+    const fx = await makeFixture('call-escalate');
+    try {
+      const base = await newRun(fx);
+      const asked: [string, string][] = [];
+      const ctx = { ...base, factory: factoryConfig(fx), escalate: async (step: string, message: string) => (asked.push([step, message]), { kind: 'reply' as const, text: 'ok' }) };
+      for (const step of AGENT_STEPS) {
+        const agents = scriptedAgents().queue(step, okResult({ ok: true }));
+        ctx.agents = agents;
+        await callAgent(ctx, { step, access: 'read', schema, vars: anyVars });
+        const sent = agents.calls[0] as { escalate?: (m: string) => Promise<unknown> } | undefined;
+        assert.ok(sent, `${step} was called`);
+        assert.equal(sent.escalate !== undefined, WORKER_STEPS.includes(step), step);
+      }
+      const agents = scriptedAgents().queue('sign-off', okResult({ ok: true }));
+      ctx.agents = agents;
+      await callAgent(ctx, { step: 'sign-off', as: 'plan-sign-off', access: 'none', schema, vars: anyVars });
+      const sent = agents.calls[0] as { escalate?: (m: string) => Promise<unknown> } | undefined;
+      await sent?.escalate?.('help');
+      assert.deepEqual(asked, [['plan-sign-off', 'help']]);
+
+      const plain = { ...base, factory: factoryConfig(fx) };
+      const without = scriptedAgents().queue('implement', okResult({ ok: true }));
+      plain.agents = without;
+      await callAgent(plain, { step: 'implement', access: 'read', schema, vars: anyVars });
+      assert.equal((without.calls[0] as { escalate?: unknown } | undefined)?.escalate, undefined);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('maps an escalated agent result to its step result', async () => {
+    const fx = await makeFixture('call-escalated');
+    try {
+      const base = await newRun(fx);
+      const result = { kind: 'abort' as const, reason: 'controller aborted plan: no' };
+      const ctx = { ...base, factory: factoryConfig(fx), agents: scriptedAgents().queue('product-debug', { kind: 'escalated', result }) };
+      const called = await callAgent(ctx, { step: 'product-debug', access: 'read', schema, vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
+      assert.deepEqual(called, { ok: false, result });
     } finally {
       await fx.cleanup();
     }

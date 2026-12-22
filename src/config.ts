@@ -135,6 +135,8 @@ export const factoryConfigSchema = z
       reader: z.string().min(1).optional(),
       /** The overseer's model (FAC-47); default `DEFAULT_MODELS.overseer`. */
       overseer: z.string().min(1).optional(),
+      /** The controller session that answers a worker's escalation (FAC-57); default `DEFAULT_MODELS.escalation`. */
+      escalation: z.string().min(1).optional(),
     }),
     'dry-run': z.boolean().default(false),
     agents: z
@@ -357,6 +359,7 @@ export const DEFAULT_MODELS = {
   'factory-debug': 'opus',
   'product-debug': 'sonnet',
   overseer: 'sonnet',
+  escalation: 'sonnet',
 } as const;
 
 /** The model of an agent step: `models.<step>` of factory.yml, else its default (`DEFAULT_MODELS`). */

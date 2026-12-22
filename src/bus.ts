@@ -84,7 +84,7 @@ export function failureCause(ending: RunEnding): FailureCause | undefined {
     case 'suspended':
       return undefined;
     case 'stopped':
-      return 'stopped';
+      return ending.status === 'waiting' ? undefined : 'stopped';
     case 'aborted':
       if (isHarnessError(ending)) return 'exception';
       return ending.reason.includes(GAVE_UP) ? 'agent-abort' : 'aborted';

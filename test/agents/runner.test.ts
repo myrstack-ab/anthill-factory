@@ -23,7 +23,7 @@ import {
 } from '../../src/agents/runner.js';
 import type { SdkAgentRunnerOptions } from '../../src/agents/runner.js';
 import type { AgentUsage } from '../../src/metrics.js';
-import type { AgentRequest, SdkTool } from '../../src/types.js';
+import type { AgentRequest, EscalationAnswer, SdkTool } from '../../src/types.js';
 import { makeTmpDir, removeTmpDir } from '../tmp.js';
 
 // No test here starts an agent: the SDK `query` is a fake that records the options it was given.
@@ -864,6 +864,81 @@ describe('SDK runner — abort followed by a structured output (FAC-45)', () => 
     assert.match(reply, /Stop now/);
     assert.match(reply, /StructuredOutput/);
     assert.match(reply, /replaces the abort/);
+  });
+});
+
+describe('SDK runner — escalate (FAC-57)', () => {
+  type Handler = (args: { message: string }) => Promise<{ content: { text: string }[] }>;
+  const handlerOf = (options: Options | undefined): Handler => {
+    const server = options?.mcpServers?.[FACTORY_SERVER] as { instance?: { _registeredTools?: Record<string, { handler: Handler }> } } | undefined;
+    const registered = server?.instance?._registeredTools?.['escalate'];
+    assert.ok(registered, 'escalate is registered');
+    return registered.handler;
+  };
+  const reply: EscalationAnswer = { kind: 'reply', text: 'Use the other file.' };
+
+  /** A query that calls `escalate` once, then yields `structured`. */
+  function escalating(structured: unknown, seen: { reply?: string; aborted?: boolean } = {}) {
+    return (async function* (args: QueryArgs) {
+      seen.reply = (await handlerOf(args.options)({ message: 'stuck' })).content[0]!.text;
+      seen.aborted = args.options?.abortController?.signal.aborted;
+      yield { type: 'result', subtype: 'success', structured_output: structured, total_cost_usd: 0, modelUsage: {} };
+    }) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+  }
+
+  it('a request with escalate registers escalate and allows it, in place of abort; one without keeps abort', async () => {
+    const withIt = await runWith({ escalate: async () => reply });
+    assert.ok(registeredTools(withIt.options).includes('escalate'));
+    assert.ok(!registeredTools(withIt.options).includes('abort'));
+    assert.ok(withIt.options?.allowedTools?.includes(factoryToolName('escalate')));
+    assert.ok(!withIt.options?.allowedTools?.includes(factoryToolName('abort')));
+    const without = await runWith({});
+    assert.ok(registeredTools(without.options).includes('abort'));
+    assert.ok(!registeredTools(without.options).includes('escalate'));
+  });
+
+  it('the handler waits for the answer and returns its text to the agent', async () => {
+    let release: (answer: EscalationAnswer) => void = () => undefined;
+    const waiting = new Promise<EscalationAnswer>((resolve) => (release = resolve));
+    const asked: string[] = [];
+    const seen: { reply?: string } = {};
+    const run = createSdkAgentRunner({ stepTimeoutMs: 60_000, query: escalating({ ok: true }, seen), env: {} }).run(
+      request({ escalate: (message) => (asked.push(message), waiting) }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(asked, ['stuck']);
+    assert.equal(seen.reply, undefined, 'the handler is still waiting');
+    release(reply);
+    const result = await run;
+    assert.equal(result.kind, 'ok');
+    assert.match(seen.reply ?? '', /The controller answered:\nUse the other file\.\nContinue the step with this\./);
+  });
+
+  it('an end answer stops the query and gives escalated with that result, without a schema retry', async () => {
+    const seen: { aborted?: boolean } = {};
+    const ending = { kind: 'abort', reason: 'controller aborted x' } as const;
+    let queries = 0;
+    const inner = escalating(undefined, seen);
+    const query = ((args: QueryArgs) => (queries++, (inner as unknown as (a: QueryArgs) => unknown)(args))) as unknown as NonNullable<SdkAgentRunnerOptions['query']>;
+    const result = await createSdkAgentRunner({ stepTimeoutMs: 60_000, query, env: {} }).run(request({ escalate: async () => ({ kind: 'end', result: ending }) }));
+    assert.deepEqual(result, { kind: 'escalated', result: ending });
+    assert.equal(seen.aborted, true);
+    assert.equal(queries, 1);
+  });
+
+  it('the step timer is paused while the escalation waits', async () => {
+    const slow = async (): Promise<EscalationAnswer> => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return reply;
+    };
+    const result = await createSdkAgentRunner({ stepTimeoutMs: 80, query: escalating({ ok: true }), env: {} }).run(request({ escalate: slow }));
+    assert.equal(result.kind, 'ok', JSON.stringify(result));
+  });
+
+  it('an extra tool named escalate is an error', async () => {
+    const { result, calls } = await runWith({ tools: [extraTool('escalate')] });
+    assert.equal(result.kind, 'error');
+    assert.equal(calls.length, 0);
   });
 });
 

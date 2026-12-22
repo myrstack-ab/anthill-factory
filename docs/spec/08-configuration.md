@@ -47,6 +47,7 @@ models:                # model per agent step
   factory-debug: opus  # optional, default opus (the factory-debug thread step and its readers, §4.2; anthill-factory only)
   reader: haiku        # optional, default haiku (the reader agents, §9; not a step)
   overseer: sonnet     # optional, default sonnet (the overseer that watches failed jobs, §4.8)
+  escalation: sonnet   # optional, default sonnet (the controller session that answers worker escalations, §4.9)
 dry-run: false         # true: open-pr writes the report and skips push and PR
 agents:                # optional
   session: cold        # cold | warm | notes | auto; default cold (below)

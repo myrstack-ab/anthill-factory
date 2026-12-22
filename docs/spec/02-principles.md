@@ -18,9 +18,12 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 3. **Nobody grades their own work.** Evidence that a change is correct comes
    from commands the harness runs itself and from a reviewer agent that never
    saw the implementer's account of what it did.
-4. **Every step can give up.** Each agent step has an `abort` tool. Calling it
-   ends the run through the harness exit routine, which records the reason and
-   posts it to the thread.
+4. **Every step can give up, through the controller.** An agent of a task run
+   (a worker) has an `escalate` tool instead of `abort`. It sends the controller
+   a message and waits; only the controller ends the run (`abort`), through the
+   harness exit routine, which records the reason and posts it to the thread
+   (§4.9). The agents of the thread pipeline (`extract`, `controller`, `session`,
+   `debug`, `overseer`) keep `abort`.
 5. **State is on disk.** A run can be understood or debugged from the task
    file and the run directory alone.
 6. **Slack content is untrusted input.** Thread text is data handed to agents,

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { z } from 'zod';
 import { stepModel } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { DEFAULT_FLOW, isMcpWorkflow } from '../types.js';
+import { DEFAULT_FLOW, WORKER_STEPS, isMcpWorkflow } from '../types.js';
 import type { AgentUsage } from '../metrics.js';
 import type { AgentAccess, AgentActivity, AgentStepName, FlowName, McpWorkflow, RunContext, SdkTool, StepResult, Task } from '../types.js';
 
@@ -15,7 +15,7 @@ export type { AgentStepName } from '../types.js';
  * (FACTORY_SPEC §9.1). Each is `src/prompts/<name>.md`; its `# System` section is not sent, since
  * the call keeps the step's own system prompt.
  */
-export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup', 'overseer-compact', 'overseer-journal'] as const;
+export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup', 'escalation-followup', 'overseer-compact', 'overseer-journal'] as const;
 export type FollowupPromptName = (typeof FOLLOWUP_PROMPTS)[number];
 
 /** The name of a prompt file under `src/prompts/`. */
@@ -234,6 +234,7 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
       call.onAttempt?.(usage);
     },
     ...(call.session !== undefined ? { session: call.session } : {}),
+    ...(ctx.escalate !== undefined && WORKER_STEPS.includes(call.step) ? { escalate: (message: string) => ctx.escalate!(call.as ?? call.step, message) } : {}),
   });
   switch (result.kind) {
     case 'ok':
@@ -244,6 +245,8 @@ export async function callAgent<T>(ctx: RunContext, call: AgentCall<T>): Promise
         ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
         activity: result.activity ?? { tools: {}, reads: [], searches: [] },
       };
+    case 'escalated':
+      return { ok: false, result: result.result };
     case 'abort':
       return { ok: false, result: { kind: 'abort', reason: `${call.step} gave up: ${result.reason.replace(/\s+/g, ' ').trim()}` } };
     case 'error':

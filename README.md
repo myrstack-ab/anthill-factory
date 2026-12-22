@@ -605,6 +605,10 @@ merge and `npm ci`. A crash is restarted with backoff and never stops the listen
 SIGTERM stops it with the watch. Start the watch again once after this feature is merged: the
 running watch does not reload its own code.
 
+## Escalations
+
+An agent of a task run cannot abort. When it cannot proceed it calls `escalate` with a message about the problem, and its run waits. The controller answers in a session of its own for the task (the first escalation opens it with the Slack thread, the task and its log; later ones continue it). It can reply so the agent goes on, abort the job, halt the task and relaunch it with different parameters (`resume_task`), file a task that blocks it (reported in the thread, the task waits for it), or ask in Slack: the task is then `waiting` until the answer leads the controller to `resume_task` it. The third escalation of a step in one run cancels the run as an error. The session is `work/<ID>/escalation.json`; `models.escalation` picks its model (default `sonnet`). See [FACTORY_SPEC.md](FACTORY_SPEC.md) §4.9.
+
 ## Where state lives
 
 All runtime state is in the factory home (`home` in `factory.yml`), which git ignores:
@@ -617,7 +621,7 @@ All runtime state is in the factory home (`home` in `factory.yml`), which git ig
   runs/threads/<ts>/     one directory per thread run
   repos/<project>/       the factory's own clone of each project
   worktrees/<ID>-<n>/    the git worktree of a task run, removed when the run ends; its branch is kept
-  work/<ID>/             brief, plan, mock-ups, sign-offs and the standing order of a task, kept across runs
+  work/<ID>/             brief, plan, mock-ups, sign-offs, the standing order and the escalation session (`escalation.json`) of a task, kept across runs
   feedback/<channel>-<ts>/  one report per `/feedback` message (see "Giving feedback")
   feedback/archive/<name>/  reports marked handled by the controller
   controller/            questions the controller asked in a thread and waits for an answer to
