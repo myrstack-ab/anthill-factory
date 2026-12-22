@@ -206,6 +206,10 @@ in the task's thread (workflow `notify`). `workflow` can be set per trigger; on 
 `max-invocations` times per pull request, then stops with one note in the thread; it never starts twice for the
 same head commit. `instructions` are handed to the revision agent as guidance. Absent block means off.
 
+`factory slack` also lists the merged pull requests on each poll and marks the matching task `done` when its own
+pull request (the newest one it opened, on a `factory/<ID>-…` branch) was merged while the task is in `validation`.
+The task log and thread get a note; nothing needs to be asked.
+
 ## PR review and auto-merge
 
 A deterministic gate (no model) approves and squash-merges a pull request when hard-coded rules allow it. For now
@@ -416,7 +420,10 @@ updated after every incident, survives restarts, and is summarized with `haiku` 
 `overseer.journal-chars`. The session itself is new for every start. Near `overseer.compact-tokens` the
 overseer updates its journal and the session is compacted; if that is not possible the session
 restarts and the journal is read back to it. Systemic suggestions go to `overseer.channel`
-(default `watch.notify`). Set `overseer.enabled: false` to turn it off. Details: FACTORY_SPEC §4.8.
+(default `watch.notify`), as `Overseer suggestion — <task key> (<ending>, thread <Slack link>): …`; the key and link
+are left out when unknown. The controller, session agent and overseer can read a linked thread with the
+read-only `read_slack_thread` tool (a live read through the Slack channel, chosen over a cached transcript
+file, which would be stale and need storage). Set `overseer.enabled: false` to turn it off. Details: FACTORY_SPEC §4.8.
 
 ## Giving feedback
 
@@ -440,6 +447,9 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
 | "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
 | "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| Click **Suspend** on the task's prompt | Every filed task is announced by a message with three buttons. Suspend cancels a queued run, stops a running one and leaves the task `blocked` until you ask the controller to resume it. |
+| Click **Remove** on the prompt | Does the same, then discards the task (not while it has an open pull request). |
+| Click **OK** on the prompt | Hides the buttons; nothing else changes. |
 | "import issue #12" | Imports that GitHub issue of the project as a task (own thread, dispatched, labelled and commented) even without the auto-import label. Needs `github-issues` enabled. |
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |
@@ -455,7 +465,7 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "shut down the factory" | The controller posts an "are you sure". Reply in the thread with "yes" (any letter case) and a mention of the factory, as the same person: the watch drains and exits, and stays down until `npm run watch` starts again. Any other reply cancels. The check is plain code, with no model. |
 | "FAC-12 again, allow 800 lines" | Changes a limit for this task only. Files, rewinds, the step time limit, sign-off rounds and the model of a step (haiku, sonnet, opus) work too. |
 
-A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent itself has no `gh` or token.
+A status report reads GitHub through the factory's own `gh` login, read-only: one `gh pr view` per task in `validation`. The agent has no shell `gh` and no token; it reaches GitHub only through the allowlisted `github` tool (controller only: reads of pull requests, checks, issues, runs and repository data, and `gh pr merge`, with the GitHub App token). Examples: "is PR 12 mergeable and are its checks green?", "list open issues labelled bug", "merge PR 12". Interactive sessions and the overseer do not have the tool.
 
 The bot replies with what it will do, then starts the run. The run's replies go to the task's own
 thread.

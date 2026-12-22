@@ -5,9 +5,10 @@ import { afterEach, describe, it } from 'node:test';
 import type { JobFailedEvent } from '../../src/bus.js';
 import { stepModel } from '../../src/config.js';
 import type { FactoryConfig } from '../../src/config.js';
+import { slackMessageLink } from '../../src/report.js';
 import { logFilePath } from '../../src/log.js';
 import { overseerJournalPath } from '../../src/overseer/journal.js';
-import { COMPACT_AT, createOverseer, JOURNAL_SUMMARY_MODEL } from '../../src/overseer/overseer.js';
+import { COMPACT_AT, createOverseer, JOURNAL_SUMMARY_MODEL, taskReference } from '../../src/overseer/overseer.js';
 import type { OverseerOutput } from '../../src/overseer/overseer.js';
 import { OVERSEER_CONTROLLER_TOOLS } from '../../src/overseer/tools.js';
 import type { AgentRequest, AgentResult, AgentRunner } from '../../src/types.js';
@@ -146,7 +147,7 @@ describe('overseer — its session and tools (FAC-47)', () => {
     assert.equal(second!.session?.resume, true);
     assert.equal(second!.session?.id, first!.session?.id);
     assert.deepEqual([...names(first!)].sort(), [...OVERSEER_CONTROLLER_TOOLS, 'read_factory_log', 'journal'].sort());
-    for (const banned of ['shutdown_factory', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'archive_feedback', 'file_task']) {
+    for (const banned of ['shutdown_factory', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'archive_feedback', 'file_task', 'github']) {
       assert.ok(!names(first!).includes(banned), banned);
     }
     assert.equal(first!.access, 'read');
@@ -197,11 +198,14 @@ describe('overseer — what it does with a failure (FAC-47)', () => {
     assert.equal(tasks[0]!.source, 'overseer:FAC-1/2');
     assert.equal(tasks[0]!.status, 'new');
     assert.equal(tasks[0]!.title, 'Fix the flaky gate');
-    assert.ok(postTexts(r.fx)[0]!.includes('Filed FAC-1: Fix the flaky gate (project fake). It is not started.'));
+    const posts = r.fx.channel.posts;
+    assert.ok(posts[0]!.text.startsWith('Filed FAC-1 (bug): Fix the flaky gate') || posts[0]!.text.startsWith('Filed FAC-1 ('), posts[0]!.text);
+    assert.deepEqual(posts[0]!.buttons?.map((b) => b.label), ['Suspend', 'Remove', 'OK']);
+    assert.ok(posts[1]!.text.includes('Fix filed as FAC-1 (not started).'), posts[1]!.text);
     r.overseer.handle(event());
     await r.overseer.idle();
     assert.equal((await r.fx.tasks.list()).length, 1);
-    assert.ok(postTexts(r.fx)[1]!.includes('already filed'));
+    assert.ok(postTexts(r.fx)[2]!.includes('already filed'));
   });
 
   it('ask: posts the question and the proposed fix, files nothing', async () => {
@@ -228,13 +232,32 @@ describe('overseer — what it does with a failure (FAC-47)', () => {
     const r = await rig('overseer-suggestion', { replies: [answer(output({ suggestion: 'Retry flaky gates.' }))] });
     r.overseer.handle(event());
     await r.overseer.idle();
-    assert.deepEqual(r.notified, ['Overseer suggestion: Retry flaky gates.']);
+    assert.deepEqual(r.notified, [`Overseer suggestion — FAC-1 (aborted at gates, thread ${slackMessageLink(THREAD.channel, THREAD.threadTs)}): Retry flaky gates.`]);
     assert.ok(!postTexts(r.fx)[0]!.includes('Retry flaky gates.'));
     const r2 = await rig('overseer-suggestion-thread', { replies: [answer(output({ suggestion: 'Retry flaky gates.' }))] });
     const bare = createOverseer({ factory: r2.config, channel: r2.fx.channel, cwd: r2.fx.root, contextFor: () => ({ project: fakeProject(), agents: r2.runner, tasks: r2.fx.tasks }), log: () => {} });
     bare.handle(event());
     await bare.idle();
     assert.ok(postTexts(r2.fx)[0]!.includes('Suggestion: Retry flaky gates.'));
+  });
+
+  it('the suggestion is still posted without a broken link or without a task key (FAC-55)', async () => {
+    const r = await rig('overseer-suggestion-nothread', { replies: [answer(output({ suggestion: 'Retry.' }))] });
+    r.overseer.handle(event({ thread: { channel: 'C1', threadTs: '' } }));
+    await r.overseer.idle();
+    assert.deepEqual(r.notified, ['Overseer suggestion — FAC-1 (aborted at gates): Retry.']);
+    const r2 = await rig('overseer-suggestion-nokey', { replies: [answer(output({ suggestion: 'Retry.' }))] });
+    r2.overseer.handle(event({ taskId: '', thread: { channel: 'C1', threadTs: '' } }));
+    await r2.overseer.idle();
+    assert.equal(r2.notified.length, 1);
+    assert.ok(!r2.notified[0]!.includes('slack.com') && !r2.notified[0]!.includes('FAC-1'), r2.notified[0]);
+  });
+
+  it('taskReference leaves out what is unknown (FAC-55)', () => {
+    const e = event();
+    assert.equal(taskReference(e), `FAC-1 (aborted at gates, thread ${slackMessageLink(THREAD.channel, THREAD.threadTs)})`);
+    assert.equal(taskReference({ ...e, thread: { channel: '', threadTs: '' } }), 'FAC-1 (aborted at gates)');
+    assert.equal(taskReference({ ...e, taskId: ' ', thread: { channel: 'C1', threadTs: 'x' }, ending: undefined as unknown as JobFailedEvent['ending'] }), '');
   });
 
   it('a failed call posts that it could not diagnose and keeps going; an unknown project is skipped', async () => {

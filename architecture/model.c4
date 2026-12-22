@@ -71,6 +71,7 @@ model {
   src -> steps
   src -> tasks
   agents -> src
+  agents -> git
   git -> src
   pipeline -> src
   pipeline -> channel

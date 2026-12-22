@@ -40,7 +40,7 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   waits for input (§4.3) stops counting against the running limit and the next
   queued task starts; a later mention in the same thread resumes it and is
   never refused. If all ongoing jobs wait, nothing starts (accepted deadlock).
-- The bot's own messages are never part of the thread the factory reads, with one exception: `readThread(thread, { includeOwn: true })` keeps them, in thread order, each marked `factory: true` (a factory post). Only the debug package (§4.2) reads that way.
+- The bot's own messages are never part of the thread the factory reads, with one exception: `readThread(thread, { includeOwn: true })` keeps them, in thread order, each marked `factory: true` (a factory post). The debug package (§4.2) and the `read_slack_thread` tool (§4.2, FAC-55) read that way.
 - A thread with an open interactive session (§4.7) is the exception: every human message in it, a mention or not, goes to the session with the sender's name, outside the queue. The listener also reads `reaction_added`: a `:octagonal_sign:` on the top-level message closes the session. The app needs the scopes `reactions:read` and `users:read` (sender names); without them names fall back to user ids and the stop sign does nothing.
 - A later mention in the same thread files only requests whose source message
   has no task yet (matched on `source`, §5), and starts a new run for every
@@ -82,6 +82,16 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   fallback, and the only way to ask for changes. **Manual manifest update** for an existing app: set
   `interactivity.is_enabled: true` (App Manifest, or Interactivity & Shortcuts → On), save, restart
   `factory watch`; see README *Slack setup*.
+
+- **Filed-task prompt (FAC-54).** Every task the factory files (controller `file_task`, extract `file`
+  and workflow triggers, `factory-debug`, GitHub issue import, the overseer) is announced by one
+  message per task, built and posted by `src/pipeline/filed-prompt.ts` (`postFiledPrompt`): `Filed
+  FAC-n (type): title`, plus ` — after …` for dependencies, and three buttons. **Suspend** cancels a
+  queued run, stops a running one (stop marker plus in-process signal, as `stop_task`) and sets the
+  task `blocked` until a controller `resume_task`. **Remove** does the same and sets the task
+  `discarded` (refused in `validation`; a run stopped by it ends `discarded`). **OK** only removes the
+  buttons and changes nothing. Any user in the channel may click; the clicker is logged. A click on a
+  finished or missing task replaces the message with a note.
 - `judge` always receives the current thread as context next to the task, so
   an answer given in the thread after an `auto: no` verdict is taken into
   account by the new run. `judge` may then revise the task's description and

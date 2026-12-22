@@ -56,6 +56,15 @@ describe('watch notification (WATCH_SPEC §6)', () => {
     assert.deepEqual(logs, []);
   });
 
+  it('keeps a link clickable only when it matches a link prefix (FAC-55)', async () => {
+    const url = 'https://slack.com/archives/C1/p1700000000000100';
+    const f = fakeFetch(okAnswer);
+    await createNotifier({ channel: 'C0CSXFQ7BPG', token: 'xoxb-1', fetch: f.fetch, linkPrefixes: ['https://slack.com/archives/'], log: () => {} }).notify(`see ${url}`);
+    await createNotifier({ channel: 'C0CSXFQ7BPG', token: 'xoxb-1', fetch: f.fetch, log: () => {} }).notify(`see ${url}`);
+    assert.ok(String(f.posts[0]!.body['text']).includes(`<${url}>`), String(f.posts[0]!.body['text']));
+    assert.ok(!String(f.posts[1]!.body['text']).includes(`<${url}>`));
+  });
+
   it('a failed post is logged and ignored: HTTP error, ok:false, or a thrown fetch', async () => {
     const logs: string[] = [];
     const answers = [
