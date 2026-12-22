@@ -8,6 +8,7 @@ import { applyFile, buildControllerCall, configRuleText, decisionProblems, flows
 import { toolsFor } from '../../src/agents/runner.js';
 import { writeFile } from 'node:fs/promises';
 import type { ControllerOptions, ControllerSession } from '../../src/steps/controller.js';
+import type { Channel, ReadThreadOptions, ThreadRef } from '../../src/channel/channel.js';
 import type { ThreadArtifact } from '../../src/steps/read-thread.js';
 import type { RunContext, SdkTool, Task } from '../../src/types.js';
 import { FLOWS } from '../../src/types.js';
@@ -21,6 +22,7 @@ import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/wor
 import { stepModel } from '../../src/config.js';
 import { fakeProject, openPrBranch, logTexts, makeFixture, newRun, okResult, PR_URL, postTexts, recordingChannel, scriptedAgents, THREAD, TS1 } from '../fixture.js';
 import type { Fixture, TaskRunContext } from '../fixture.js';
+import type { SessionControl, SessionSummary } from '../../src/session/manager.js';
 import { fakeReview } from '../pr-review/fake.js';
 
 const fixtures: Fixture[] = [];
@@ -365,7 +367,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
     assert.deepEqual(
       (request.tools as SdkTool[]).map((t) => t.name),
-      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'file_task'],
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task', 'github'],
     );
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
@@ -1028,6 +1030,96 @@ describe('controller — ask keys (FAC-31)', () => {
   });
 });
 
+describe('session tools (FAC-5)', () => {
+  const summary = (channel: string, threadTs: string, project = 'fake'): SessionSummary => ({
+    thread: { channel, threadTs },
+    project,
+    model: 'opus',
+    startedBy: 'U1',
+    startedAt: '2026-01-01T00:00:00.000Z',
+    lastActivityAt: '2026-01-01T00:05:00.000Z',
+    turns: 2,
+    pending: 0,
+    busy: false,
+  });
+
+  async function toolRig(label: string, sessions: SessionControl | undefined) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] };
+    const tools = createControllerTools(ctx, session, sessions !== undefined ? { sessions } : {});
+    return async (name: string, args: Record<string, unknown> = {}) => {
+      const found = tools.find((t) => t.name === name);
+      assert.ok(found, name);
+      const result = (await found.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((x) => x.text).join('\n'), isError: result.isError === true };
+    };
+  }
+
+  function fake(list: SessionSummary[]): SessionControl & { ended: [unknown, string][] } {
+    const ended: [unknown, string][] = [];
+    return {
+      ended,
+      list: () => list,
+      terminate: async (thread, by) => {
+        ended.push([thread, by]);
+        return true;
+      },
+    };
+  }
+
+  it('list_sessions shows thread, model and last activity of this project only', async () => {
+    const call = await toolRig('ses-list', fake([summary('C1', '1.1'), summary('C2', '2.2', 'other')]));
+    const result = await call('list_sessions');
+    assert.equal(result.isError, false);
+    const rows = JSON.parse(result.text) as { channel: string; threadTs: string; model: string; lastActivityAt: string; current: boolean }[];
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0]!.channel, rows[0]!.threadTs, rows[0]!.model, rows[0]!.lastActivityAt], ['C1', '1.1', 'opus', '2026-01-01T00:05:00.000Z']);
+    assert.equal(rows[0]!.current, false);
+  });
+
+  it('list_sessions with none open says so', async () => {
+    const call = await toolRig('ses-list-none', fake([]));
+    assert.deepEqual(await call('list_sessions'), { text: 'No interactive sessions are open.', isError: false });
+  });
+
+  it('terminate_session ends the named session with the requester name', async () => {
+    const control = fake([summary('C1', '1.1')]);
+    const call = await toolRig('ses-term', control);
+    const result = await call('terminate_session', { channel: ' C1 ', threadTs: '1.1 ' });
+    assert.equal(result.isError, false);
+    assert.deepEqual(control.ended, [[{ channel: 'C1', threadTs: '1.1' }, 'U9']]);
+  });
+
+  it('terminate_session on an unopened thread fails and changes nothing', async () => {
+    const control = fake([summary('C1', '1.1')]);
+    const call = await toolRig('ses-term-none', control);
+    const result = await call('terminate_session', { channel: 'C1', threadTs: '9.9' });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /no interactive session is open in C1\/9\.9; nothing changed/);
+    assert.deepEqual(control.ended, []);
+  });
+
+  it('terminate_session refuses the session it runs in', async () => {
+    const control = fake([summary(THREAD.channel, THREAD.threadTs)]);
+    const call = await toolRig('ses-term-self', control);
+    const result = await call('terminate_session', { channel: THREAD.channel, threadTs: THREAD.threadTs });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /close to true/);
+    assert.deepEqual(control.ended, []);
+  });
+
+  it('both tools fail without a session manager', async () => {
+    const call = await toolRig('ses-none', undefined);
+    for (const [name, args] of [['list_sessions', {}], ['terminate_session', { channel: 'C1', threadTs: '1.1' }]] as const) {
+      const result = await call(name, args);
+      assert.equal(result.isError, true);
+      assert.match(result.text, /interactive sessions need the Slack listener/);
+    }
+  });
+});
+
 describe('controller — new tools (FAC-14)', () => {
   async function build(label: string, options: ControllerOptions = {}) {
     const fx = await makeFixture(label);
@@ -1048,8 +1140,9 @@ describe('controller — new tools (FAC-14)', () => {
     const { ctx, session } = await build('ctl-session-tools');
     const { createSessionTools } = await import('../../src/session/tools.js');
     const names = createSessionTools(ctx, session).map((t) => t.name);
-    for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
+    for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
     assert.ok(!names.includes('file_task'));
+    assert.ok(!names.includes('github'));
   });
 
   it('list_runs shows a live run with its step and a waiting task', async () => {
@@ -1238,5 +1331,67 @@ describe('controller — feedback tools (FAC-31)', () => {
     assert.match(prompt, /`read_feedback` and then calling `file_task`/);
     const r = await rig('ctl-fb-prompt');
     assert.ok(!createControllerTools(r.ctx, r.session).some((t) => t.name === 'file_feedback'));
+  });
+});
+
+describe('controller — read_slack_thread (FAC-55)', () => {
+  async function rigThread(label: string, readThread: Channel['readThread']) {
+    const fx = await makeFixture(label);
+    fixtures.push(fx);
+    const ctx = await newRun(fx);
+    const calls: { thread: ThreadRef; options: ReadThreadOptions | undefined }[] = [];
+    const channel = {
+      ...fx.channel,
+      readThread: async (thread: ThreadRef, options?: ReadThreadOptions) => {
+        calls.push({ thread, options });
+        return readThread(thread, options);
+      },
+      userName: async (id: string) => {
+        if (id === 'U1') return 'ann';
+        throw new Error('no name');
+      },
+    } as unknown as Channel;
+    const factory = { ...ctx.factory, slack: { ...ctx.factory.slack, channels: { C0123ABCD: 'fake' } } };
+    const session: ControllerSession = { keys: [], requestedBy: 'U9', request: 'r', updates: [], resumes: new Map(), stops: new Map(), files: [] };
+    const tool = createControllerTools({ ...ctx, channel, factory } as RunContext, session).find((t) => t.name === 'read_slack_thread')!;
+    const call = async (args: Record<string, unknown>) => {
+      const result = (await tool.handler(args, {})) as { content: { text: string }[]; isError?: boolean };
+      return { text: result.content.map((c) => c.text).join('\n'), isError: result.isError === true };
+    };
+    return { call, calls };
+  }
+  const messages = [
+    { ts: '1700000000.000100', user: 'U1', text: 'first' },
+    { ts: '1700000000.000200', user: 'UBOT', text: 'second', factory: true },
+    { ts: '1700000000.000300', user: 'U2', text: 'third' },
+  ];
+
+  it('returns the messages in order with authors, by channel/ts and by link', async () => {
+    const r = await rigThread('slack-thread-ok', async () => messages);
+    const byTs = await r.call({ channel: 'C0123ABCD', ts: '1700000000.000100' });
+    assert.equal(byTs.isError, false);
+    const parsed = JSON.parse(byTs.text) as { messages: { ts: string; user: string; text: string; name?: string; factory?: boolean }[] };
+    assert.deepEqual(parsed.messages.map((m) => m.text), ['first', 'second', 'third']);
+    assert.deepEqual(parsed.messages.map((m) => m.user), ['U1', 'UBOT', 'U2']);
+    assert.equal(parsed.messages[0]!.name, 'ann');
+    assert.equal(parsed.messages[2]!.name, undefined);
+    assert.equal(parsed.messages[1]!.factory, true);
+    const byLink = await r.call({ link: 'https://slack.com/archives/C0123ABCD/p1700000000000100' });
+    assert.equal(byLink.isError, false);
+    assert.deepEqual(r.calls.map((c) => c.thread), [{ channel: 'C0123ABCD', threadTs: '1700000000.000100' }, { channel: 'C0123ABCD', threadTs: '1700000000.000100' }]);
+    assert.equal(r.calls[0]!.options?.includeOwn, true);
+  });
+
+  it('a Slack error is a tool error; other channels and missing arguments are refused', async () => {
+    const r = await rigThread('slack-thread-err', async () => {
+      throw new Error('ratelimited');
+    });
+    const failed = await r.call({ channel: 'C0123ABCD', ts: '1700000000.000100' });
+    assert.equal(failed.isError, true);
+    assert.match(failed.text, /ratelimited/);
+    const other = await r.call({ channel: 'CZZZ', ts: '1700000000.000100' });
+    assert.equal(other.isError, true);
+    assert.match(other.text, /not a channel of this factory/);
+    assert.equal((await r.call({})).isError, true);
   });
 });

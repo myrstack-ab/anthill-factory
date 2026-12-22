@@ -34,6 +34,12 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md). Usage is in
   Project commands, local git commands and agents never do.
 - When minting fails the command is not run: functions documented as never throwing (`pushBranch`,
   `openPullRequest`) return exit code −1 with the error as output; the others throw.
+- The controller-only `github` tool (`src/agents/github-tool.ts`) also takes its token from
+  `githubEnv(owner)`: the token goes only into the child process environment (never argv), there is
+  no fallback to the host login (it refuses when no app is registered or installed on the owner),
+  and output is redacted of the token and any `gh*_` token pattern.
+- The PR review gate's approve and squash-merge calls (`approvePullRequest`, `mergePullRequest` in
+  `src/git/github.ts`) receive the token too.
 
 ## Commit identity
 

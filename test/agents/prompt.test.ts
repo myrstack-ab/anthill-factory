@@ -80,7 +80,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -94,6 +94,14 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
       const template = await loadPrompt(step);
       assert.ok(hasPlaceholder(template.prompt));
     });
+
+    if (step === 'controller' || step === 'session') {
+      it(`${step}.md names list_sessions and terminate_session (FAC-5)`, async () => {
+        const template = await loadPrompt(step);
+        assert.match(template.system, /`list_sessions/);
+        assert.match(template.system, /`terminate_session/);
+      });
+    }
 
     it(`${step}.md tells the agent it can abort (spec §2.4)`, async () => {
       const template = await loadPrompt(step);
@@ -117,6 +125,7 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         context: '',
       },
       investigate: { task: taskBlock(TASK) },
+      overseer: { event: dataBlock('failure', '{}'), projects: 'fake', journal: '(in your session)' },
       ideation: {
         clone: '/clone',
         task: taskBlock(TASK),
@@ -231,14 +240,16 @@ describe('system-only prompt files (SURVEY_SPEC.md §2.4)', () => {
 });
 
 describe('follow-up prompt files (EVAL_SPEC.md A4, A5)', () => {
-  it('are plan-followup and implement-followup', () => {
-    assert.deepEqual([...FOLLOWUP_PROMPTS], ['plan-followup', 'implement-followup']);
+  it('are plan-followup, implement-followup and the overseer', () => {
+    assert.deepEqual([...FOLLOWUP_PROMPTS], ['plan-followup', 'implement-followup', 'overseer-compact', 'overseer-journal']);
   });
 
   it('each loads, its system section says it is not sent, and its prompt renders completely', async () => {
     const vars: Record<(typeof FOLLOWUP_PROMPTS)[number], Record<string, string>> = {
       'plan-followup': { previousRound: '1', round: '2', feedback: dataBlock('feedback', 'x'), baseSha: 'abc123', specFile: '/work/plan-draft/spec.md', brief: 'None.' },
       'implement-followup': { from: 'gates', findingsBlock: dataBlock('findings', 'x'), brief: 'None.', readingRule: '' },
+      'overseer-compact': {},
+      'overseer-journal': { journal: dataBlock('journal', 'x'), limit: '2000', half: '1000' },
     };
     for (const name of FOLLOWUP_PROMPTS) {
       const template = await loadPrompt(name);

@@ -538,6 +538,39 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
   }
 
   return {
+    async compact(req) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), options.stepTimeoutMs);
+      let boundary = false;
+      let failure: string | undefined;
+      try {
+        await mkdir(dirname(req.transcriptPath), { recursive: true });
+        const compactOptions: Options = {
+          abortController: controller,
+          tools: [],
+          permissionMode: 'dontAsk',
+          settingSources: [],
+          settings: { promptCacheTtl: options.cacheTtl ?? '5m' },
+          persistSession: true,
+          resume: req.sessionId,
+          systemPrompt: req.system,
+          model: req.model,
+          env: agentEnv(options.env),
+          cwd: req.cwd,
+        };
+        for await (const message of runQuery({ prompt: '/compact', options: compactOptions })) {
+          await appendFile(req.transcriptPath, `${JSON.stringify(message)}\n`, 'utf8');
+          if (message.type === 'system' && message.subtype === 'compact_boundary') boundary = true;
+          if (message.type === 'result' && message.subtype !== 'success') failure = `compaction ended with ${message.subtype}`;
+        }
+      } catch (err) {
+        return { kind: 'unavailable', message: `compaction failed: ${errorMessage(err)}` };
+      } finally {
+        clearTimeout(timer);
+      }
+      if (failure !== undefined) return { kind: 'unavailable', message: failure };
+      return boundary ? { kind: 'ok' } : { kind: 'unavailable', message: 'compaction wrote no compact boundary' };
+    },
     async run<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
       if (req.access !== 'none' && req.cwd === undefined) {
         return { kind: 'error', message: `agent step ${req.step}: ${req.access} access needs a working directory` };

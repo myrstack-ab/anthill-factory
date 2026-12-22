@@ -1,3 +1,4 @@
+import { TASK_OK, TASK_REMOVE, TASK_SUSPEND } from '../../src/channel/buttons.js';
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -87,7 +88,9 @@ describe('GitHub issues import (FAC-35)', () => {
     assert.equal(task.source, `slack:C0PROJECT/${r.opened[0]!.threadTs}/${r.opened[0]!.threadTs}`);
     assert.match(task.description, /Say hello to everyone\./);
     assert.deepEqual(r.jobs, [{ taskId: 'FAC-1', thread: r.opened[0] }]);
-    assert.ok(r.fx.channel.posts.some((p) => p.thread.threadTs === r.opened[0]!.threadTs && /Filed 1 task/.test(p.text)));
+    const prompts = r.fx.channel.posts.filter((p) => p.thread.threadTs === r.opened[0]!.threadTs && /^Filed FAC-1 /.test(p.text));
+    assert.equal(prompts.length, 1);
+    assert.deepEqual(prompts[0]!.buttons?.map((b) => [b.actionId, b.label]), [[TASK_SUSPEND, 'Suspend'], [TASK_REMOVE, 'Remove'], [TASK_OK, 'OK']]);
 
     const second = await r.importer.poll();
     assert.deepEqual(second.imported, []);

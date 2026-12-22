@@ -20,6 +20,8 @@ export interface NotifierOptions {
   channel?: string | undefined;
   /** `SLACK_BOT_TOKEN`; absent or blank → nothing is posted. */
   token?: string | undefined;
+  /** URL prefixes kept clickable in posted text (see `neutraliseSlackText`). */
+  linkPrefixes?: readonly string[];
   fetch?: FetchFn;
   log: (line: string) => void;
 }
@@ -41,7 +43,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
         const response = await fetchFn(POST_MESSAGE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ channel, text: neutraliseSlackText(text), link_names: false, unfurl_links: false, unfurl_media: false }),
+          body: JSON.stringify({ channel, text: neutraliseSlackText(text, options.linkPrefixes ?? []), link_names: false, unfurl_links: false, unfurl_media: false }),
         });
         if (!response.ok) {
           options.log(`notify failed — HTTP ${response.status}`);

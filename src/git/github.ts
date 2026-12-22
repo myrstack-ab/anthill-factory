@@ -274,21 +274,39 @@ const watchItemSchema = z.object({
   isCrossRepository: z.boolean().nullish(),
 });
 
-/** Lists the open pull requests of `repo` with one read-only call of the GitHub CLI. Throws on failure. */
-export async function listOpenPullRequests(
-  repo: string,
-  run: (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult> = (c, o) => execAsApp(c, o, repoOwner(repo)),
-): Promise<WatchedPullRequest[]> {
-  const list = await run(`gh pr list --repo ${quoteArg(repo)} --state open --limit 100 --json ${PULL_REQUEST_WATCH_FIELDS}`, {
-    cwd: process.cwd(),
-    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
-  });
-  if (list.exitCode !== 0) throw new Error(`gh pr list failed (exit ${list.exitCode}): ${list.output.trim().slice(-500)}`);
-  const items = JSON.parse(list.output) as unknown[];
+function parseWatchList(output: string): WatchedPullRequest[] {
+  const items = JSON.parse(output) as unknown[];
   return items.map((raw) => {
     const extra = watchItemSchema.parse(raw);
     return { ...summarizePullRequestStatus(raw), branch: extra.headRefName, headSha: extra.headRefOid, crossRepository: extra.isCrossRepository ?? false };
   });
+}
+
+type WatchListRun = (command: string, options: { cwd: string; timeoutMs: number }) => Promise<ExecResult>;
+
+async function listPullRequestsByState(repo: string, state: 'open' | 'merged', run: WatchListRun): Promise<WatchedPullRequest[]> {
+  const list = await run(`gh pr list --repo ${quoteArg(repo)} --state ${state} --limit 100 --json ${PULL_REQUEST_WATCH_FIELDS}`, {
+    cwd: process.cwd(),
+    timeoutMs: DEFAULT_GIT_TIMEOUT_MS,
+  });
+  if (list.exitCode !== 0) throw new Error(`gh pr list failed (exit ${list.exitCode}): ${list.output.trim().slice(-500)}`);
+  return parseWatchList(list.output);
+}
+
+/** Lists the open pull requests of `repo` with one read-only call of the GitHub CLI. Throws on failure. */
+export async function listOpenPullRequests(
+  repo: string,
+  run: WatchListRun = (c, o) => execAsApp(c, o, repoOwner(repo)),
+): Promise<WatchedPullRequest[]> {
+  return listPullRequestsByState(repo, 'open', run);
+}
+
+/** Lists the 100 most recently merged pull requests of `repo` (FAC-50). Throws on failure. */
+export async function listMergedPullRequests(
+  repo: string,
+  run: WatchListRun = (c, o) => execAsApp(c, o, repoOwner(repo)),
+): Promise<WatchedPullRequest[]> {
+  return listPullRequestsByState(repo, 'merged', run);
 }
 
 // ---- PR review gate (FAC-32) ----

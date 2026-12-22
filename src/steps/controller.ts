@@ -14,6 +14,7 @@ import type { GithubIssue } from '../git/issues.js';
 import { FACTORY_PROJECT, flowsFor, isFactoryProject, requestTypesFor } from '../factory-project.js';
 import { openRunDir } from '../runs/rundir.js';
 import type { PullRequestStatusReader } from '../git/github.js';
+import type { SessionControl } from '../session/manager.js';
 import type { ImportOneResult } from '../intake/github-issues.js';
 import { earlierCode, isRunLive, lastRefusal, lastRunOf, runNumbers } from '../runs/diagnosis.js';
 import type { EarlierCode } from '../runs/diagnosis.js';
@@ -32,7 +33,9 @@ import { existingTasksOf } from './extract.js';
 import { parseTaskSource, taskSource } from './file.js';
 import { archiveFeedbackReport, listFeedbackReports, readFeedbackReport } from '../feedback/report.js';
 import type { StatusReaction } from '../channel/status.js';
+import { threadFromLink } from '../debug/package.js';
 import type { ThreadArtifact } from './read-thread.js';
+import { createGitHubTool, type GitHubToolDeps } from '../agents/github-tool.js';
 
 /**
  * The statuses of a task a controller may change or resume; the others are finished. A task left
@@ -256,12 +259,16 @@ export interface ControllerOptions {
   pullRequestStatus?: PullRequestStatusReader;
   /** Stops the factory watch process; absent outside the watch listener, where `shutdown_factory` refuses. */
   shutdown?: () => Promise<void>;
+  /** Lists and ends interactive sessions; absent outside the Slack listener, where the session tools refuse. */
+  sessions?: SessionControl;
   /** Imports one GitHub issue of the project by number, bypassing the label check (FAC-11); absent outside the Slack listener. */
   importIssue?: (project: string, number: number) => Promise<ImportOneResult>;
   /** Reads one GitHub issue of the project's repository for `read_github_issue`; default `getIssue`. Tests pass a fake. */
   readIssue?: (repo: string, number: number) => Promise<GithubIssue>;
   /** The PR review gate's GitHub port (FAC-32); default the GitHub CLI. Tests pass a fake. */
   prReview?: PrReviewGitHub;
+  /** The controller-only `github` tool's token source and GitHub CLI runner (FAC-51); default the registered GitHub App and the GitHub CLI. Tests pass fakes. */
+  github?: GitHubToolDeps;
 }
 
 /** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
@@ -283,6 +290,9 @@ export function parseIssueRef(raw: string, repo: string): number | { error: stri
   return n >= 1 ? n : { error: `not a GitHub issue: ${raw}` };
 }
 
+/** Why the session tools and the `session` step refuse outside the Slack listener. */
+export const NO_SESSIONS = 'interactive sessions need the Slack listener';
+
 export const SHUTDOWN_QUESTION =
   'Are you sure you want to shut down the factory watch process completely? Click Confirm, or reply "yes" and mention me in this thread. Any other reply cancels.';
 
@@ -302,7 +312,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The thirteen tools of the controller agent: `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`. */
+/** The twenty tools of the controller agent (`buildControllerCall` adds `file_task` and `github`): `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -665,6 +675,57 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const sameThread = (a: { channel: string; threadTs: string }, b: { channel: string; threadTs: string }): boolean =>
+    a.channel === b.channel && a.threadTs === b.threadTs;
+
+  const listSessions = tool(
+    'list_sessions',
+    'Lists the interactive sessions open in the Slack listener for this project: thread (channel and threadTs), model, who started it, last activity, turns, pending messages, whether a turn is running, and which one is your own. It only reads.',
+    {},
+    async () => {
+      if (options.sessions === undefined) return fail(NO_SESSIONS);
+      const open = options.sessions.list().filter((s) => s.project === ctx.project.name);
+      if (open.length === 0) return ok('No interactive sessions are open.');
+      const rows = open.map((s) => ({
+        channel: s.thread.channel,
+        threadTs: s.thread.threadTs,
+        model: s.model,
+        startedBy: s.startedBy,
+        startedAt: s.startedAt,
+        lastActivityAt: s.lastActivityAt,
+        turns: s.turns,
+        pending: s.pending,
+        busy: s.busy,
+        current: sameThread(s.thread, ctx.thread),
+      }));
+      return ok(JSON.stringify(rows, null, 2));
+    },
+  );
+
+  const terminateSession = tool(
+    'terminate_session',
+    'Ends one open interactive session at once: its thread is told and its messages no longer go to the agent. Take channel and threadTs from list_sessions. Not for shutting down the factory or stopping a task run.',
+    { channel: z.string().describe('The session thread channel, from list_sessions.'), threadTs: z.string().describe('The session thread ts, from list_sessions.') },
+    async (args) => {
+      if (options.sessions === undefined) return fail(NO_SESSIONS);
+      const thread = { channel: args.channel.trim(), threadTs: args.threadTs.trim() };
+      if (sameThread(thread, ctx.thread)) return fail('this is the session you are in; set close to true in your answer to end it');
+      const notOpen = `no interactive session is open in ${thread.channel}/${thread.threadTs}; nothing changed`;
+      const found = options.sessions.list().find((s) => s.project === ctx.project.name && sameThread(s.thread, thread));
+      if (found === undefined) return fail(notOpen);
+      let by = session.requestedBy;
+      try {
+        by = (await ctx.channel.userName?.(session.requestedBy)) ?? by;
+      } catch {
+        by = session.requestedBy;
+      }
+      const ended = await options.sessions.terminate(thread, by);
+      if (!ended) return fail(notOpen);
+      return ok(`Interactive session in ${thread.channel}/${thread.threadTs} ended; its thread is told.`);
+    },
+  );
+
+
   const cut = (text: string, max = 8000): string => (text.length > max ? `…${text.slice(-max)}` : text);
   const NAME = /^[a-z0-9-]+$/;
 
@@ -745,6 +806,50 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
+  const readSlackThread = tool(
+    'read_slack_thread',
+    'Reads the messages of a Slack thread of this factory, oldest first, with their authors — for example the thread an overseer post links. Give `link`, or `channel` and `ts`. Read-only.',
+    {
+      channel: z.string().optional().describe('The channel id.'),
+      ts: z.string().optional().describe('The ts of the thread root.'),
+      link: z.string().optional().describe('A Slack thread link.'),
+      limit: z.number().int().positive().optional().describe('How many of the last messages; default 100.'),
+    },
+    async (args: { channel?: string; ts?: string; link?: string; limit?: number }) => {
+      const thread =
+        args.link !== undefined && args.link.trim() !== ''
+          ? threadFromLink(args.link)
+          : args.channel !== undefined && args.ts !== undefined && args.channel.trim() !== '' && args.ts.trim() !== ''
+            ? { channel: args.channel.trim(), threadTs: args.ts.trim() }
+            : undefined;
+      if (thread === undefined) return fail('give a Slack link, or channel and ts');
+      if (!Object.prototype.hasOwnProperty.call(ctx.factory.slack.channels, thread.channel)) return fail(`not a channel of this factory: ${thread.channel}`);
+      try {
+        const messages = await ctx.channel.readThread(thread, { includeOwn: true });
+        const names = new Map<string, string | undefined>();
+        const nameOf = async (id: string): Promise<string | undefined> => {
+          if (names.has(id)) return names.get(id);
+          let value: string | undefined;
+          try {
+            value = (await ctx.channel.userName?.(id)) ?? undefined;
+          } catch {
+            value = undefined;
+          }
+          names.set(id, value);
+          return value;
+        };
+        const out: Record<string, unknown>[] = [];
+        for (const m of messages.slice(-(args.limit ?? 100))) {
+          const name = await nameOf(m.user);
+          out.push({ ts: m.ts, user: m.user, ...(name === undefined ? {} : { name }), text: m.text, ...(m.factory === true ? { factory: true } : {}) });
+        }
+        return ok(cut(JSON.stringify({ channel: thread.channel, threadTs: thread.threadTs, messages: out }, null, 2)));
+      } catch (err) {
+        return fail(`could not read the Slack thread ${thread.channel}/${thread.threadTs}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  );
+
   const readGithubIssue = tool(
     'read_github_issue',
     "Reads one GitHub issue of this project's repository (number, #number, owner/repo#number or URL): title, state, labels, url and body. It imports nothing; use import_github_issue for that. Read-only.",
@@ -794,7 +899,7 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory] as unknown as SdkTool[];
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readSlackThread, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
 }
 
 /**
@@ -830,7 +935,7 @@ export function fileTaskTool(ctx: RunContext, session: ControllerSession, source
   ) as unknown as SdkTool;
 }
 
-/** The controller's agent call: read access to the factory's own directories, its tools, its output schema and the prompt vars. */
+/** The controller's agent call, 21 tools (the nineteen of createControllerTools, file_task, and github, controller only): read access to the factory's own directories, its tools, its output schema and the prompt vars. */
 export async function buildControllerCall(
   ctx: RunContext,
   session: ControllerSession,
@@ -846,7 +951,11 @@ export async function buildControllerCall(
     cwd: join(home, 'runs'),
     readRoots: ['tasks', 'work', 'watch'].map((name) => join(home, name)).filter((dir) => existsSync(dir)),
     maxTurns: CONTROLLER_MAX_TURNS,
-    tools: [...createControllerTools(ctx, session, options), fileTaskTool(ctx, session, input.sourceTs)],
+    tools: [
+      ...createControllerTools(ctx, session, options),
+      fileTaskTool(ctx, session, input.sourceTs),
+      createGitHubTool(ctx.project.repo, (u) => session.updates.push(u), options.github),
+    ],
     schema: controllerSchemaFor(isFactory),
     vars: {
       ...projectVars(ctx.project),
@@ -1027,12 +1136,6 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
 
 export const controllerStep: Step = createControllerStep();
 
-/** The thread message listing the tasks a thread pipeline filed. */
-export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title' | 'after'>[]): string {
-  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}${task.after !== undefined && task.after.length > 0 ? ` — after ${task.after.join(', ')}` : ''}`);
-  return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
-}
-
 /** The thread message for a controller run: the reply, each change, each run started. */
 export function controllerMessage(artifact: ControllerArtifact, current: { channel: string; threadTs: string }): string {
   const lines: string[] = [artifact.reply.trim()];
@@ -1040,7 +1143,6 @@ export function controllerMessage(artifact: ControllerArtifact, current: { chann
   for (const stop of artifact.stops ?? []) {
     lines.push(`- Stopping ${stop.taskId}: its run ends at the current step; it stays blocked until a controller request resumes it`);
   }
-  if ((artifact.filed ?? []).length > 0) lines.push(filedMessage(artifact.filed!.map((f) => ({ id: f.taskId, type: f.type, title: f.title, ...(f.after !== undefined ? { after: f.after } : {}) }))));
   for (const resume of artifact.resumes) {
     lines.push(...resumeLines(resume));
     if (elsewhere(resume, current)) lines.push(`  - Replies will appear in its own thread (${resume.thread.threadTs})`);

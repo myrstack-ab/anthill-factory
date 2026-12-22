@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { approvePullRequest, createPullRequestStatusReader, listOpenPullRequests, mergePullRequest, readPullRequestChanges, summarizePullRequestStatus } from '../../src/git/github.js';
+import { approvePullRequest, createPullRequestStatusReader, listMergedPullRequests, listOpenPullRequests, mergePullRequest, readPullRequestChanges, summarizePullRequestStatus } from '../../src/git/github.js';
 
 const base = { number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN', isDraft: false, mergeStateStatus: 'DIRTY', reviewDecision: '' };
 
@@ -57,6 +57,19 @@ describe('createPullRequestStatusReader (FAC-25)', () => {
     assert.equal(prs[0]!.crossRepository, false);
     assert.equal(prs[0]!.conflicts, true);
     await assert.rejects(() => listOpenPullRequests('o/r', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /pr list failed/);
+  });
+
+  it('listMergedPullRequests lists merged pull requests (FAC-50)', async () => {
+    const commands: string[] = [];
+    const prs = await listMergedPullRequests('o/r', async (command) => {
+      commands.push(command);
+      return { exitCode: 0, output: JSON.stringify([{ ...base, state: 'MERGED', mergeable: 'UNKNOWN', statusCheckRollup: [], headRefName: 'factory/FAC-1-x', headRefOid: 'abc', isCrossRepository: true }]), timedOut: false };
+    });
+    assert.match(commands[0]!, /^gh pr list --repo \S+ --state merged --limit 100 --json [\w,]+$/);
+    assert.equal(prs[0]!.state, 'MERGED');
+    assert.equal(prs[0]!.branch, 'factory/FAC-1-x');
+    assert.equal(prs[0]!.crossRepository, true);
+    await assert.rejects(() => listMergedPullRequests('o/r', async () => ({ exitCode: 1, output: 'boom', timedOut: false })), /pr list failed/);
   });
 
   it('reads a pull request changelist, one JSON object per line (FAC-32)', async () => {

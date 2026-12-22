@@ -7,7 +7,7 @@ import type { TaskStore } from '../tasks/store.js';
 
 /** The first Slack thread link in `text`: `https://<x>.slack.com/archives/<C>/p<digits>`, with `thread_ts` from the query when given. */
 export function threadFromLink(text: string): ThreadRef | undefined {
-  const match = /https:\/\/[\w.-]+\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{7,})([^\s>)|]*)/.exec(text);
+  const match = /https:\/\/(?:[\w.-]+\.)?slack\.com\/archives\/([A-Z0-9]+)\/p(\d{7,})([^\s>)|]*)/.exec(text);
   if (match === null) return undefined;
   const query = /[?&]thread_ts=(\d+\.\d+)/.exec(match[3] ?? '');
   const digits = match[2]!;
