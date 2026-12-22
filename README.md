@@ -447,6 +447,9 @@ task. The request files nothing and does not re-run the thread's other tasks.
 | "FAC-9 again but skip the import screen" | The same, and the agents of the run follow your instruction. |
 | "one-shot FAC-7" | Runs the `one-shot` flow without asking `judge`: no plan, mock-ups or sign-off. |
 | "run FAC-6 through the solution workflow" | Runs the `solution` flow from the plan, without asking `judge`. |
+| Click **Suspend** on the task's prompt | Every filed task is announced by a message with three buttons. Suspend cancels a queued run, stops a running one and leaves the task `blocked` until you ask the controller to resume it. |
+| Click **Remove** on the prompt | Does the same, then discards the task (not while it has an open pull request). |
+| Click **OK** on the prompt | Hides the buttons; nothing else changes. |
 | "import issue #12" | Imports that GitHub issue of the project as a task (own thread, dispatched, labelled and commented) even without the auto-import label. Needs `github-issues` enabled. |
 | "force it", "force FAC-12" | Builds a task `judge` turned down. |
 | "run FAC-12 again from the plan step" | Makes the plan, mock-ups and sign-offs again; the old ones are kept as `<slot>.previous.md`. |

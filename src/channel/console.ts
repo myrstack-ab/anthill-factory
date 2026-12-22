@@ -1,13 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
-import type { Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
+import type { Button, Channel, ChannelFile, ThreadMessage, ThreadRef } from './channel.js';
 import { PRESENCE_REACTION, STATUS_REACTIONS, type StatusReaction } from './status.js';
 
 const threadFileSchema = z.array(z.object({ ts: z.string(), user: z.string(), text: z.string() }));
 
 export interface ConsoleChannel extends Channel {
   /** Every `post`, in order. */
-  posts: { thread: ThreadRef; text: string }[];
+  posts: { thread: ThreadRef; text: string; buttons?: readonly Button[] }[];
   /** Every `postFiles`, in order. */
   filePosts: { thread: ThreadRef; text: string; files: ChannelFile[] }[];
   /** Every `setStatus`, in order. */
@@ -57,8 +57,8 @@ export function createConsoleChannel(
       }
       return parsed.data;
     },
-    async post(thread, text) {
-      channel.posts.push({ thread, text });
+    async post(thread, text, options) {
+      channel.posts.push({ thread, text, ...(options?.buttons !== undefined ? { buttons: options.buttons } : {}) });
       out(`[post ${thread.channel}/${thread.threadTs}] ${text}`);
       return { ts: nextTs() };
     },

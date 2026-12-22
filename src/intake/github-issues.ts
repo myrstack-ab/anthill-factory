@@ -3,7 +3,8 @@ import type { ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { GithubIssue } from '../git/issues.js';
 import { SUBMITTED_LABEL } from '../git/issues.js';
-import { filedMessage, startTask } from '../pipeline/thread.js';
+import { postFiledPrompt } from '../pipeline/filed-prompt.js';
+import { startTask } from '../pipeline/thread.js';
 import { taskSource } from '../steps/file.js';
 import type { TaskStore } from '../tasks/store.js';
 import type { Timers } from '../watch/supervisor.js';
@@ -118,7 +119,7 @@ export function createIssueImporter(deps: IssueImporterDeps): IssueImporter {
       taskId = task.id;
       known.set(ref, taskId);
       await tasks.appendLog(taskId, `filed from GitHub issue ${ref}`);
-      await channel.post(thread, filedMessage([task])).catch((err: unknown) => errors.push(`post: ${errorText(err)}`));
+      await postFiledPrompt(channel, thread, task).catch((err: unknown) => errors.push(`post: ${errorText(err)}`));
     } catch (err) {
       log(`file ${ref}: ${errorText(err)}`);
       return { kind: 'failed', error: `file ${ref}: ${errorText(err)}` };

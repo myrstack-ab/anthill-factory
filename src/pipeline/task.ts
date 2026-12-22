@@ -320,10 +320,15 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     });
   }
   let flow: FlowName | undefined;
+  let stored: TaskStatus | undefined;
   await attempt('read flow', async () => {
-    flow = (await tasks.read(taskId)).flow;
+    const read = await tasks.read(taskId);
+    flow = read.flow;
+    stored = read.status;
   });
-  const status = exitStatus(ending, pr, flow);
+  // A run stopped after the Remove button keeps the task discarded (FAC-54).
+  const removed = ending.kind === 'stopped' && ending.status === 'blocked' && stored === 'discarded';
+  const status = removed ? 'discarded' : exitStatus(ending, pr, flow);
 
   if (run !== undefined) await attempt('write ending', () => run.write('ending', ending));
   await attempt('set status', () => tasks.update(taskId, { status }));
@@ -355,7 +360,7 @@ async function exitRoutine(input: ExitInput): Promise<{ status: TaskStatus; erro
     await attempt('keep unfinished work', () => commitAll(path, `${taskId}: unfinished work${run !== undefined ? ` of run ${run.n}` : ''}`));
   }
   // A stop that came too late leaves no marker behind (FAC-28).
-  if (!(ending.kind === 'stopped' && ending.status === 'blocked')) await attempt('clear stop marker', () => clearStopMarker(home, taskId));
+  if (removed || !(ending.kind === 'stopped' && ending.status === 'blocked')) await attempt('clear stop marker', () => clearStopMarker(home, taskId));
   const paths = new Set<string>();
   if (input.workspacePath !== undefined) paths.add(input.workspacePath);
   if (run !== undefined) {

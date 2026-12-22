@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { callAgent, dataBlock, loadPrompt, oneLine, renderTemplate } from '../agents/prompt.js';
 import type { JobFailedEvent } from '../bus.js';
 import type { Channel } from '../channel/channel.js';
+import { postFiledPrompt } from '../pipeline/filed-prompt.js';
 import { overseerSettings, stepModel } from '../config.js';
 import type { FactoryConfig } from '../config.js';
 import type { PullRequestStatusReader } from '../git/github.js';
@@ -171,7 +172,8 @@ export function createOverseer(deps: OverseerDeps): Overseer {
         }
         const task = await context.tasks.create({ title: fix.title, type: fix.type, project: fix.project, source, description: fix.description });
         await context.tasks.appendLog(task.id, 'filed by the overseer');
-        lines.push(`Filed ${task.id}: ${task.title} (project ${fix.project}). It is not started.`);
+        lines.push(`Fix filed as ${task.id} (not started).`);
+        await postFiledPrompt(deps.channel, event.thread, task);
       });
     } else if (action === 'ask') {
       lines.push(out.question ?? 'I am not sure this should be fixed. Should I look further?');

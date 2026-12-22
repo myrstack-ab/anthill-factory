@@ -195,7 +195,10 @@ describe('controller — composite request (FAC-14)', () => {
       assert.equal((await fx.tasks.read(first!.taskId)).source, `slack:${THREAD.channel}/${THREAD.threadTs}/${TS2}`);
       const posts = postTexts(fx).filter((t) => t.includes('Filed two, stopped one'));
       assert.equal(posts.length, 1);
-      assert.ok(posts[0]!.includes(first!.taskId) && posts[0]!.includes('Second'));
+      const prompts = fx.channel.posts.filter((p) => p.buttons !== undefined);
+      assert.ok(prompts.some((p) => p.text.startsWith(`Filed ${first!.taskId} `)));
+      assert.ok(prompts.some((p) => p.text.startsWith(`Filed ${second!.taskId} `) && p.text.includes('Second')));
+      assert.ok(prompts.every((p) => p.buttons!.map((b) => b.label).join() === 'Suspend,Remove,OK'));
     } finally {
       activeTasks.delete(busy.id);
     }

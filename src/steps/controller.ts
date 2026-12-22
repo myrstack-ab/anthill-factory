@@ -1136,12 +1136,6 @@ export function createControllerStep(options: ControllerOptions = {}): Step {
 
 export const controllerStep: Step = createControllerStep();
 
-/** The thread message listing the tasks a thread pipeline filed. */
-export function filedMessage(tasks: readonly Pick<Task, 'id' | 'type' | 'title' | 'after'>[]): string {
-  const lines = tasks.map((task) => `- ${task.id} (${task.type}): ${task.title}${task.after !== undefined && task.after.length > 0 ? ` — after ${task.after.join(', ')}` : ''}`);
-  return `Filed ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}:\n${lines.join('\n')}`;
-}
-
 /** The thread message for a controller run: the reply, each change, each run started. */
 export function controllerMessage(artifact: ControllerArtifact, current: { channel: string; threadTs: string }): string {
   const lines: string[] = [artifact.reply.trim()];
@@ -1149,7 +1143,6 @@ export function controllerMessage(artifact: ControllerArtifact, current: { chann
   for (const stop of artifact.stops ?? []) {
     lines.push(`- Stopping ${stop.taskId}: its run ends at the current step; it stays blocked until a controller request resumes it`);
   }
-  if ((artifact.filed ?? []).length > 0) lines.push(filedMessage(artifact.filed!.map((f) => ({ id: f.taskId, type: f.type, title: f.title, ...(f.after !== undefined ? { after: f.after } : {}) }))));
   for (const resume of artifact.resumes) {
     lines.push(...resumeLines(resume));
     if (elsewhere(resume, current)) lines.push(`  - Replies will appear in its own thread (${resume.thread.threadTs})`);

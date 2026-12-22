@@ -6,7 +6,8 @@ import { join } from 'node:path';
 
 import type { ThreadMessage } from '../../src/channel/channel.js';
 import type { TaskPipeline } from '../../src/pipeline/task.js';
-import { createThreadPipeline, filedMessage, fullMessage, retryMessage, threadEndingMessage, threadReaction, threadSteps } from '../../src/pipeline/thread.js';
+import { filedPromptText } from '../../src/pipeline/filed-prompt.js';
+import { createThreadPipeline, fullMessage, retryMessage, threadEndingMessage, threadReaction, threadSteps } from '../../src/pipeline/thread.js';
 import type { ThreadPipeline } from '../../src/pipeline/thread.js';
 import type { RequestsArtifact } from '../../src/steps/extract.js';
 import { repoPath, worktreePath } from '../../src/git/workspace.js';
@@ -259,12 +260,15 @@ describe('thread pipeline — filing (spec §4.2 file, §5)', () => {
     const { fx, agents, pipeline } = await filingRig('thread-file', TWO_MESSAGES);
     agents.queue('extract', extracted(request(TS1), README_REQUEST));
     await pipeline.run(THREAD);
-    assert.equal(fx.channel.posts.length, 1);
-    const post = at(fx.channel.posts, 0);
-    assert.deepEqual(post.thread, THREAD);
-    for (const part of ['FAC-1', DEFAULT_TITLE, 'FAC-2', 'Mention the greeting in the README']) {
-      assert.ok(post.text.includes(part), `${part} in: ${post.text}`);
-    }
+    assert.equal(fx.channel.posts.length, 2);
+    const wanted = [['FAC-1', DEFAULT_TITLE], ['FAC-2', 'Mention the greeting in the README']] as const;
+    wanted.forEach(([id, title], i) => {
+      const post = at(fx.channel.posts, i);
+      assert.deepEqual(post.thread, THREAD);
+      assert.ok(post.text.includes(id) && post.text.includes(title), post.text);
+      assert.deepEqual(post.buttons?.map((b) => b.label), ['Suspend', 'Remove', 'OK']);
+      assert.ok(post.buttons?.every((b) => b.value === JSON.stringify({ task: id })));
+    });
   });
 
   it('runs one task pipeline per filed task, in filing order, on the same thread', async () => {
@@ -391,7 +395,7 @@ describe('thread pipeline — a later mention in the same thread (spec §3, §4.
     await pipeline.run(THREAD);
     await writeThread(fx, THREE_MESSAGES);
     await pipeline.run(THREAD, { runTs: TS3 });
-    const note = at(fx.channel.posts, 1).text;
+    const note = at(fx.channel.posts, 2).text;
     assert.ok(note.includes('FAC-3'), note);
     assert.ok(!note.includes('FAC-1'), note);
     assert.ok(!note.includes('FAC-2'), note);
@@ -606,10 +610,11 @@ describe('both pipelines end to end — two tasks from one thread (spec §4.2, �
 
     // The thread hears about the filing first, then about each task in order.
     const posts = postTexts(fx);
-    assert.equal(posts.length, 3, posts.join('\n---\n'));
-    assert.ok(at(posts, 0).includes('FAC-1') && at(posts, 0).includes('FAC-2'));
-    assert.ok(at(posts, 1).includes('FAC-1') && !at(posts, 1).includes('FAC-2'));
-    assert.ok(at(posts, 2).includes('FAC-2') && at(posts, 2).includes('It is unclear what the README should say.'));
+    assert.equal(posts.length, 4, posts.join('\n---\n'));
+    assert.ok(at(posts, 0).includes('FAC-1') && !at(posts, 0).includes('FAC-2'));
+    assert.ok(at(posts, 1).includes('FAC-2') && !at(posts, 1).includes('FAC-1'));
+    assert.ok(at(posts, 2).includes('FAC-1') && !at(posts, 2).includes('FAC-2'));
+    assert.ok(at(posts, 3).includes('FAC-2') && at(posts, 3).includes('It is unclear what the README should say.'));
 
     assert.equal((await fx.tasks.read('FAC-2')).status, 'triaged');
     assert.equal((await fx.tasks.read('FAC-2')).auto, false);
@@ -678,7 +683,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     rig.agents.queue('extract', extracted(request(TS1), README_REQUEST));
     const first = await rig.pipeline.run(THREAD);
     assert.deepEqual(first.filed, ['FAC-1', 'FAC-2']);
-    assert.equal(rig.fx.channel.posts.length, 1, 'the first mention posts the filed tasks');
+    assert.equal(rig.fx.channel.posts.length, 2, 'the first mention posts a prompt per filed task');
     for (const id of ['FAC-1', 'FAC-2'] as const) {
       const status = statuses[id];
       if (status !== undefined) await rig.fx.tasks.update(id, { status });
@@ -688,7 +693,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
 
   /** The texts posted after the first mention's one post. */
   function laterPosts(fx: Fixture): string[] {
-    return postTexts(fx).slice(1);
+    return postTexts(fx).slice(2);
   }
 
   it('a blocked task and no new request: the run completes and the blocked task runs again', async () => {
@@ -720,7 +725,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     assert.ok(!note.includes('FAC-2'), note);
     assert.doesNotMatch(note, /no new requests/i);
     assert.doesNotMatch(note, /filed/i);
-    assert.deepEqual(at(fx.channel.posts, 1).thread, THREAD);
+    assert.deepEqual(at(fx.channel.posts, 2).thread, THREAD);
   });
 
   it('the filed artifact lists the blocked task under retry, beside the skipped requests', async () => {
@@ -760,7 +765,7 @@ describe('thread pipeline — a later mention starts a new run of the thread\'s 
     // The filed tasks are posted first, then the retried ones.
     const posts = laterPosts(fx);
     assert.equal(posts.length, 2, posts.join('\n---\n'));
-    assert.equal(at(posts, 0), 'Filed 1 task:\n- FAC-3 (feature): greet() accepts a name');
+    assert.equal(at(posts, 0), filedPromptText({ id: 'FAC-3', type: 'feature', title: 'greet() accepts a name' }));
     assert.equal(at(posts, 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
   });
 
@@ -917,8 +922,8 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     );
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-2']);
     assert.equal((await fx.tasks.list()).length, 2, 'no task is filed for a request that has one');
-    assert.deepEqual(postTexts(fx).slice(1), ['Retrying 1 task:\n- FAC-2 (feature): Mention the greeting in the README']);
-    assert.doesNotMatch(postTexts(fx).slice(1).join('\n'), /no new requests/i);
+    assert.deepEqual(postTexts(fx).slice(2), ['Retrying 1 task:\n- FAC-2 (feature): Mention the greeting in the README']);
+    assert.doesNotMatch(postTexts(fx).slice(2).join('\n'), /no new requests/i);
   });
 
   it('alongside a blocked task: both run again, in id order, and the filed artifact lists both under retry', async () => {
@@ -932,7 +937,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     assert.equal(second.ending.kind, 'completed', JSON.stringify(second.ending));
     assert.deepEqual(second.retried, ['FAC-1', 'FAC-2']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1', 'FAC-2']);
-    assert.deepEqual(postTexts(fx).slice(1), [
+    assert.deepEqual(postTexts(fx).slice(2), [
       `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`,
     ]);
     const filed = await (await openRunDir(second.runDir ?? '')).read<FiledArtifact>('filed');
@@ -949,8 +954,8 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     assert.deepEqual(second.filed, ['FAC-3']);
     assert.deepEqual(second.retried, ['FAC-1']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-3', 'FAC-1']);
-    assert.deepEqual(postTexts(fx).slice(1), [
-      'Filed 1 task:\n- FAC-3 (feature): greet() accepts a name',
+    assert.deepEqual(postTexts(fx).slice(2), [
+      filedPromptText({ id: 'FAC-3', type: 'feature', title: 'greet() accepts a name' }),
       `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`,
     ]);
   });
@@ -973,7 +978,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
         assert.equal(task.status, status, id);
         assert.equal(task.auto, true, id);
       }
-      const posts = postTexts(fx).slice(1);
+      const posts = postTexts(fx).slice(2);
       assert.equal(posts.length, 1, posts.join('\n---\n'));
       assert.match(at(posts, 0), /no new requests/i);
     });
@@ -1008,7 +1013,7 @@ describe('thread pipeline — a later mention also re-runs the thread\'s triaged
     assert.deepEqual(second.filed, []);
     assert.deepEqual(second.retried, ['FAC-1']);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2', 'FAC-1']);
-    const posts = postTexts(fx).slice(1);
+    const posts = postTexts(fx).slice(2);
     assert.deepEqual(posts, [`Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`]);
     assert.doesNotMatch(posts.join('\n'), /nothing to act on/i);
   });
@@ -1095,12 +1100,11 @@ describe('blocked tasks of a thread — parseTaskSource, blockedTasksOf, the thr
     assert.deepEqual(blockedTasksOf([], THREAD), []);
   });
 
-  it('retryMessage names each task with its id, type and title, whatever made it run again; filedMessage likewise', () => {
+  it('retryMessage names each task with its id, type and title, whatever made it run again', () => {
     const one = [{ id: 'FAC-7', type: 'bug' as const, title: 'Fix the greeting' }];
     const two = [...one, { id: 'FAC-9', type: 'feature' as const, title: 'Add a farewell' }];
     assert.equal(retryMessage(one), 'Retrying 1 task:\n- FAC-7 (bug): Fix the greeting');
     assert.equal(retryMessage(two), 'Retrying 2 tasks:\n- FAC-7 (bug): Fix the greeting\n- FAC-9 (feature): Add a farewell');
-    assert.equal(filedMessage(one), 'Filed 1 task:\n- FAC-7 (bug): Fix the greeting');
   });
 });
 
@@ -1300,7 +1304,7 @@ describe('both pipelines end to end — a later mention re-runs the thread\'s bl
 
     const posts = postTexts(fx).slice(2);
     assert.equal(posts.length, 4, posts.join('\n---\n'));
-    assert.equal(at(posts, 0), 'Filed 1 task:\n- FAC-2 (feature): Mention the greeting in the README');
+    assert.equal(at(posts, 0), filedPromptText({ id: 'FAC-2', type: 'feature', title: 'Mention the greeting in the README' }));
     assert.equal(at(posts, 1), `Retrying 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`);
     assert.ok(at(posts, 2).includes('FAC-2') && at(posts, 2).includes('It is unclear what the README should say.'), at(posts, 2));
     assert.ok(at(posts, 3).includes('FAC-1') && /dry run/i.test(at(posts, 3)), at(posts, 3));
@@ -1391,7 +1395,7 @@ describe('both pipelines end to end — a later mention re-runs a triaged auto: 
     const declined = await fx.tasks.read('FAC-2');
     assert.equal(declined.status, 'triaged');
     assert.equal(declined.auto, false);
-    assert.equal(fx.channel.posts.length, 3, 'the filed note, the abort of FAC-1, the reason for FAC-2');
+    assert.equal(fx.channel.posts.length, 4, 'the two filed prompts, the abort of FAC-1, the reason for FAC-2');
 
     // Somebody answers in the thread, then mentions the bot again. The answer is no new request.
     await writeThread(fx, [...TWO_MESSAGES, ANSWER]);
@@ -1468,7 +1472,7 @@ describe('both pipelines end to end — a later mention re-runs a triaged auto: 
     assert.ok(existsSync(join(fx.home, 'runs', 'FAC-1', '2', 'report.md')));
 
     // The thread: one retry note naming both, then the outcome of each run 2. The reason is posted again.
-    const posts = postTexts(fx).slice(3);
+    const posts = postTexts(fx).slice(4);
     assert.equal(posts.length, 3, posts.join('\n---\n'));
     assert.equal(at(posts, 0), `Retrying 2 tasks:\n- FAC-1 (tweak): ${DEFAULT_TITLE}\n- FAC-2 (feature): Mention the greeting in the README`);
     assert.ok(at(posts, 1).includes('FAC-1') && /dry run/i.test(at(posts, 1)), at(posts, 1));
@@ -1540,7 +1544,7 @@ describe('both pipelines end to end — a later mention resumes a waiting task a
     assert.equal((await fx.tasks.read('FAC-1')).status, 'waiting');
     assert.deepEqual(calls, ['before', 'sign-off']);
     assert.deepEqual(await readSuspended(createWorkDir(fx.home, 'FAC-1')), { step: 'sign-off', waitingFor: 'approval of the plan', postedAt: TS2 });
-    assert.deepEqual(postTexts(fx), [`Filed 1 task:\n- FAC-1 (tweak): ${DEFAULT_TITLE}`]);
+    assert.deepEqual(postTexts(fx), [filedPromptText({ id: 'FAC-1', type: 'tweak', title: DEFAULT_TITLE })]);
   });
 
   it('a later mention re-runs the waiting task as run 2, starting at sign-off; suspended.json is gone afterwards', async () => {
@@ -1667,7 +1671,7 @@ describe('thread pipeline — a debug request (FACTORY_DEBUG_SPEC.md §5)', () =
     const posts = postTexts(fx);
     assert.equal(posts.length, 2);
     assert.ok(at(posts, 0).startsWith("Status: diagnosis found; fix proposed as FAC-1, just filed — queued to run now; the judge decides whether it needs a person's approval (I'll say so in this thread if it does), unless a later message in this thread says otherwise.\n\nDiagnosis: DIAGNOSIS-MARKER-4"));
-    assert.equal(at(posts, 1), filedMessage([{ id: 'FAC-1', type: 'bug', title: fix.title }]));
+    assert.equal(at(posts, 1), filedPromptText({ id: 'FAC-1', type: 'bug', title: fix.title }));
   });
 
   it('without a fix nothing else is posted or started, not even a blocked task of the thread', async () => {
@@ -1764,7 +1768,7 @@ describe('several tasks in one thread (FAC-30)', () => {
     const second = await pipeline.run(THREAD, { runTs: TS3 });
     assert.deepEqual(second.retried, []);
     assert.deepEqual(taskPipeline.ran, ['FAC-1', 'FAC-2']);
-    const posts = postTexts(fx).slice(1);
+    const posts = postTexts(fx).slice(2);
     assert.equal(posts.length, 1, posts.join('\n---\n'));
     assert.match(at(posts, 0), /FAC-1: Greet the whole world/);
     assert.match(at(posts, 0), /FAC-2: Mention the greeting in the README/);
@@ -1815,8 +1819,8 @@ describe('several tasks in one thread (FAC-30)', () => {
       assert.deepEqual(taskPipeline.ran, ['FAC-1']);
       assert.equal((await fx.tasks.read('FAC-2')).status, 'blocked');
       const posts = postTexts(fx);
-      assert.match(at(posts, 0), /FAC-2 \(feature\): Mention the greeting in the README — after FAC-1/);
-      assert.match(at(posts, 1), /FAC-2 waits for FAC-1 \(new\)/);
+      assert.match(at(posts, 1), /FAC-2 \(feature\): Mention the greeting in the README — after FAC-1/);
+      assert.match(at(posts, 2), /FAC-2 waits for FAC-1 \(new\)/);
     });
 
     it('a plain mention keeps it held while the first task is unfinished', async () => {

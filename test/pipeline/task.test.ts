@@ -28,6 +28,7 @@ import { reportStep } from '../../src/steps/report.js';
 import { writeSignOffClick } from '../../src/steps/sign-off.js';
 import { FLOWS, flowLimits } from '../../src/types.js';
 import type { FlowName, RunContext, RunEnding, Step, StepResult, Task } from '../../src/types.js';
+import { isStopped, writeStopMarker } from '../../src/runs/stop.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   countingCommand,
@@ -1213,6 +1214,31 @@ describe('ending: suspended (spec §4.1, §10; ROUTE_SPEC §7)', () => {
     assert.deepEqual(fx.channel.statuses.map((s) => s.status), ['working', 'waiting']);
     await pipeline.run(task.id, THREAD);
     assert.deepEqual(fx.channel.statuses.map((s) => s.status), ['working', 'waiting', 'working', 'waiting']);
+  });
+
+  it('a run stopped after the Remove button ends discarded and leaves no stop marker (FAC-54)', async () => {
+    const fx = await fixture('task-removed-mid-run');
+    const task = await fx.tasks.create({ title: DEFAULT_TITLE, type: 'tweak', project: 'fake', source: `slack:C0123ABCD/${TS1}/${TS1}`, description: DEFAULT_DESCRIPTION });
+    await fx.tasks.setAcceptance(task.id, DEFAULT_CRITERIA);
+    const removeClicked: Step = {
+      name: 'judge',
+      async run() {
+        await writeStopMarker(fx.home, task.id, { requestedBy: 'U2', request: 'Remove button', at: '2026-01-01T00:00:00Z' });
+        await fx.tasks.update(task.id, { status: 'discarded' });
+        return { kind: 'continue' };
+      },
+    };
+    const never: Step = {
+      name: 'plan',
+      async run() {
+        throw new Error('must not run');
+      },
+    };
+    const result = await createTaskPipeline(pipelineDeps(fx, scriptedAgents()), [removeClicked, never]).run(task.id, THREAD);
+    assert.equal(result.ending.kind, 'stopped');
+    assert.equal(result.status, 'discarded');
+    assert.equal((await fx.tasks.read(task.id)).status, 'discarded');
+    assert.equal(isStopped(fx.home, task.id), false);
   });
 
   it('a step that throws leaves :bug:; a failing reaction call lands in exitErrors and changes no status (FAC-36)', async () => {

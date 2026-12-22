@@ -1,9 +1,10 @@
-import { PLAN_ABANDON, PLAN_GO, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM, parsePlanValue } from '../channel/buttons.js';
+import { PLAN_ABANDON, PLAN_GO, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM, TASK_OK, TASK_REMOVE, TASK_SUSPEND, parsePlanValue } from '../channel/buttons.js';
 import type { ButtonClick } from '../channel/slack.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import { requesterOf, writeSignOffClick } from '../steps/sign-off.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
 import { createWorkDir, readSuspended } from '../work/workdir.js';
+import { handleFiledClick } from './filed-prompt.js';
 import { fullMessage } from './thread.js';
 import { SHUTDOWN_MESSAGE } from './shutdown.js';
 import { tasksOf } from './task.js';
@@ -17,6 +18,8 @@ export interface ButtonOptions {
   dispatchState?: () => { ongoing: number; concurrency: number; pending: number };
   /** The task pipeline to run inline when there is no `dispatch`. */
   taskPipeline?: TaskPipeline;
+  /** Drops a queued or waiting dispatcher job of a task; true when there was one. */
+  cancel?: (taskId: string) => boolean;
 }
 
 const mention = (user: string): string => `<@${user}>`;
@@ -56,6 +59,10 @@ export async function handleButton(deps: PipelineDeps, click: ButtonClick, optio
     await update(`${task.id}: ${go ? 'Go — approved' : 'Abandon — closed'} by ${mention(click.user)}`);
     await startTask(deps, task.id, click, options);
     return 'applied';
+  }
+
+  if (click.actionId === TASK_SUSPEND || click.actionId === TASK_REMOVE || click.actionId === TASK_OK) {
+    return handleFiledClick({ home, tasks: tasksOf(deps), channel: deps.channel, ...(options.cancel !== undefined ? { cancel: options.cancel } : {}) }, click);
   }
 
   if (click.actionId === SHUTDOWN_CONFIRM || click.actionId === SHUTDOWN_CANCEL) {
