@@ -329,7 +329,7 @@ running") is handled in one mention and answered in one reply. It only records t
 picks the tasks up from its regular work queue. Work then runs as before: filed tasks go through filing,
 judge, plan, implement and the rest. A question about the project goes on to the investigate step: the bot answers in the thread, with
 no judge and no task filed. A sign-off answer or feedback in a task's own thread goes on to the
-extract and file steps. When the controller fails, the run stops with a message in the thread.
+extract and file steps, which file only requests made in the triggering message. When the controller fails, the run stops with a message in the thread.
 
 A third flow, `investigate` (judge, then one step), answers a question about the project. Mention the
 bot with a question such as "How big is the button and when does the user see it?" (not "Can we make

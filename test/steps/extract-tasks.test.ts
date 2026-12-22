@@ -99,3 +99,35 @@ describe('extract — the order between requests (FAC-30)', () => {
     assert.deepEqual(requests.map((r) => [r.title, r.after]), [['A', undefined], ['C', [0]], ['D', [1]]]);
   });
 });
+
+describe('extract — a controller-routed run files only the triggering message (FAC-53)', () => {
+  async function runWith(label: string, extra: Partial<RunContext>, ...requests: ReturnType<typeof request>[]) {
+    const run = await createThreadRunDir(fx.home, label);
+    const messages = [TS1, TS2].map((ts) => ({ ts, user: 'U1', text: 'm' }));
+    await run.write('thread', { channel: THREAD.channel, threadTs: THREAD.threadTs, messages } satisfies ThreadArtifact);
+    const agents = scriptedAgents().queue('extract', extracted(...requests));
+    const ctx: RunContext = { factory: factoryConfig(fx), project: fakeProject(), channel: fx.channel, thread: { ...THREAD }, tasks: fx.tasks, agents, run, rewinds: 0, ...extra };
+    const result = await extractStep.run(ctx);
+    return { result, artifact: await run.read<RequestsArtifact>('requests') };
+  }
+
+  it('keeps only the mention\'s request and drops the older one', async () => {
+    const { result, artifact } = await runWith('fac53-a', { mentionTs: TS2 }, request(TS1, { title: 'A' }), request(TS2, { title: 'B' }));
+    assert.equal(result.kind, 'continue');
+    assert.deepEqual(artifact.requests.map((r) => r.title), ['B']);
+    assert.deepEqual(artifact.dropped.map((r) => r.title), ['A']);
+  });
+
+  it('stops with nothing to act on when only older requests are listed', async () => {
+    const { result, artifact } = await runWith('fac53-b', { mentionTs: TS2 }, request(TS1, { title: 'A' }));
+    assert.deepEqual(result, { kind: 'stop', reason: 'nothing to act on' });
+    assert.equal(artifact.dropped.length, 1);
+  });
+
+  it('keeps both with a trigger-rule workflow or without a mention ts', async () => {
+    const rule = await runWith('fac53-c', { mentionTs: TS2, workflow: 'change' }, request(TS1, { title: 'A' }), request(TS2, { title: 'B' }));
+    assert.deepEqual(rule.artifact.requests.map((r) => r.title), ['A', 'B']);
+    const none = await runWith('fac53-d', {}, request(TS1, { title: 'A' }), request(TS2, { title: 'B' }));
+    assert.deepEqual(none.artifact.requests.map((r) => r.title), ['A', 'B']);
+  });
+});
