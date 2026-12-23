@@ -1,6 +1,8 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk';
-import { createControllerTools } from '../steps/controller.js';
+import { createControllerTools, fileTaskTool } from '../steps/controller.js';
 import type { ControllerOptions, ControllerSession } from '../steps/controller.js';
+import { createSessionGitHubTools } from './github.js';
+import type { SessionGitHubDeps } from './github.js';
 import type { SessionControl } from './manager.js';
 import type { PullRequestStatusReader } from '../git/github.js';
 import type { RunContext, SdkTool } from '../types.js';
@@ -13,10 +15,13 @@ export interface SessionToolOptions {
   pullRequestStatus?: PullRequestStatusReader;
   /** Asks the watch for an update check now; resolves false when there is no watch. */
   requestUpdate?: () => Promise<boolean>;
+  /** The session's checkout, where `push_branch` runs. */
+  cwd?: string;
+  github?: SessionGitHubDeps;
 }
 
-/** The session agent's factory tools: the controller's task, run, log, issue, import, review and shutdown tools plus `list_sessions` and `terminate_session` (not `file_task`), plus `request_update`. */
-export function createSessionTools(ctx: RunContext, session: ControllerSession, options: SessionToolOptions = {}): SdkTool[] {
+/** The session agent's factory tools: the controller's task, run, log, issue, import and shutdown tools (not `review_pull_request`: a session cannot merge) plus `list_sessions`, `terminate_session`, `file_task`, `push_branch`, `open_pull_request` and `request_update`. */
+export function createSessionTools(ctx: RunContext, session: ControllerSession, sourceTs: string, options: SessionToolOptions = {}): SdkTool[] {
   const controller = createControllerTools(ctx, session, {
     ...(options.sessions !== undefined ? { sessions: options.sessions } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
@@ -38,5 +43,6 @@ export function createSessionTools(ctx: RunContext, session: ControllerSession, 
       return { content: [{ type: 'text' as const, text: 'The update check is requested. If an update applies, the listener restarts and this session resumes afterwards.' }] };
     },
   );
-  return [...controller, requestUpdate] as unknown as SdkTool[];
+  const noMerge = controller.filter((t) => (t as { name: string }).name !== 'review_pull_request');
+  return [...noMerge, fileTaskTool(ctx, session, sourceTs), ...createSessionGitHubTools(ctx, session, options.cwd, options.github), requestUpdate] as unknown as SdkTool[];
 }

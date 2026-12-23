@@ -182,4 +182,8 @@ describe('agentEnv', () => {
     });
     assert.deepEqual(env, { PATH: '/bin' });
   });
+
+  it('also drops lower-case and GITHUB_TOKEN variants', () => {
+    assert.deepEqual(agentEnv({ PATH: '/bin', gh_token: 't', GITHUB_TOKEN: 't', github_app_id: '1' }), { PATH: '/bin' });
+  });
 });

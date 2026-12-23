@@ -974,3 +974,40 @@ describe('compact (FAC-47)', () => {
     assert.equal((await boom.compact?.(compactRequest()))?.kind, 'unavailable');
   });
 });
+
+describe('shell guard for every step (FAC-62)', () => {
+  it('refuses the GitHub CLI, push and remote without gitReadOnly', () => {
+    for (const command of ['gh pr list', 'gh pr create --title x', 'git push origin x', 'git remote -v']) {
+      assert.notEqual(deniedToolCall(CWD, 'Bash', { command }), undefined, command);
+    }
+  });
+
+  it('the session guard refuses every shell merge route', async () => {
+    const hook = createGuardHook(CWD, [CWD]);
+    for (const command of [
+      'gh pr merge 12',
+      'gh pr merge 12 --auto',
+      'gh api -X PUT repos/o/n/pulls/12/merge',
+      "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}){clientMutationId}}'",
+      'git push origin HEAD:main',
+    ]) {
+      const out = await hook(
+        { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, tool_use_id: 't1', session_id: 's', transcript_path: 'x', cwd: CWD } as HookInput,
+        't1',
+        { signal: new AbortController().signal },
+      );
+      assert.equal((out as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision, 'deny', command);
+    }
+  });
+
+  it('the SDK env has no GitHub tokens or App variables, for a write step and a session', async () => {
+    const base = { PATH: '/bin', GH_TOKEN: 't', GITHUB_TOKEN: 't', GITHUB_APP_ID: '1', GIT_CONFIG_COUNT: '1' };
+    for (const step of ['implement', 'session'] as const) {
+      const fake = fakeQuery();
+      await createSdkAgentRunner({ stepTimeoutMs: 60_000, query: fake.query, env: base }).run(request({ step, access: 'write' }));
+      const env = fake.calls[0]?.options?.env as Record<string, string | undefined> | undefined;
+      assert.ok(env, step);
+      for (const key of Object.keys(base).filter((k) => k !== 'PATH')) assert.equal(env[key], undefined, `${step} ${key}`);
+    }
+  });
+});

@@ -43,6 +43,6 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 - **Detail lines.** Each line of an abort detail in a thread message is cut at
   300 characters; the `ending` artifact holds the full text.
 - **Interactive sessions (FAC-3).** The session agent has a shell in the factory checkout; the runner's
-  guard is a rule, not a sandbox. A stop-sign reaction added while the listener is down is missed (asking
+  guard is a rule, not a sandbox. It can push `session/*` branches and open pull requests through the harness tools `push_branch` and `open_pull_request` (rules, not a sandbox); its commits carry the checkout's git identity. It cannot merge: a person reviews and merges. A stop-sign reaction added while the listener is down is missed (asking
   in the thread still closes the session). A turn is bounded only by the project's step timeout, so a long
   turn delays the drain of an update; messages that arrive meanwhile are saved and run after the restart.
