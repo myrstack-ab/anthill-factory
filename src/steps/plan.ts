@@ -89,6 +89,7 @@ export function draftRetryText(file: string, problems: readonly string[]): strin
   return [
     `The harness rejected the spec file ${file}:`,
     ...problems.map((problem) => `- ${problem}`),
+    'Changes lists only files that change, each as "- `<path>` — <intent>". Move any prose note in Changes (such as a file left unchanged) to Design; do not reword it into a Changes line.',
     'The file holds the earlier attempt. Fix these problems in it with `Edit` or `Write`, keep what is right, then return your output again.',
   ].join('\n');
 }

@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 
 import type { ProjectConfig, SessionStrategy } from '../../src/config.js';
 import { worktreePath } from '../../src/git/workspace.js';
-import { checkSpecDraft, createPlanStep, emptySpec, planDraftText, planEntriesText, planSchema, signoffDecision, signoffRuleText, unsupervisedRuleText } from '../../src/steps/plan.js';
+import { checkSpecDraft, createPlanStep, draftRetryText, emptySpec, planDraftText, planEntriesText, planSchema, signoffDecision, signoffRuleText, unsupervisedRuleText } from '../../src/steps/plan.js';
 import type { PlanArtifact } from '../../src/steps/plan.js';
 import type { StepResult } from '../../src/types.js';
 import { parseSpecSlot, renderSpecSlot, specDocumentOf } from '../../src/work/slots.js';
@@ -767,6 +767,11 @@ describe('plan — the agent writes the spec file (EVAL_SPEC.md A6b)', () => {
       'the `## Changes` line `src/greet.js` does not read `- `<path>` — <intent>`',
     ]);
     assert.deepEqual(problems(good.replace('- `src/greet.js` — return the new greeting\n- `tests/world.test.js` — assert it', '(none)')), []);
+  });
+
+  it('draftRetryText tells the agent to move prose notes from Changes to Design', () => {
+    const text = draftRetryText('spec.md', ['the `## Changes` line `x` does not read `- `<path>` — <intent>`']);
+    assert.match(text, /Move any prose note in Changes .* to Design; do not reword/);
   });
 
   it('specDocumentOf reads back a rendered slot exactly', () => {

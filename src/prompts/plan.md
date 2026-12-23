@@ -61,7 +61,7 @@ A map of the code this task touches, written by the `survey` step before this de
 Write the design into `{{specFile}}`. The file holds the title line, the round line and one `##` section per part of the design; on the first round each section reads `(none)`. Keep the title, the round line and the headings as they are, add no other `##` section, and replace each `(none)` with the section's text:
 - `## Summary`: the solution in two or three sentences, for a person deciding whether to approve it.
 - `## Design`: the approach — components, data shapes, flows, and the signatures to add or change.
-- `## Changes`: the files to create or modify, one line each: ``- `<path>` — <intent>``, the path relative to the repository root, the intent one line. `(none)` only when no file changes.
+- `## Changes`: the files to create or modify, one line each: ``- `<path>` — <intent>``, the path relative to the repository root, the intent one line. Changes lists only files that change; a note about a file left unchanged goes in Design, not here. `(none)` only when no file changes.
 - `## Implications`: the effects on the rest of the system: behaviour, data, interfaces, users, operations. "none" only when there are none.
 - `## Risks`: what could go wrong and how the design limits it.
 - `## Alternatives`: the designs you considered and why you did not choose them; "none" when there was one obvious design.
