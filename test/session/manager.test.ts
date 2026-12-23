@@ -89,6 +89,21 @@ const answer = (reply: string, close = false) => okResult({ reply, close });
 const launchInput = (text = 'start an interactive session') => ({ thread: THREAD, model: 'sonnet', requestedBy: 'U1', firstMessage: { ts: THREAD.threadTs, user: 'U1', text } });
 
 describe('interactive sessions — launch (FAC-3)', () => {
+  it('a turn whose agent calls file_task files the task and lists it in the reply (FAC-62)', async () => {
+    const r = await rig('session-file-task');
+    r.agents.queue('session', async (req) => {
+      const tool = (req as AnyAgentRequest).tools?.find((t) => t.name === 'file_task');
+      assert.ok(tool);
+      await tool.handler({ title: 'Docs fix', type: 'feature', description: 'Fix the docs' }, {});
+      return answer('Filed it.');
+    });
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    const tasks = await r.fx.tasks.list();
+    assert.equal(tasks.length, 1);
+    assert.match(postTexts(r.fx).join('\n'), new RegExp(`- Filed ${tasks[0]!.id}: Docs fix`));
+  });
+
   it('posts a first message with the three ways to close it, saves the record, refuses a second launch', async () => {
     const r = await rig('session-launch');
     r.agents.queue('session', answer('Ready.'));
@@ -119,7 +134,7 @@ describe('interactive sessions — launch (FAC-3)', () => {
     assert.equal(second.session?.resume, true);
     assert.equal(second.session?.id, first.session?.id);
     const names = (first.tools ?? []).map((t) => t.name);
-    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'list_sessions', 'terminate_session', 'request_update']) {
+    for (const n of ['get_task', 'list_tasks', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'shutdown_factory', 'list_sessions', 'terminate_session', 'request_update', 'file_task', 'push_branch', 'open_pull_request']) {
       assert.ok(names.includes(n), n);
     }
     assert.doesNotMatch(first.system, /slash command(?!s)/i.source === '' ? /x^/ : /\/[a-z]+ command/);

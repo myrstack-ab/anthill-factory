@@ -1136,13 +1136,14 @@ describe('controller — new tools (FAC-14)', () => {
     return { fx, ctx, session, tools, call };
   }
 
-  it('the session tools have the read tools but not file_task', async () => {
+  it('the session tools have the read tools, file_task, push_branch and open_pull_request, not github or review_pull_request', async () => {
     const { ctx, session } = await build('ctl-session-tools');
     const { createSessionTools } = await import('../../src/session/tools.js');
-    const names = createSessionTools(ctx, session).map((t) => t.name);
+    const names = createSessionTools(ctx, session, '1.1').map((t) => t.name);
     for (const name of ['list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback']) assert.ok(names.includes(name), name);
-    assert.ok(!names.includes('file_task'));
+    for (const n of ['file_task', 'push_branch', 'open_pull_request']) assert.ok(names.includes(n), n);
     assert.ok(!names.includes('github'));
+    assert.ok(!names.includes('review_pull_request'));
   });
 
   it('list_runs shows a live run with its step and a waiting task', async () => {

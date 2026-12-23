@@ -10,7 +10,7 @@ import type { ImportOneResult } from '../intake/github-issues.js';
 import { confirmsShutdown, SHUTDOWN_CANCELLED_MESSAGE, SHUTDOWN_MESSAGE } from '../pipeline/shutdown.js';
 import { startTask } from '../pipeline/thread.js';
 import { createSessionRunDir } from '../runs/rundir.js';
-import { applyResume, applyStop } from '../steps/controller.js';
+import { applyFile, applyResume, applyStop } from '../steps/controller.js';
 import type { ControllerSession } from '../steps/controller.js';
 import type { TaskStore } from '../tasks/store.js';
 import type { AgentRunner, RunContext } from '../types.js';
@@ -259,8 +259,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       readRoots: [home],
       model: record.model,
       session: { id: record.sdkSessionId, resume: record.turns > 0 },
-      tools: createSessionTools(ctx, session, {
+      tools: createSessionTools(ctx, session, last.ts, {
         sessions: manager,
+        cwd: deps.cwd,
         ...(deps.shutdown !== undefined ? { shutdown: deps.shutdown } : {}),
         ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}),
         ...(deps.importIssue !== undefined ? { importIssue: deps.importIssue } : {}),
@@ -278,7 +279,9 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       return;
     }
     record.turns += 1;
+    const filed = await applyFile(ctx, session.files, last.user, last.ts);
     const lines = [called.output.reply.trim(), ...session.updates.map((u) => `- Changed ${u}`)];
+    for (const f of filed) lines.push(`- Filed ${f.taskId}: ${f.title}`);
     for (const stop of session.stops.values()) lines.push(`- Stopping ${stop.taskId}`);
     for (const resume of session.resumes.values()) lines.push(`- Resuming ${resume.taskId} from ${resume.requested}`);
     await post(thread, lines.join('\n'));
@@ -293,6 +296,17 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       const started = await startTask(
         { dispatch: deps.dispatch, ...(deps.dispatchState !== undefined ? { dispatchState: deps.dispatchState } : {}), tasks: context.tasks, channel: deps.channel },
         { taskId: resume.taskId, thread: resume.thread, options: { startAt: resume.startAt, keepResults: resume.keepResults } },
+      );
+      for (const e of started.errors) log(`session ${keyOf(thread)}: ${e}`);
+    }
+    for (const f of filed) {
+      if (deps.dispatch === undefined) {
+        await post(thread, `${f.taskId} was not started: this factory has no dispatcher`);
+        continue;
+      }
+      const started = await startTask(
+        { dispatch: deps.dispatch, ...(deps.dispatchState !== undefined ? { dispatchState: deps.dispatchState } : {}), tasks: context.tasks, channel: deps.channel },
+        { taskId: f.taskId, thread },
       );
       for (const e of started.errors) log(`session ${keyOf(thread)}: ${e}`);
     }

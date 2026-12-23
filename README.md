@@ -120,7 +120,7 @@ commits as its bot user (`<app-slug>[bot]`), without anyone's personal credentia
    `GitHub access as the GitHub App` (to stderr for `run` and `retry`, to the log file under `slack`).
 
 The factory mints hour-long installation tokens itself and passes them only to its own clone,
-fetch and push commands and `gh` calls; project commands and agents never see them. SSH remotes
+fetch and push commands and `gh` calls; project commands and agents never see them. Interactive sessions push `session/*` branches and open pull requests through harness tools; the token stays in the harness. SSH remotes
 (`git@github.com:<owner>/…`) of an owner the app is installed on go over HTTPS with the token;
 repositories of other owners use the machine's authentication. Details:
 [GITHUB_APP_SPEC.md](GITHUB_APP_SPEC.md).
@@ -400,7 +400,7 @@ To see or end sessions from anywhere, ask the controller: "which interactive ses
 gets `Interactive session ended: terminated by <name>`. This needs the Slack listener, not `factory run`.
 
 An automatic update restarts the bot: open sessions are saved and resume in the same thread afterwards (a
-session quiet for 30 minutes is closed instead). Anyone in the channel can start one, and the agent has a
+session quiet for 30 minutes is closed instead). A session can file tasks, push `session/<name>` branches and open pull requests (never merge: a person merges). Anyone in the channel can start one, and the agent has a
 shell, so use it where you trust the people. See `docs/spec/04.7-interactive-sessions.md`.
 
 ## Thread context
