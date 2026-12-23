@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, overseerSettings, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { parseConfig, projectConfigSchema, autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, overseerSettings, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -657,5 +657,18 @@ describe('overseer settings (FAC-47)', () => {
   it('rejects a compaction threshold below 20000 tokens', async () => {
     const file = await writeConfig('factory.yml', `${FACTORY_YML}overseer:\n  compact-tokens: 100\n`);
     await assertInvalid(loadFactoryConfig(file), 'overseer.compact-tokens');
+  });
+});
+
+describe('slack-workspace (FAC-61)', () => {
+  const base = { name: 'acme', repo: 'acme/widget', base: 'main', limits: { files: 1, lines: 1, rewinds: 0, 'step-timeout-minutes': 1 } };
+
+  it('accepts an optional slack-workspace and exposes it as slackWorkspace', () => {
+    assert.equal(parseConfig(projectConfigSchema, { ...base, 'slack-workspace': 'Myrstack' }, 'p.yml').slackWorkspace, 'Myrstack');
+    assert.equal(parseConfig(projectConfigSchema, base, 'p.yml').slackWorkspace, undefined);
+  });
+
+  it('rejects an empty slack-workspace', () => {
+    assert.throws(() => parseConfig(projectConfigSchema, { ...base, 'slack-workspace': '' }, 'p.yml'), /slack-workspace/);
   });
 });

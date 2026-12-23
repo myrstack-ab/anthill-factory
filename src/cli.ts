@@ -22,7 +22,11 @@ import {
   readSlackTokens,
   takeDeferredMentions,
 } from './channel/slack.js';
-import { compileTriggers } from './channel/slack.js';
+import { compileTriggers, createTokenSlackDirectory } from './channel/slack.js';
+import { FACTORY_PROJECT } from './factory-project.js';
+import { githubRemote, networkGit, quoteArg } from './git/workspace.js';
+import { onboardBranch } from './onboard/config-pr.js';
+import type { OnboardHost } from './onboard/onboard.js';
 import { openSlackJournal, slackJournalPath } from './channel/slack-catchup.js';
 import type { ListenerMessage, Mention } from './channel/slack.js';
 import type { Channel } from './channel/channel.js';
@@ -351,7 +355,30 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
   const sessionContexts = new Map<string, { project: ProjectConfig; agents: AgentRunner }>();
   // The internal message bus (FAC-47): a failed task run publishes `job.failed`, the overseer listens.
   const bus = createBus<BusEvents>({ log: log.error });
-  for (const [name, project] of projects) {
+  const onboard: OnboardHost = {
+    home: factory.home,
+    async isNameTaken(name) {
+      if (projects.has(name) || existsSync(projectConfigPath(configFile, name)) || Object.values(factory.slack.channels).includes(name)) return true;
+      const factoryProject = projects.get(FACTORY_PROJECT);
+      if (factoryProject === undefined) return false;
+      try {
+        const listed = await networkGit(process.cwd(), `ls-remote ${quoteArg(githubRemote(factoryProject.repo))} ${quoteArg(`refs/heads/${onboardBranch(name)}`)}`, 60_000);
+        return listed.trim() !== '';
+      } catch {
+        return false;
+      }
+    },
+    channelProject: (id) => factory.slack.channels[id],
+    slack: createTokenSlackDirectory(tokens.botToken),
+    async activate(project, channel) {
+      registerProject(project.name, project);
+      factory.slack.channels[channel] = project.name;
+      listener.listen(channel);
+    },
+    dispatch: (job) => submit(job),
+  };
+  function registerProject(name: string, project: ProjectConfig): void {
+    projects.set(name, project);
     const agents = createSdkAgentRunner({
       stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
       cacheTtl: cacheTtlOf(factory),
@@ -359,8 +386,9 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus, ...(name === FACTORY_PROJECT ? { onboard } : {}) }));
   }
+  for (const [name, project] of [...projects]) registerProject(name, project);
 
   const logErr = log.error;
   const overseerConfig = overseerSettings(factory);

@@ -112,7 +112,7 @@ export function restoreMentions(neutralised: string, mentions: readonly string[]
 /** The part of the Slack Web API client the channel uses. A Bolt `app.client` satisfies it. */
 export interface SlackWebApi {
   reactions: Pick<webApi.WebClient['reactions'], 'add' | 'remove'>;
-  conversations: Pick<webApi.WebClient['conversations'], 'replies'>;
+  conversations: Pick<webApi.WebClient['conversations'], 'replies' | 'info'>;
   chat: Pick<webApi.WebClient['chat'], 'postMessage' | 'update'>;
   users: Pick<webApi.WebClient['users'], 'info'>;
   auth: Pick<webApi.WebClient['auth'], 'test'>;
@@ -446,6 +446,56 @@ export function createSlackChannel(client: SlackWebApi, options: SlackChannelOpt
  */
 export function createSlackTokenChannel(botToken: string, options: SlackChannelOptions = {}): Channel {
   return createSlackChannel(new slackWebApi.WebClient(botToken), options);
+}
+
+// ---- directory (onboarding) ----
+
+/** What the onboarding tool reads of the Slack workspace. */
+export interface SlackDirectory {
+  /** The workspace the bot token belongs to (`auth.test`); `{}` when it cannot be read. */
+  workspace(): Promise<{ id?: string; name?: string }>;
+  /** One channel by id (`conversations.info`). */
+  channel(id: string): Promise<
+    | { kind: 'found'; name: string; teamId?: string; isMember: boolean; archived: boolean }
+    | { kind: 'missing' }
+    | { kind: 'error'; error: string }
+  >;
+}
+
+/** The `SlackDirectory` over a Web API client. */
+export function createSlackDirectory(client: Pick<SlackWebApi, 'conversations' | 'auth'>): SlackDirectory {
+  return {
+    async workspace() {
+      try {
+        const res = await client.auth.test();
+        return {
+          ...(typeof res.team_id === 'string' ? { id: res.team_id } : {}),
+          ...(typeof res.team === 'string' ? { name: res.team } : {}),
+        };
+      } catch {
+        return {};
+      }
+    },
+    async channel(id) {
+      try {
+        const res = await client.conversations.info({ channel: id });
+        const c = res.channel as { name?: string; is_member?: boolean; is_archived?: boolean; context_team_id?: string; shared_team_ids?: string[] } | undefined;
+        if (c === undefined) return { kind: 'missing' };
+        const teamId = c.context_team_id;
+        return { kind: 'found', name: c.name ?? id, ...(teamId !== undefined ? { teamId } : {}), isMember: c.is_member === true, archived: c.is_archived === true };
+      } catch (err) {
+        const data = (err as { data?: { error?: string } }).data;
+        const code = data?.error ?? (err instanceof Error ? err.message : String(err));
+        if (code === 'channel_not_found' || code.includes('channel_not_found')) return { kind: 'missing' };
+        return { kind: 'error', error: code };
+      }
+    },
+  };
+}
+
+/** The `SlackDirectory` over a Web API client built from the bot token alone. Makes no network call itself. */
+export function createTokenSlackDirectory(botToken: string): SlackDirectory {
+  return createSlackDirectory(new slackWebApi.WebClient(botToken));
 }
 
 // ---- mentions ----
@@ -972,6 +1022,8 @@ export interface SlackListener {
    * current. Call it once, after `start` and after interactive sessions are restored.
    */
   catchUp(): Promise<void>;
+  /** Starts acting in one more channel (an onboarded project's), without a restart. */
+  listen(channelId: string): void;
   /** Closes the connection. A run in flight carries on; queued mentions still run. */
   stop(): Promise<void>;
   /**
@@ -1084,6 +1136,10 @@ export function createSlackListener(options: SlackListenerOptions): SlackListene
       journal.touch();
       heartbeat = setInterval(() => journal.touch(), JOURNAL_HEARTBEAT_MS);
       heartbeat.unref();
+    },
+
+    listen(channelId: string): void {
+      channels.add(channelId);
     },
 
     async stop(): Promise<void> {

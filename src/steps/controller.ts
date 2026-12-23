@@ -38,6 +38,8 @@ import type { StatusReaction } from '../channel/status.js';
 import { threadFromLink } from '../debug/package.js';
 import type { ThreadArtifact } from './read-thread.js';
 import { createGitHubTool, type GitHubToolDeps } from '../agents/github-tool.js';
+import { onboardProjectTool } from '../onboard/onboard.js';
+import type { OnboardHost } from '../onboard/onboard.js';
 
 /**
  * The statuses of a task a controller may change or resume; the others are finished. A task left
@@ -273,6 +275,8 @@ export interface ControllerOptions {
   prReview?: PrReviewGitHub;
   /** The controller-only `github` tool's token source and GitHub CLI runner (FAC-51); default the registered GitHub App and the GitHub CLI. Tests pass fakes. */
   github?: GitHubToolDeps;
+  /** What `onboard_project` needs from the running factory; absent outside the Slack listener's anthill-factory pipeline, where the tool refuses. */
+  onboard?: OnboardHost;
 }
 
 /** The pull request number or URL `raw` names in `repo` (`7`, `#7` or a PR URL), or the error text. Pure. */
@@ -956,7 +960,7 @@ export function sessionGitHubTool(ctx: RunContext, session: ControllerSession, o
   return createGitHubTool(ctx.project.repo, (u) => session.updates.push(u), options.github);
 }
 
-/** The controller's agent call, 21 tools (the nineteen of createControllerTools, file_task, and github, controller only): read access to the factory's own directories, its tools, its output schema and the prompt vars. */
+/** The controller's agent call, 23 tools (the twenty of createControllerTools, file_task, onboard_project and github, controller only): read access to the factory's own directories, its tools, its output schema and the prompt vars. */
 export async function buildControllerCall(
   ctx: RunContext,
   session: ControllerSession,
@@ -975,6 +979,7 @@ export async function buildControllerCall(
     tools: [
       ...createControllerTools(ctx, session, options),
       fileTaskTool(ctx, session, input.sourceTs),
+      onboardProjectTool(ctx, session, options, input.sourceTs),
       sessionGitHubTool(ctx, session, options),
     ],
     schema: controllerSchemaFor(isFactory),
