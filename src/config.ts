@@ -492,6 +492,7 @@ export const projectConfigSchema = z
     name: z.string().min(1).describe('Project name; the file is projects/<name>.yml.'),
     repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/, 'must be GitHub owner/name').describe('GitHub repository, owner/name.'),
     base: z.string().min(1).describe('Base branch that pull requests target.'),
+    'slack-workspace': z.string().min(1).optional().describe('Slack workspace the project channel is in; recorded by onboarding.'),
     stack: z.string().default('').describe('Free-text description of the stack, given to agents.'),
     commands: z
       .strictObject({
@@ -578,6 +579,7 @@ export const projectConfigSchema = z
     name: c.name,
     repo: c.repo,
     base: c.base,
+    ...(c['slack-workspace'] === undefined ? {} : { slackWorkspace: c['slack-workspace'] }),
     stack: c.stack.trim(),
     commands: c.commands,
     tests: c.tests,

@@ -36,6 +36,7 @@ Say them in your own words; these are examples.
 | reopen | "reopen FAC-12" | Sets a closed task back to `triaged`; starts nothing. |
 | status | "what's blocked?", "status of FAC-6" | Read-only report of what each task needs from you. Starts and changes nothing. |
 | shutdown | "shut down the factory" | Posts an "are you sure"; a "yes" with a mention from the same person drains the watch and exits. |
+| onboard | "onboard github.com/acme/widget with #acme-dev" | Only in the anthill-factory channel. Validates the repo and channel, opens a config pull request on the factory repo, activates the project, runs sanity and dev-environment checks, and starts a test task that adds `ANTHILL_FACTORY.md`. The bot asks for any missing repo, channel or commands first. |
 | limit overrides | "FAC-12 again, allow 800 lines" | Changes a limit (files, lines, rewinds, step time limit, sign-off rounds, a step's model) for this task only. |
 
 ## Asking back
@@ -66,6 +67,7 @@ Worker agents of a task run `escalate` to the controller instead of aborting (FA
 - A named task is operated, never filed again; a new request is filed once.
 - Ranges and descriptions never close tasks without confirmation.
 - A stopped task stays `blocked` until explicitly resumed.
+- `onboard_project` refuses outside the anthill-factory channel and on bad input, and then changes nothing; on success it opens the config pull request, activates the project, reports the checks and the server changes needed, and starts the `ANTHILL_FACTORY.md` tweak.
 
 ## Spec
 

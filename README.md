@@ -242,7 +242,14 @@ A merge by the gate does not set the task to `done`. See FACTORY_SPEC §16.
 
 ## Adding a project
 
-Create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
+In the anthill-factory channel you can ask the bot to onboard a project: give it the repo and a Slack channel
+of the workspace (it asks for what is missing, such as the install, build, lint and test commands). The
+`onboard_project` tool works only in that channel. It opens a pull request on the factory repo that adds
+`projects/<name>.yml` (with `slack-workspace`) and the `slack.channels` entry, activates the project at once
+(a restart before you merge the pull request drops it), runs a sanity check and a dev-environment check
+(and lists the server changes needed), and starts a test task that adds `ANTHILL_FACTORY.md` to the repo.
+
+By hand: create `projects/<name>.yml` beside `factory.yml` and map a channel to `<name>` in
 `slack.channels`. [projects/spark.yml](projects/spark.yml) is a complete example.
 
 To let agents use a remote MCP server (defined under `mcp` in `factory.yml`) in a project, list it per workflow, for

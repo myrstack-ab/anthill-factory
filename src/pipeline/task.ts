@@ -41,6 +41,7 @@ import { clearSessions, removeSessions, SESSION_STEPS } from '../work/sessions.j
 import { clearEscalation, escalate, readEscalation, writeEscalation } from '../steps/escalation.js';
 import { clearStopMarker, closeRunSignal, openRunSignal, readStopMarker } from '../runs/stop.js';
 import type { SessionControl, SessionLauncher } from '../session/manager.js';
+import type { OnboardHost } from '../onboard/onboard.js';
 import { failureCause } from '../bus.js';
 import type { FactoryBus } from '../bus.js';
 import { runPipeline } from './runner.js';
@@ -69,6 +70,8 @@ export interface PipelineDeps {
   sessions?: SessionLauncher;
   /** Lists and ends interactive sessions for the controller; absent outside the Slack listener. */
   sessionControl?: SessionControl;
+  /** The controller's `onboard_project` tool (anthill-factory pipeline only). */
+  onboard?: OnboardHost;
   /** The internal message bus: a run that ends stopped or aborted publishes `job.failed` on it (FAC-47). */
   bus?: FactoryBus;
 }

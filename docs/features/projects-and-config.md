@@ -49,7 +49,13 @@ reference is in the README, [08-configuration.md](../spec/08-configuration.md) a
 3. Run `factory config` to validate, then restart the factory. It clones the repository into
    `<home>/repos/<project>/` on first use.
 
-Both `factory.yml` and `projects/` are protected paths: the factory itself never changes them.
+From the anthill-factory Slack channel you can also ask the bot to onboard a project (a git repo and a Slack
+channel of the workspace). It opens a pull request on the factory repo with `projects/<name>.yml` and the
+`slack.channels` entry, activates the project at once (a restart before the merge drops it until you merge the
+pull request), checks the environment, and starts a test task that adds `ANTHILL_FACTORY.md` to the repo. It
+never edits the live checkout.
+
+Both `factory.yml` and `projects/` are protected paths: pipeline tasks never change them; only the onboarding pull request, which a person merges, adds to them.
 
 ## State on disk
 

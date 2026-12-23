@@ -5,6 +5,10 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
 Two YAML files, validated on load; an invalid file stops the process with the
 offending key.
 
+**Onboarding.** The controller's `onboard_project` tool adds a project by a pull request on the factory repo
+(`projects/<name>.yml` plus the `slack.channels` entry), never by editing the live checkout; see
+[04.2-pipelines.md](04.2-pipelines.md). The optional project key `slack-workspace` records the Slack workspace.
+
 **Config check.** `npm run check-config` (or `factory check-config [--config <factory.yml>] [--project <name>]`)
 checks `factory.yml` and every `projects/*.yml` beside it, offline, without starting anything. It reports each
 problem as `<file>: <key>: <message>` and exits 2 (0 when clean, printing `ok <file>` per file). Shape: an

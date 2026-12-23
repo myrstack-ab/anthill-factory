@@ -32,6 +32,7 @@ import type { FiledArtifact } from '../steps/file.js';
 import { readThreadStep } from '../steps/read-thread.js';
 import { DEFAULT_REQUEST_TYPE, SEQUENCES } from '../types.js';
 import type { RequestType, RunContext, RunEnding, Step, Task, TaskStatus } from '../types.js';
+import type { OnboardHost } from '../onboard/onboard.js';
 import { runPipeline } from './runner.js';
 import { createTaskPipeline, HARNESS_ERROR_PREFIX, isHarnessError, tasksOf } from './task.js';
 import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from './task.js';
@@ -41,13 +42,14 @@ import type { PipelineDeps, TaskPipeline, TaskRunOptions, TaskRunResult } from '
  * investigate, factory-debug, product-debug, session. The controller handles every mention first and
  * sets the request type of the follow-on; `SEQUENCES` picks which of the later steps that type runs.
  */
-export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher; sessionControl?: SessionControl } = {}): Step[] {
+export function threadSteps(options: { remote?: string; pullRequestStatus?: PullRequestStatusReader; shutdown?: () => Promise<void>; importIssue?: (project: string, number: number) => Promise<ImportOneResult>; sessions?: SessionLauncher; sessionControl?: SessionControl; onboard?: OnboardHost } = {}): Step[] {
   const remote = options.remote !== undefined ? { remote: options.remote } : {};
   return [readThreadStep, createControllerStep({
     ...(options.pullRequestStatus !== undefined ? { pullRequestStatus: options.pullRequestStatus } : {}),
     ...(options.shutdown !== undefined ? { shutdown: options.shutdown } : {}),
     ...(options.sessionControl !== undefined ? { sessions: options.sessionControl } : {}),
     ...(options.importIssue !== undefined ? { importIssue: options.importIssue } : {}),
+    ...(options.onboard !== undefined ? { onboard: options.onboard } : {}),
   }), extractStep, fileStep, createInvestigateStep(remote), createFactoryDebugStep(remote), createProductDebugStep(remote), createInteractiveStep(options.sessions !== undefined ? { sessions: options.sessions } : {})];
 }
 
