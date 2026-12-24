@@ -1,3 +1,4 @@
+import type { SubmitOutcome, TaskJob } from '../../src/dispatch/dispatcher.js';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -117,6 +118,8 @@ interface FlowOptions {
   factoryCommit?: () => Promise<string | null>;
   /** The message bus the pipelines publish failures on (FAC-47). */
   bus?: FactoryBus;
+  /** The dispatcher hand-off for blockers filed from an escalation (FAC-69). */
+  dispatch?: (job: TaskJob) => SubmitOutcome;
 }
 
 /**
@@ -130,7 +133,7 @@ async function drive(label: string, script: (agents: ScriptedAgents) => void, op
   const agents = scriptedAgents().queue('extract', extracted(request(TS1)));
   script(agents);
   const project = typeof options.project === 'function' ? options.project(fx) : options.project;
-  const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), ...(options.factoryCommit !== undefined ? { factoryCommit: options.factoryCommit } : {}), ...(options.bus !== undefined ? { bus: options.bus } : {}) });
+  const pipeline = createThreadPipeline({ ...pipelineDeps(fx, agents, project), ...(options.factoryCommit !== undefined ? { factoryCommit: options.factoryCommit } : {}), ...(options.bus !== undefined ? { bus: options.bus } : {}), ...(options.dispatch !== undefined ? { dispatch: options.dispatch } : {}) });
   options.steps?.(pipeline.taskPipeline.steps);
   const result = await pipeline.run(THREAD);
   assert.deepEqual(result.filed, ['FAC-1'], `the thread files one task (ending: ${JSON.stringify(result.ending)})`);
@@ -2334,6 +2337,21 @@ describe('escalation — how a worker escalation ends a run (FAC-57)', () => {
     assert.equal(flow.task.status, 'blocked');
     assert.equal(flow.agents.callsTo('escalation').length, 2);
     assert.equal(events.length, 1);
+  });
+
+  it('PipelineDeps.dispatch starts a blocker the controller files with start: true (FAC-69)', async () => {
+    const jobs: string[] = [];
+    const flow = await drive(
+      'esc-blocker-start',
+      (agents) =>
+        agents
+          .queue('judge', escalating(1, judged(true)))
+          .queue('escalation', controllerCall('blocked', 'Needs auth.', [{ tool: 'file_blocker', args: { title: 'Add auth', type: 'feature', description: 'd', start: true, reason: 'routine' } }])),
+      { dispatch: (job) => (jobs.push(job.taskId), 'queued') },
+    );
+    assert.deepEqual(jobs, ['FAC-2']);
+    assert.equal((await flow.fx.tasks.read('FAC-2')).auto, true);
+    assert.equal(flow.task.status, 'blocked');
   });
 
   it('a question leaves the task waiting, posts no ending message and publishes no failure', async () => {

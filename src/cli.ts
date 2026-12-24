@@ -386,7 +386,7 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
       ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
     });
     sessionContexts.set(name, { project, agents });
-    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus, ...(name === FACTORY_PROJECT ? { onboard } : {}) }));
+    pipelines.set(name, createThreadPipeline({ factory, project, channel: listener.channel, agents, shutdown, importIssue, sessions: sessionLauncher, sessionControl, bus, dispatch: (job) => submit(job), ...(name === FACTORY_PROJECT ? { onboard } : {}) }));
   }
   for (const [name, project] of [...projects]) registerProject(name, project);
 

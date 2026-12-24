@@ -418,6 +418,23 @@ describe('controller — the agent and its message (FAC-14)', () => {
     assert.equal((await b.ctx.run.read<{ reply: string }>('controller')).reply, 'empty thread');
   });
 
+  it('file_task tasks, also with after, start new with auto undecided (FAC-69)', async () => {
+    const { ctx, agents } = await stepRig('ctl-file-after');
+    agents.queue('controller', async (req) => {
+      const file = (req.tools as SdkTool[]).find((t) => t.name === 'file_task')!;
+      await file.handler({ title: 'First', type: 'bug', description: 'd' }, {});
+      await file.handler({ title: 'Second', type: 'bug', description: 'd', after: [0] }, {});
+      return okResult({ reply: 'filed', requestType: 'change' });
+    });
+    await controllerStep.run(ctx);
+    const tasks = (await ctx.tasks.list()).filter((t) => t.title === 'First' || t.title === 'Second');
+    assert.equal(tasks.length, 2);
+    for (const t of tasks) {
+      assert.equal(t.status, 'new');
+      assert.equal(t.auto, undefined);
+    }
+  });
+
   it('an agent that ends with error_max_turns aborts the step and applies nothing recorded', async () => {
     const { ctx, agents } = await stepRig('ctl-max-turns');
     agents.queue('controller', async (req) => {
