@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { threadContext } from '../channel/channel.js';
 import { callAgent, dataBlock, oneLine, projectVars, taskBlock } from '../agents/prompt.js';
 import { isFactoryProject } from '../factory-project.js';
+import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import { postFiledPrompt } from '../pipeline/filed-prompt.js';
 import { TASK_TYPES } from '../types.js';
 import type { EscalationAnswer, RunContext, SdkTool, StepResult } from '../types.js';
@@ -60,8 +61,23 @@ const escalationSchema = z.object({
   reply: z.string().trim().min(1).describe('continue: what the worker is told. abort: why the job ends. relaunch: why. blocked: the report for Slack. ask: the question for Slack.'),
 });
 
+interface BlockerDecision {
+  start: boolean;
+  reason: string;
+}
+
+/** Options of `escalate`: the controller's, and the dispatcher hand-off for blockers it starts (FAC-69). */
+export interface EscalationOptions extends ControllerOptions {
+  dispatch?: (job: TaskJob) => SubmitOutcome;
+}
+
+/** The thread message for a blocker the controller did not start on its own (FAC-69). */
+export function blockerNotStartedMessage(blocker: string, blocked: string, reason: string): string {
+  return `*${blocker} was not started automatically: ${reason}. ${blocked} waits for it — ask me in this thread to start ${blocker}.*`;
+}
+
 /** The `file_blocker` tool: records a task that blocks the escalating task. */
-function fileBlockerTool(session: ControllerSession): SdkTool {
+function fileBlockerTool(session: ControllerSession, decisions: BlockerDecision[]): SdkTool {
   return tool(
     'file_blocker',
     'Records a new task that blocks the escalating task: it is filed (status new) and the escalating task is set to wait for it when you finish with outcome blocked. Call it once per blocking task.',
@@ -69,11 +85,14 @@ function fileBlockerTool(session: ControllerSession): SdkTool {
       title: z.string().describe('A short title.'),
       type: z.enum(TASK_TYPES),
       description: z.string().describe('What is wanted, complete, with why the other task needs it.'),
+      start: z.boolean().describe('true when this blocker is routine and safe to run with no person: clear scope, nothing destructive, no product decision left open. false when a person should look first.'),
+      reason: z.string().describe('Why it is safe to start on its own, or why a person should look first.'),
     },
     async (args) => {
-      if (args.title.trim() === '' || args.description.trim() === '') {
-        return { content: [{ type: 'text' as const, text: 'nothing recorded: the title and the description must not be empty' }], isError: true };
+      if (args.title.trim() === '' || args.description.trim() === '' || args.reason.trim() === '') {
+        return { content: [{ type: 'text' as const, text: 'nothing recorded: the title, the description and the reason must not be empty' }], isError: true };
       }
+      decisions.push({ start: args.start, reason: args.reason.trim() });
       session.files.push({ title: args.title.trim(), type: args.type, description: args.description });
       return { content: [{ type: 'text' as const, text: `recorded as blocker #${session.files.length - 1}; filed when you finish with outcome blocked` }] };
     },
@@ -89,7 +108,7 @@ function endAbort(reason: string, detail?: string): EscalationAnswer {
  * has escalated `ESCALATION_LIMIT` times in this run, or lets the controller answer in the task's
  * escalation session. Never throws.
  */
-export async function escalate(ctx: RunContext, step: string, message: string, options: ControllerOptions = {}): Promise<EscalationAnswer> {
+export async function escalate(ctx: RunContext, step: string, message: string, options: EscalationOptions = {}): Promise<EscalationAnswer> {
   try {
     return await handle(ctx, step, message, options);
   } catch (err) {
@@ -97,7 +116,7 @@ export async function escalate(ctx: RunContext, step: string, message: string, o
   }
 }
 
-async function handle(ctx: RunContext, step: string, message: string, options: ControllerOptions): Promise<EscalationAnswer> {
+async function handle(ctx: RunContext, step: string, message: string, options: EscalationOptions): Promise<EscalationAnswer> {
   const task = ctx.task;
   if (task === undefined) return endAbort('harness error in escalation', 'no task in the run context');
   const home = ctx.factory.home;
@@ -121,6 +140,7 @@ async function handle(ctx: RunContext, step: string, message: string, options: C
     stops: new Map(),
     files: [],
   };
+  const decisions: BlockerDecision[] = [];
   const first = record.turns === 0;
   const fresh = await ctx.tasks.read(task.id);
   const isFactory = isFactoryProject(ctx.project);
@@ -142,7 +162,7 @@ async function handle(ctx: RunContext, step: string, message: string, options: C
     cwd: join(home, 'runs'),
     readRoots: ['tasks', 'work', 'watch'].map((name) => join(home, name)).filter((dir) => existsSync(dir)),
     maxTurns: CONTROLLER_MAX_TURNS,
-    tools: [...createControllerTools(ctx, session, options), sessionGitHubTool(ctx, session, options), fileBlockerTool(session)],
+    tools: [...createControllerTools(ctx, session, options), sessionGitHubTool(ctx, session, options), fileBlockerTool(session, decisions)],
     schema: escalationSchema,
     vars,
     session: { id: record.sdkSessionId, resume: record.turns > 0 },
@@ -178,6 +198,28 @@ async function handle(ctx: RunContext, step: string, message: string, options: C
       await ctx.tasks.update(task.id, { after: [...new Set([...(current.after ?? []), ...ids])] });
       await ctx.tasks.appendLog(task.id, `waits for ${ids.join(', ')} (blockers filed from the escalation at ${step})`);
       for (const f of filed) await postFiledPrompt(ctx.channel, ctx.thread, { id: f.taskId, type: f.type, title: f.title });
+      for (const [i, f] of filed.entries()) {
+        const d = decisions[i] ?? { start: false, reason: 'no decision recorded' };
+        const ping = async (reason: string): Promise<void> => {
+          await ctx.channel.post(ctx.thread, blockerNotStartedMessage(f.taskId, task.id, reason));
+        };
+        if (d.start && options.dispatch !== undefined) {
+          await ctx.tasks.update(f.taskId, { auto: true });
+          await ctx.tasks.appendLog(f.taskId, `auto: started by the controller from the escalation of ${task.id} at ${step} — ${oneLine(d.reason)}`);
+          const outcome = options.dispatch({ taskId: f.taskId, thread: ctx.thread });
+          if (outcome !== 'full') {
+            await ctx.channel.post(ctx.thread, `*${f.taskId} started automatically; ${task.id} waits for it.*`);
+          } else {
+            await ctx.tasks.update(f.taskId, { status: 'blocked' });
+            await ctx.tasks.appendLog(f.taskId, 'not started: the factory is full');
+            await ping('the factory is full');
+          }
+        } else {
+          const reason = d.start ? 'no dispatcher in this process' : d.reason;
+          await ctx.tasks.appendLog(f.taskId, `not started automatically: ${oneLine(reason)}`);
+          await ping(oneLine(reason));
+        }
+      }
       const result: StepResult = { kind: 'stop', status: 'blocked', reason: `waits for ${ids.join(', ')}` };
       return { kind: 'end', result };
     }

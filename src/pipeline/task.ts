@@ -1,3 +1,4 @@
+import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { ImportOneResult } from '../intake/github-issues.js';
 import { existsSync } from 'node:fs';
 import { runEndingReaction } from '../channel/status.js';
@@ -52,6 +53,8 @@ export interface PipelineDeps {
   project: ProjectConfig;
   channel: Channel;
   agents: AgentRunner;
+  /** Hands a task run to the dispatcher; used to start blockers filed from an escalation (FAC-69). */
+  dispatch?: (job: TaskJob) => SubmitOutcome;
   /** Default: the store under `factory.home` with `factory.taskPrefix`. */
   tasks?: TaskStore;
   /** Clone source for the project when the factory has no clone yet. Default `git@github.com:<repo>.git`. */
@@ -472,7 +475,7 @@ export function createTaskPipeline(deps: PipelineDeps, steps: Step[] = taskSteps
           signal,
           ...(order !== undefined ? { order } : {}),
           rewinds: 0,
-          escalate: (step, message) => escalate(context, step, message, { ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}) }),
+          escalate: (step, message) => escalate(context, step, message, { ...(deps.dispatch !== undefined ? { dispatch: deps.dispatch } : {}), ...(deps.pullRequestStatus !== undefined ? { pullRequestStatus: deps.pullRequestStatus } : {}) }),
         };
         ctx = context;
         ending = await runPipeline(steps, context, {

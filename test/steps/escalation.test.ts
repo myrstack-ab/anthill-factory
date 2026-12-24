@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ESCALATION_LIMIT, escalate, readEscalation } from '../../src/steps/escalation.js';
+import { ESCALATION_LIMIT, blockerNotStartedMessage, escalate, readEscalation } from '../../src/steps/escalation.js';
 import { readOrder, readQuestion } from '../../src/work/order.js';
 import { createWorkDir } from '../../src/work/workdir.js';
 import type { AnyAgentRequest, AgentScript, Fixture } from '../fixture.js';
@@ -103,19 +103,69 @@ describe('escalation — the controller session (FAC-57)', () => {
     const { fx, agents, ctx } = await rig('esc-blocked');
     agents.queue(
       'escalation',
-      answering('blocked', 'Needs the auth work first.', [{ tool: 'file_blocker', args: { title: 'Add auth', type: 'feature', description: 'Auth is needed.' } }]),
+      answering('blocked', 'Needs the auth work first.', [{ tool: 'file_blocker', args: { title: 'Add auth', type: 'feature', description: 'Auth is needed.', start: false, reason: 'needs a design call' } }]),
       answering('blocked', 'Nothing filed.'),
     );
     const result = end(await escalate(ctx, 'implement', 'needs auth'));
     assert.deepEqual(result, { kind: 'stop', status: 'blocked', reason: 'waits for FAC-2' });
     const blocker = await fx.tasks.read('FAC-2');
     assert.equal(blocker.status, 'new');
+    assert.equal(blocker.auto, undefined);
     assert.equal(blocker.title, 'Add auth');
     assert.deepEqual((await fx.tasks.read('FAC-1')).after, ['FAC-2']);
     const out = fx.out.join('\n');
     assert.match(out, /FAC-1 is blocked at implement: Needs the auth work first\./);
     assert.match(out, /Filed FAC-2 \(feature\): Add auth/);
     assert.equal(end(await escalate(ctx, 'review', 'again')).kind, 'abort');
+  });
+
+  const blockerCall = (start: boolean) => [{ tool: 'file_blocker', args: { title: 'Add auth', type: 'feature', description: 'Auth is needed.', start, reason: 'routine, clear scope' } }];
+
+  it('blocked with start: true marks the blocker auto and dispatches it', async () => {
+    const { fx, agents, ctx } = await rig('esc-blocked-start');
+    agents.queue('escalation', answering('blocked', 'Needs auth.', blockerCall(true)));
+    const jobs: unknown[] = [];
+    end(await escalate(ctx, 'implement', 'needs auth', { dispatch: (job) => (jobs.push(job), 'queued') }));
+    assert.deepEqual(jobs, [{ taskId: 'FAC-2', thread: ctx.thread }]);
+    const blocker = await fx.tasks.read('FAC-2');
+    assert.equal(blocker.auto, true);
+    assert.ok(blocker.log.some((l) => l.includes('auto: started by the controller')));
+    assert.match(fx.out.join('\n'), /FAC-2 started automatically; FAC-1 waits for it/);
+    assert.deepEqual((await fx.tasks.read('FAC-1')).after, ['FAC-2']);
+  });
+
+  it('blocked with start: false pings the thread naming the blocker and the blocked task', async () => {
+    const { fx, agents, ctx } = await rig('esc-blocked-ping');
+    agents.queue('escalation', answering('blocked', 'Needs auth.', blockerCall(false)));
+    let called = 0;
+    end(await escalate(ctx, 'implement', 'needs auth', { dispatch: () => (called++, 'queued') }));
+    assert.equal(called, 0);
+    const blocker = await fx.tasks.read('FAC-2');
+    assert.equal(blocker.status, 'new');
+    assert.equal(blocker.auto, undefined);
+    assert.match(fx.out.join('\n'), /FAC-2 was not started automatically: routine, clear scope\. FAC-1 waits for it/);
+  });
+
+  it('blocked with a full dispatcher blocks the blocker and pings', async () => {
+    const { fx, agents, ctx } = await rig('esc-blocked-full');
+    agents.queue('escalation', answering('blocked', 'Needs auth.', blockerCall(true)));
+    end(await escalate(ctx, 'implement', 'needs auth', { dispatch: () => 'full' }));
+    assert.equal((await fx.tasks.read('FAC-2')).status, 'blocked');
+    const out = fx.out.join('\n');
+    assert.match(out, /FAC-2 was not started automatically: the factory is full\. FAC-1 waits for it/);
+    assert.doesNotMatch(out, /started automatically; /);
+  });
+
+  it('blocked with start: true and no dispatcher pings', async () => {
+    const { fx, agents, ctx } = await rig('esc-blocked-nodispatch');
+    agents.queue('escalation', answering('blocked', 'Needs auth.', blockerCall(true)));
+    end(await escalate(ctx, 'implement', 'needs auth'));
+    assert.equal((await fx.tasks.read('FAC-2')).auto, undefined);
+    assert.match(fx.out.join('\n'), /FAC-2 was not started automatically: no dispatcher in this process/);
+  });
+
+  it('blockerNotStartedMessage names the blocker, the blocked task and the reason', () => {
+    assert.equal(blockerNotStartedMessage('FAC-2', 'FAC-1', 'why'), '*FAC-2 was not started automatically: why. FAC-1 waits for it — ask me in this thread to start FAC-2.*');
   });
 
   it('ask posts the question, keeps it for the thread controller and suspends the task as waiting', async () => {
