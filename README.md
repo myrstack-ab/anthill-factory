@@ -574,8 +574,8 @@ npm run watch [-- --config <factory.yml>]
 ```
 
 Runs `factory slack` as a child process in the same terminal and keeps it on the newest verified
-commit of the checkout's upstream branch. No service manager or scheduler is involved: the
-factory runs for as long as the terminal is open.
+commit of the checkout's upstream branch. No service manager is involved: the
+factory runs for as long as the terminal is open. (Scheduled agent jobs, below, run inside the listener.)
 
 What it does, once at start and then every `watch.interval-minutes` (default 5):
 
@@ -615,6 +615,32 @@ stopped after the listener has drained and started again with it, so it is down 
 merge and `npm ci`. A crash is restarted with backoff and never stops the listener; Ctrl+C or
 SIGTERM stops it with the watch. Start the watch again once after this feature is merged: the
 running watch does not reload its own code.
+
+## Scheduled jobs
+
+A scheduled job is an agent loop that runs on a schedule, on one project, and ends with outcomes: a pull request, follow-up tasks, a Slack report. Use it for benchmarks, feature-gap analysis or a review of submitted feedback. Each job is a markdown file `projects/<project>/jobs/<job>.md` (the factory's own jobs: `projects/anthill-factory/jobs/`); the path is protected, so only a person changes it, and the factory loads jobs at start.
+
+```markdown
+---
+schedule: weekly           # hourly | daily | weekly | 5-field cron, all UTC
+tools: [read, edit]        # read | edit | shell; default [read]
+outcomes:                  # mandatory or optional; only listed outcomes get a tool
+  open_pr: optional
+  file_task: optional
+  report: mandatory
+token-budget: 300000       # tokens in + out
+---
+Compare the README with the code and open a pull request that fixes what is out of date.
+File a task for anything bigger. Report what you found.
+```
+
+- **Schedule.** `hourly`, `daily` (00:00), `weekly` (Sunday 00:00), or a cron expression such as `0 9 * * 1-5`, always in UTC. Times missed while the factory is down are not caught up. Runs go one at a time.
+- **Outcomes.** The agent ends the run by calling `open_pr`, `file_task` and `report`. A run fails when a `mandatory` outcome was not called. Every change reaches the repository only through `open_pr`, on a `factory/job-…` branch; a job never pushes the default branch. Filed tasks are not started: a person starts them.
+- **Report.** Each run opens a thread in the project's Slack channel. At the end it lists the PRs opened and the tasks filed, then the agent's own report.
+- **Budget.** When a run uses more than `token-budget` tokens it is halted (checked after each model call) and the thread says so. Ask the factory in that thread to resume the run with a new budget; the controller's `resume_job_run` tool continues it within a minute.
+- **Invalid files.** A bad job file is rejected and reported per file by `factory listen` (stderr, at start) and `factory check-config` (exit 2); the other jobs still load.
+
+The full format is in [docs/spec/17-scheduled-jobs.md](docs/spec/17-scheduled-jobs.md).
 
 ## Escalations
 

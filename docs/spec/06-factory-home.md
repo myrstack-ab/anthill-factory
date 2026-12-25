@@ -17,6 +17,7 @@ default `./data`, ignored by the code repo's git):
   controller/<channel>-<threadTs>.json  the controller's open question in a thread (§4.2)
   feedback/<channel>-<messageTs>/  one feedback report per `/feedback` message (below)
   feedback/archive/<name>/ reports the controller marked handled (below)
+  jobs/runs/<run id>/      one scheduled job run: run.json, transcript.jsonl, pr-body.md, resume.json while an order waits (§17)
   overseer/journal.md      the overseer's journal; survives restarts (§4.8)
   runs/overseer/           the overseer's run directory: its agent transcripts (§4.8)
   logs/factory.log         the listener's log file (below)

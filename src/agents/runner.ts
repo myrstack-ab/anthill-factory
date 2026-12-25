@@ -278,7 +278,15 @@ type Attempt =
   | { kind: 'invalid'; message: string; costUsd: number }
   | { kind: 'abort'; reason: string }
   | { kind: 'escalated'; result: StepResult }
+  | { kind: 'budget' }
   | { kind: 'error'; message: string };
+
+/** Tokens (in + out) per assistant message id over the attempts of a call (FAC-71). */
+interface BudgetCount {
+  calls: Map<string, number>;
+}
+
+const budgetUsed = (count: BudgetCount): number => [...count.calls.values()].reduce((sum, n) => sum + n, 0);
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -428,6 +436,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     session: AgentRequest<T>['session'],
     deadline: number,
     observe: (message: SDKMessage) => void,
+    count: BudgetCount,
   ): Promise<Attempt> {
     if (req.signal?.aborted === true) return { kind: 'error', message: STOPPED_MESSAGE };
     const remaining = deadline - Date.now();
@@ -436,6 +445,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     let aborted: { reason: string } | undefined;
     let ended: StepResult | undefined;
     let timedOut = false;
+    let overBudget = false;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timerDue = Date.now() + remaining;
@@ -540,6 +550,20 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       for await (const message of runQuery({ prompt, options: sdkOptions })) {
         observe(message);
         await appendFile(req.transcriptPath, `${JSON.stringify(message)}\n`, 'utf8');
+        if (req.tokenBudget !== undefined && message.type === 'assistant' && !overBudget) {
+          try {
+            const { id, usage } = message.message;
+            const tokens = usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + usage.output_tokens;
+            if (tokens > 0) count.calls.set(id, tokens);
+          } catch {
+            // A message without usage is not counted.
+          }
+          if (budgetUsed(count) > req.tokenBudget) {
+            overBudget = true;
+            controller.abort();
+            break;
+          }
+        }
         if (message.type !== 'result') continue;
         if (message.subtype === 'success') {
           outcome = { kind: 'output', value: message.structured_output, costUsd: message.total_cost_usd };
@@ -550,7 +574,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
         }
       }
     } catch (err) {
-      if (aborted === undefined && ended === undefined && !timedOut && !stopped) {
+      if (aborted === undefined && ended === undefined && !timedOut && !stopped && !overBudget) {
         const tail = stderrTail.trim();
         return { kind: 'error', message: `agent run failed: ${errorMessage(err)}${tail ? `\n${tail}` : ''}` };
       }
@@ -560,6 +584,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
     }
 
     if (stopped) return { kind: 'error', message: STOPPED_MESSAGE };
+    if (overBudget) return { kind: 'budget' };
     if (ended !== undefined) return { kind: 'escalated', result: ended };
     if (aborted !== undefined) {
       if (outcome?.kind === 'output' && outcome.value !== undefined && outcome.value !== null) return outcome;
@@ -628,6 +653,7 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
       let invalid = '';
       let sessionId: string | undefined;
       const activity = emptyActivity();
+      const count: BudgetCount = { calls: new Map() };
 
       for (let n = 1; n <= 2; n++) {
         const meter = createUsageMeter(req.model);
@@ -641,9 +667,14 @@ export function createSdkAgentRunner(options: SdkAgentRunnerOptions): AgentRunne
           counts.readCalls += added.readCalls;
           counts.readerCalls += added.readerCalls;
         };
-        const result = await attempt(req, prompt, session, deadline, observe);
+        const result = await attempt(req, prompt, session, deadline, observe, count);
         if (reported !== undefined) sessionId = reported;
         req.onAttempt?.(meter.usage(n, { ...counts, resumed: session?.resume === true }));
+        if (result.kind === 'budget') {
+          const used = budgetUsed(count);
+          const limit = req.tokenBudget ?? 0;
+          return { kind: 'error', message: `token budget of ${limit} exceeded (${used} used)`, budget: { used, limit, ...(sessionId !== undefined ? { sessionId } : {}) } };
+        }
         if (result.kind === 'abort' || result.kind === 'error' || result.kind === 'escalated') return result;
         costUsd += result.costUsd;
         if (result.kind === 'output') {

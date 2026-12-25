@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { writeRunState } from '../../src/jobs/state.js';
+import type { JobRunState } from '../../src/jobs/state.js';
 import { applyFile, buildControllerCall, configRuleText, decisionProblems, flowsText, CONTROLLER_MAX_TURNS, controllerMessage, controllerSchemaFor, controllerStep, createControllerTools, fileTaskTool, SHUTDOWN_QUESTION, startStepFor } from '../../src/steps/controller.js';
 import { toolsFor } from '../../src/agents/runner.js';
 import { writeFile } from 'node:fs/promises';
@@ -367,7 +369,7 @@ describe('controller — the agent and its message (FAC-14)', () => {
     for (const name of ['Write', 'Edit', 'Bash', 'NotebookEdit']) assert.ok(!toolsFor(request.access).includes(name), name);
     assert.deepEqual(
       (request.tools as SdkTool[]).map((t) => t.name),
-      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'file_task', 'onboard_project', 'github'],
+      ['get_task', 'list_tasks', 'list_runs', 'read_run', 'read_task_log', 'read_slack_thread', 'read_github_issue', 'list_feedback', 'read_feedback', 'archive_feedback', 'update_task', 'resume_task', 'stop_task', 'close_task', 'reopen_task', 'import_github_issue', 'review_pull_request', 'shutdown_factory', 'list_sessions', 'terminate_session', 'resume_job_run', 'file_task', 'onboard_project', 'github'],
     );
     assert.deepEqual(await ctx.run.read('controller'), { outcome: 'done', reply: 'Nothing to do.', filed: [], updates: [], resumes: [], stops: [], costUsd: 0.01 });
   });
@@ -1448,5 +1450,49 @@ describe('controller — escalation sessions (FAC-57)', () => {
     } finally {
       activeTasks.delete('FAC-1');
     }
+  });
+});
+
+describe('controller — resume_job_run (FAC-71)', () => {
+  const stateOf = (r: Rig, status: JobRunState['status']): JobRunState => ({
+    runId: 'fake.check.20260101T0000',
+    project: 'fake',
+    job: 'check',
+    status,
+    thread: { channel: r.ctx.thread.channel, threadTs: r.ctx.thread.threadTs },
+    branch: 'factory/job-check-x',
+    worktree: join(r.fx.home, 'worktrees', 'x'),
+    baseSha: 'abc',
+    sessionId: 's',
+    tokenBudget: 100,
+    tokensUsed: 150,
+    prs: [],
+    tasks: [],
+    startedAt: '2026-01-01T00:00:00Z',
+  });
+  const resume = async (r: Rig, tokenBudget: unknown): Promise<{ text: string; isError: boolean }> => {
+    const found = createControllerTools(r.ctx, r.session).find((t) => t.name === 'resume_job_run')!;
+    const result = (await found.handler({ tokenBudget }, {})) as { content: { text: string }[]; isError?: boolean };
+    return { text: result.content[0]!.text, isError: result.isError === true };
+  };
+
+  it('writes the resume order for the halted run of the thread', async () => {
+    const r = await rig('ctl-job-resume');
+    await writeRunState(r.fx.home, stateOf(r, 'halted'));
+    const result = await resume(r, 5000);
+    assert.equal(result.isError, false, result.text);
+    const order = JSON.parse(await readFile(join(r.fx.home, 'jobs', 'runs', 'fake.check.20260101T0000', 'resume.json'), 'utf8')) as { tokenBudget: number; requestedBy: string };
+    assert.equal(order.tokenBudget, 5000);
+    assert.equal(order.requestedBy, 'U9');
+    assert.ok(r.session.updates.some((u) => u.includes('resume ordered')));
+  });
+
+  it('refuses a run that is not halted and a thread without a run', async () => {
+    const r = await rig('ctl-job-resume-refuse');
+    assert.match((await resume(r, 5000)).text, /no scheduled job run/);
+    await writeRunState(r.fx.home, stateOf(r, 'done'));
+    const result = await resume(r, 5000);
+    assert.equal(result.isError, true);
+    assert.match(result.text, /only a halted run/);
   });
 });

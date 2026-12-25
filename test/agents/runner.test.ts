@@ -1011,3 +1011,26 @@ describe('shell guard for every step (FAC-62)', () => {
     }
   });
 });
+
+describe('token budget (FAC-71)', () => {
+  it('aborts the attempt once the assistant messages used more than the budget, and reports the session', async () => {
+    // Each toolUse message is 245 tokens (10 + 200 + 30 in, 5 out); the same id counts once.
+    const stream = [toolUse('a', []), toolUse('a', []), toolUse('b', []), toolUse('c', []), toolUse('d', []), success({ ok: true })];
+    const { result, usages } = await runSession([stream], { tokenBudget: 500, session: { id: SESSION, resume: false } });
+    assert.equal(result.kind, 'error');
+    if (result.kind !== 'error') return;
+    assert.equal(result.message, 'token budget of 500 exceeded (735 used)');
+    assert.deepEqual(result.budget, { used: 735, limit: 500, sessionId: SESSION });
+    assert.equal(usages.length, 1);
+  });
+
+  it('under the budget the call is ok', async () => {
+    const { result } = await runSession([[toolUse('a', []), success({ ok: true })]], { tokenBudget: 500 });
+    assert.equal(result.kind, 'ok');
+  });
+
+  it('without a budget nothing is limited', async () => {
+    const { result } = await runSession([[toolUse('a', []), toolUse('b', []), toolUse('c', []), success({ ok: true })]], {});
+    assert.equal(result.kind, 'ok');
+  });
+});
