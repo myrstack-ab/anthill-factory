@@ -288,6 +288,8 @@ export interface AgentRequest<T> {
   escalate?: (message: string) => Promise<EscalationAnswer>;
   /** Ends the call as an error `stopped by request` when it aborts (FAC-28). */
   signal?: AbortSignal;
+  /** Halts the call once its assistant messages used more tokens (in + out) than this; the result is an error with `budget` (FAC-71). */
+  tokenBudget?: number;
 }
 
 /**
@@ -323,7 +325,7 @@ export type AgentResult<T> =
     }
   | { kind: 'abort'; reason: string }
   | { kind: 'escalated'; result: StepResult }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; budget?: { used: number; limit: number; sessionId?: string } };
 
 export interface AgentRunner {
   run<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;

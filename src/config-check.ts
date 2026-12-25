@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { configIssues, factoryConfigSchema, projectConfigPath, projectConfigSchema, projectMcpProblems, readConfigYaml, remoteMcpOf } from './config.js';
 import type { FactoryConfig } from './config.js';
 import { isFactoryProject, requestTypesFor } from './factory-project.js';
+import { loadProjectJobs } from './jobs/job.js';
 import { OVERRIDE_MODELS } from './work/order.js';
 
 /** One finding of the config check: the file, the key path and what is wrong. */
@@ -91,6 +92,16 @@ export async function checkProjectConfig(file: string, factory?: Pick<FactoryCon
   return problems;
 }
 
+/** Problems of the scheduled job files of a project (FAC-71): one per rejected file; a job needs a channel of its project. */
+export async function checkProjectJobs(factoryFile: string, project: string, channels?: Readonly<Record<string, string>>): Promise<ConfigProblem[]> {
+  const { jobs, errors } = await loadProjectJobs(factoryFile, project);
+  const problems: ConfigProblem[] = errors.map((e) => ({ file: e.file, key: e.key ?? '(file)', message: e.message }));
+  if (channels !== undefined && !Object.values(channels).includes(project)) {
+    for (const job of jobs) problems.push({ file: job.file, key: 'project', message: `project ${project} has no channel in slack.channels` });
+  }
+  return problems;
+}
+
 /** The project files beside a factory file: `only` when given, else every `projects/*.yml`. */
 async function projectFiles(factoryFile: string, only?: string): Promise<string[]> {
   if (only !== undefined) return [projectConfigPath(factoryFile, only)];
@@ -109,7 +120,10 @@ export async function checkConfigTree(factoryFile: string, options: { project?: 
   const problems = options.project === undefined ? await checkFactoryConfig(factoryFile) : [];
   const parsed = factoryConfigSchema.safeParse(await readConfigYaml(resolve(factoryFile)).catch(() => undefined));
   const factory = parsed.success ? { mcp: parsed.data.mcp } : undefined;
-  for (const file of await projectFiles(factoryFile, options.project)) problems.push(...(await checkProjectConfig(file, factory)));
+  for (const file of await projectFiles(factoryFile, options.project)) {
+    problems.push(...(await checkProjectConfig(file, factory)));
+    problems.push(...(await checkProjectJobs(factoryFile, basename(file).replace(/\.yml$/, ''), parsed.success ? parsed.data.slack.channels : undefined)));
+  }
   return problems;
 }
 
@@ -142,6 +156,7 @@ export async function checkConfigCommand(
   let failed = false;
   for (const file of files) {
     const problems = file === factoryFile ? await checkFactoryConfig(file) : await checkProjectConfig(file, factory);
+    if (file !== factoryFile) problems.push(...(await checkProjectJobs(factoryFile, basename(file).replace(/\.yml$/, ''), parsed.success ? parsed.data.slack.channels : undefined)));
     if (problems.length === 0) out(`ok ${file}`);
     else {
       failed = true;

@@ -49,7 +49,14 @@ src/
   steps/open-tasks.ts   the open tasks and what each waits for, for the controller's list_tasks
   steps/sign-off.ts     the sign-off gate (createSignOffGate) and its two definitions
   steps/references.ts   the context, spec, sign-offs and approved sketch handed to implement and review
-  prompts/<step>.md     controller, extract, judge, plan, sketch, sign-off, implement, review, investigate
+  prompts/<step>.md     controller, extract, judge, plan, sketch, sign-off, implement, review, investigate; job (scheduled job runs)
+  jobs/schedule.ts      parseSchedule, nextRun: hourly/daily/weekly and 5-field cron, UTC (§17)
+  jobs/job.ts           job file frontmatter schema, parseJobFile, loadProjectJobs
+  jobs/state.ts         run.json and resume.json of a job run under <home>/jobs/runs
+  jobs/tools.ts         the outcome tools open_pr, file_task, report; branch guard; mandatory-outcome check
+  jobs/run.ts           startJobRun, resumeJobRun, the Slack report
+  jobs/scheduler.ts     the one-minute tick and the serial queue
+  jobs/listen.ts        loads the jobs and starts the scheduler in `factory listen`
   report.ts             render report.md
   metrics.ts            per-run metrics facade: record, summarise, write metrics.json
   retry.ts              runRetry(taskId, deps): a new run of one task

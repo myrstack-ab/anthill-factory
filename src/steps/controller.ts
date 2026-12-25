@@ -29,6 +29,7 @@ import { clearSuspended, createWorkDir, readSuspended } from '../work/workdir.js
 import type { WorkDir } from '../work/workdir.js';
 import { autoOverride, keepApprovedSketch } from './judge.js';
 import { listOpenTasks } from './open-tasks.js';
+import { listRunStates, writeResumeOrder } from '../jobs/state.js';
 import { openPullRequestUrl } from './revision.js';
 import { controllableKeys, triggerMessage } from './mention.js';
 import { existingTasksOf } from './extract.js';
@@ -320,7 +321,7 @@ async function findTask(ctx: RunContext, raw: string): Promise<{ task: Task } | 
   return { task };
 }
 
-/** The twenty tools of the controller agent (`buildControllerCall` adds `file_task` and `github`): `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`. */
+/** The twenty-one tools of the controller agent (`buildControllerCall` adds `file_task` and `github`): `get_task`, `list_tasks`, `list_runs`, `read_run`, `read_task_log`, `read_slack_thread`, `read_github_issue`, `list_feedback`, `read_feedback`, `archive_feedback`, `update_task`, `resume_task`, `stop_task`, `close_task`, `reopen_task`, `import_github_issue`, `review_pull_request`, `shutdown_factory`, `list_sessions`, `terminate_session`, `resume_job_run`. */
 export function createControllerTools(ctx: RunContext, session: ControllerSession, options: ControllerOptions = {}): SdkTool[] {
   const lookup = (raw: string): Promise<{ task: Task } | { error: string }> => findTask(ctx, raw);
 
@@ -909,7 +910,21 @@ export function createControllerTools(ctx: RunContext, session: ControllerSessio
     },
   );
 
-  return [getTask, listTasks, listRuns, readRun, readTaskLog, readSlackThread, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession] as unknown as SdkTool[];
+  const resumeJobRun = tool(
+    'resume_job_run',
+    'Resumes the halted scheduled job run of this thread with a new token budget (FAC-71). Use it only when a person asks for it and gives or approves the budget. It takes effect at once: the factory continues the run within a minute.',
+    { tokenBudget: z.number().int().positive().describe('The new token budget of the run, in tokens (in + out), a positive integer.') },
+    async (args: { tokenBudget: number }) => {
+      const run = (await listRunStates(ctx.factory.home)).find((r) => r.thread.channel === ctx.thread.channel && r.thread.threadTs === ctx.thread.threadTs);
+      if (run === undefined) return fail('this thread has no scheduled job run');
+      if (run.status !== 'halted') return fail(`run ${run.runId} is ${run.status}: only a halted run can be resumed`);
+      await writeResumeOrder(ctx.factory.home, run.runId, { tokenBudget: args.tokenBudget, requestedBy: session.requestedBy, at: new Date().toISOString() });
+      session.updates.push(`job run ${run.runId}: resume ordered with a token budget of ${args.tokenBudget}`);
+      return ok(`${run.runId}: resume ordered with a token budget of ${args.tokenBudget}; the factory continues it within a minute`);
+    },
+  );
+
+  return [getTask, listTasks, listRuns, readRun, readTaskLog, readSlackThread, readGithubIssue, listFeedback, readFeedback, archiveFeedback, updateTask, resumeTask, stopTask, closeTask, reopenTask, importGithubIssue, reviewPullRequestTool, shutdownFactory, listSessions, terminateSession, resumeJobRun] as unknown as SdkTool[];
 }
 
 /**

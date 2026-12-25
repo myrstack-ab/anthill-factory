@@ -150,6 +150,20 @@ describe('check-config command', () => {
     assert.match(err[0]!, /factory\.yml: models\.judge: unknown model sonet/);
   });
 
+  it('reports a bad scheduled job file and exits 2; a good one passes (FAC-71)', async () => {
+    const good = '---\nschedule: daily\noutcomes:\n  report: optional\ntoken-budget: 10\n---\nGo.\n';
+    const file = await tree();
+    const dir = join(dirname(file), 'projects', 'portal', 'jobs');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'good.md'), good);
+    assert.deepEqual(problemLines(await checkConfigTree(file)), []);
+    await writeFile(join(dir, 'bad.md'), good.replace('daily', '61 * * * *'));
+    const err: string[] = [];
+    assert.equal(await checkConfigCommand(['--config', file], () => {}, (l) => err.push(l)), 2);
+    assert.equal(err.length, 1);
+    assert.match(err[0]!, /bad\.md: schedule: /);
+  });
+
   it('returns 2 for a usage error', async () => {
     const err: string[] = [];
     assert.equal(await checkConfigCommand(['--nope'], () => {}, (l) => err.push(l)), 2);

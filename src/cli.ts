@@ -54,6 +54,7 @@ import { addIssueLabel, commentOnIssue, ensureSubmittedLabel, getIssue, listLabe
 import { announce, offlineAnnouncements, onlineAnnouncements, processIdentity } from './channel/presence.js';
 import { stopListener } from './listener-stop.js';
 import { realTimers } from './watch/supervisor.js';
+import { startProjectJobs } from './jobs/listen.js';
 import { logCrashes, logFilePath, openFactoryLog, setProcessLog, type Logger } from './log.js';
 import { GitHubAppConfigError, registerGitHubAppFromEnv } from './git/github-app.js';
 import { ATTACHABLE_SLOTS, SLOT_NAMES, createWorkDir, isSlotName } from './work/workdir.js';
@@ -575,6 +576,27 @@ async function slackRun(configFile: string, factory: FactoryConfig, log: Logger)
     });
     out(`watching pull requests of ${project.repo} (${Object.keys(settings.triggers).join(', ') || 'no triggers'}, every ${settings.intervalMinutes} min)`);
     pollers.push(startPrWatching(watcher, Math.round(settings.intervalMinutes * 60_000), realTimers, logErr));
+  }
+
+  // Scheduled jobs (FAC-71): loaded once at start; a bad file is logged and the others still run.
+  const jobScheduler = await startProjectJobs({
+    configFile,
+    factory,
+    projects,
+    channel: listener.channel,
+    runnerFor: (project) =>
+      createSdkAgentRunner({
+        stepTimeoutMs: Math.round(project.limits.stepTimeoutMinutes * 60_000),
+        cacheTtl: cacheTtlOf(factory),
+        mcp: remoteMcpOf(factory),
+        ...(project.mcp !== undefined ? { workflowMcp: project.mcp } : {}),
+      }),
+    tasks: createTaskStore(factory.home, factory.taskPrefix),
+    log: logErr,
+  });
+  if (jobScheduler !== undefined) {
+    out('scheduled jobs: on');
+    pollers.push(jobScheduler);
   }
 
   const identity = processIdentity();

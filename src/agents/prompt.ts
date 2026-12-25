@@ -19,7 +19,7 @@ export const FOLLOWUP_PROMPTS = ['plan-followup', 'implement-followup', 'escalat
 export type FollowupPromptName = (typeof FOLLOWUP_PROMPTS)[number];
 
 /** The name of a prompt file under `src/prompts/`. */
-export type PromptName = AgentStepName | FollowupPromptName;
+export type PromptName = AgentStepName | FollowupPromptName | 'job';
 
 /** A prompt file split into its two parts, placeholders not yet filled. */
 export interface PromptTemplate {

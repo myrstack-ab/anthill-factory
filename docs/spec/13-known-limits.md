@@ -46,3 +46,4 @@ Part of the [Anthill Factory specification](../../FACTORY_SPEC.md).
   guard is a rule, not a sandbox. It can push `session/*` branches and open pull requests through the harness tools `push_branch` and `open_pull_request` (rules, not a sandbox); its commits carry the checkout's git identity. It cannot merge: a person reviews and merges. A stop-sign reaction added while the listener is down is missed (asking
   in the thread still closes the session). A turn is bounded only by the project's step timeout, so a long
   turn delays the drain of an update; messages that arrive meanwhile are saved and run after the restart.
+- **Scheduled jobs (FAC-71).** Schedules are UTC only. Times missed while the factory is down are not caught up. Job runs are one at a time and do not use the dispatcher. A job file change needs a restart. The token budget is checked after each model call, so a run can exceed it by one call.
