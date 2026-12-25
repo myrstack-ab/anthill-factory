@@ -36,6 +36,11 @@ model {
           code 'src/git/**'
         }
       }
+      jobs = component 'jobs' {
+        metadata {
+          code 'src/jobs/**'
+        }
+      }
       onboard = component 'onboard' {
         metadata {
           code 'src/onboard/**'
@@ -70,6 +75,7 @@ model {
   }
 
   src -> agents
+  src -> jobs
   src -> channel
   src -> pipeline
   src -> runs
@@ -78,6 +84,13 @@ model {
   agents -> src
   agents -> git
   git -> src
+  jobs -> src
+  jobs -> agents
+  jobs -> channel
+  jobs -> git
+  jobs -> tasks
+  jobs -> steps
+  jobs -> watch
   onboard -> src
   onboard -> channel
   onboard -> git
