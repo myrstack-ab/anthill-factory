@@ -355,7 +355,7 @@ The harness checks out the pull request's branch, merges the base branch into it
 for the agent) and writes the pull request description and all its comments into the worktree. A
 Sonnet agent, whose git is read-only, edits the files; the harness commits, runs the project's build
 and test commands (a failure sends it back to the agent, at most twice) and pushes to the same branch
-without force. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
+without force. The `prove` step is skipped for this flow, decided by the flow alone (never by the judge): a revision is not expected to add a test that fails first. The task stays in `validation`. Ask for it in the thread (below); the judge also chooses
 it when it judges a task that has an open pull request.
 
 A fifth flow, `config-change`, exists in `anthill-factory` only: mention the bot there with a request to

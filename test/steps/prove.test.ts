@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { commitAll, repoPath } from '../../src/git/workspace.js';
 import type { Workspace } from '../../src/git/workspace.js';
 import { runPipeline } from '../../src/pipeline/runner.js';
-import { PROVE_TEST_ONLY, proveStep } from '../../src/steps/prove.js';
+import { PROVE_FLOW_SKIPPED, PROVE_TEST_ONLY, proveStep } from '../../src/steps/prove.js';
 import type { ProveArtifact } from '../../src/steps/prove.js';
 import type { CriterionMethod, Step, StepResult } from '../../src/types.js';
 import {
@@ -143,6 +143,22 @@ describe('prove — a change made only of test files (spec §7.3)', () => {
     assert.equal(run.artifact.ran, false);
     assert.doesNotMatch(run.artifact.tail, /out-1/, 'the test command did not run');
     assertProofWorktreeRemoved(run);
+  });
+
+  it('the revision flow skips prove whatever the criteria: no test command, no proof worktree', async () => {
+    const run = await runProve(UNPROVEN_CHANGE, { project: WOULD_REWIND, flow: 'revision' });
+    assert.deepEqual(run.result, { kind: 'continue' });
+    assert.equal(run.artifact.ran, false);
+    assert.equal(run.artifact.reason, PROVE_FLOW_SKIPPED);
+    assert.match(run.artifact.tail, /flow skips prove/);
+    assertProofWorktreeRemoved(run);
+  });
+
+  it('the one-shot and solution flows still run prove with a test criterion', async () => {
+    for (const flow of ['one-shot', 'solution'] as const) {
+      const run = await runProve(UNPROVEN_CHANGE, { project: WOULD_REWIND, flow });
+      assert.equal(run.artifact.ran, true);
+    }
   });
 
   it('the artifact records ran: false with reason `test-only change`', async () => {
