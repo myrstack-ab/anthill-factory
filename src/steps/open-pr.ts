@@ -4,9 +4,11 @@ import { openPullRequest, pushBranch } from '../git/github.js';
 import { renderReport, rewindHistory, slackThreadLink } from '../report.js';
 import type { ReviewArtifact } from '../report.js';
 import { flowHasStep } from '../types.js';
-import type { RunContext, Step, StepResult } from '../types.js';
+import type { ChangeType, RunContext, Step, StepResult } from '../types.js';
 import { requireTaskAndWorkspace, stepTimeoutMs, tailLines } from './gates.js';
 import type { GatesArtifact } from './gates.js';
+import type { ClassifyArtifact } from './classify.js';
+import type { ProofReportArtifact } from './proof-report.js';
 import type { BaselineArtifact } from './prepare.js';
 import type { ProveArtifact } from './prove.js';
 import { readIntentSlot, readSignoffSlot, readSpecSlot, SIGNOFF_SLOTS } from '../work/slots.js';
@@ -32,6 +34,10 @@ export const openPrStep: Step = {
     const gates = await ctx.run.read<GatesArtifact>('gates');
     const prove = flowHasStep(ctx.task?.flow, 'prove') ? await ctx.run.read<ProveArtifact>('prove') : undefined;
     const review = await ctx.run.read<ReviewArtifact>('review');
+    const classify = flowHasStep(ctx.task?.flow, 'classify') && (await ctx.run.has('classify')) ? await ctx.run.read<ClassifyArtifact>('classify') : undefined;
+    const proofReport = flowHasStep(ctx.task?.flow, 'proof-report') && (await ctx.run.has('proof-report')) ? await ctx.run.read<ProofReportArtifact>('proof-report') : undefined;
+    // The config-change flow changes only configuration, and no proof kind belongs to it.
+    const changeTypes: ChangeType[] | undefined = ctx.task?.flow === 'config-change' ? ['config'] : classify?.changeTypes ?? proofReport?.changeTypes;
     // A run whose steps were replaced may have no baseline; the report then says nothing about it.
     const baseline = (await ctx.run.has('baseline')) ? await ctx.run.read<BaselineArtifact>('baseline') : undefined;
     const work = ctx.work;
@@ -54,6 +60,8 @@ export const openPrStep: Step = {
       rewinds: rewindHistory(await ctx.run.timeline()),
       threadLink: slackThreadLink(task.source),
       ...(baseline !== undefined ? { baseline } : {}),
+      ...(changeTypes !== undefined ? { changeTypes } : {}),
+      ...(proofReport !== undefined ? { proofReport } : {}),
       ...(intent !== undefined ? { intent: intent.body } : {}),
       ...(specSummary !== undefined ? { specSummary } : {}),
       ...(signoffs.length > 0 ? { signoffs } : {}),

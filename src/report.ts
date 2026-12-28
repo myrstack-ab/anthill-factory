@@ -3,7 +3,8 @@ import type { GateResult } from './steps/gates.js';
 import type { BaselineArtifact } from './steps/prepare.js';
 import { PROVE_TEST_ONLY } from './steps/prove.js';
 import type { ProveArtifact } from './steps/prove.js';
-import type { Task } from './types.js';
+import type { ProofReportArtifact } from './steps/proof-report.js';
+import type { ChangeType, ProofKind, Task } from './types.js';
 import type { SignoffRecord } from './work/slots.js';
 
 /** The `review` artifact: what the reviewer agent returns. */
@@ -37,7 +38,18 @@ export interface ReportInput {
   specSummary?: string;
   /** The task's sign-offs (FACTORY_SPEC §4.5) in gate order (plan, then sketches); absent or empty when none. */
   signoffs?: SignoffRecord[];
+  /** The change's types (FACTORY_SPEC §7.6); absent or empty means unclassified. */
+  changeTypes?: ChangeType[];
+  /** The `proof-report` artifact; its material is shown when it holds any kind. */
+  proofReport?: ProofReportArtifact;
 }
+
+const KIND_LABELS: Record<ProofKind, string> = {
+  screenshots: 'Screenshots',
+  'load-test': 'Load test',
+  'spec-change': 'Spec change',
+  'feature-docs': 'Feature documentation',
+};
 
 /**
  * A sign-off line of the report (FACTORY_SPEC §7.5): who approved what, when, and a link to their
@@ -123,6 +135,10 @@ export function renderReport(input: ReportInput): string {
   out.push(`- Task: ${task.id}`);
   out.push(`- Title: ${oneLine(task.title)}`);
   out.push(`- Type: ${task.type}`);
+  const changeTypes = input.changeTypes ?? input.proofReport?.changeTypes ?? [];
+  out.push(`- Change types: ${changeTypes.length > 0 ? changeTypes.join(', ') : 'unclassified'}`);
+  const proposed = input.proofReport?.proposedTypes ?? [];
+  if (proposed.length > 0) out.push(`- Proposed change types: ${proposed.map((t) => oneLine(t)).join(', ')}`);
   out.push(`- Slack thread: ${threadLink}`);
   out.push('');
 
@@ -140,6 +156,18 @@ export function renderReport(input: ReportInput): string {
       const quote = oneLine(signoff.quote);
       if (quote !== '') out.push('', `> ${quote}`);
       out.push('');
+    }
+  }
+
+  const proofKinds = input.proofReport?.kinds ?? [];
+  if (proofKinds.length > 0) {
+    out.push('## Proof and report', '');
+    for (const entry of proofKinds) {
+      out.push(`### ${KIND_LABELS[entry.kind]} (${entry.changeType})`, '');
+      if (entry.report !== null && entry.report.trim() !== '') out.push(entry.report.trim(), '');
+      for (const file of entry.files) {
+        out.push(/\.(png|jpe?g|gif|webp)$/i.test(file.path) ? `![${file.path}](${file.url})` : `- [${file.path}](${file.url})`, '');
+      }
     }
   }
 

@@ -81,7 +81,7 @@ describe('parsePromptFile — the two sections of a prompt file', () => {
 
 describe('prompt files — one per agent step under src/prompts (spec §9)', () => {
   it('the agent steps are extract, judge, survey, plan, sketch, sign-off, implement, revise, review, investigate, controller and factory-debug (spec §9)', () => {
-    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation']);
+    assert.deepEqual([...AGENT_STEPS], ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'classify', 'proof-report', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation']);
   });
 
   for (const step of AGENT_STEPS) {
@@ -132,6 +132,8 @@ describe('prompt files — one per agent step under src/prompts (spec §9)', () 
         thread: dataBlock('thread', '[]'),
         context: '',
       },
+      classify: { task: taskBlock(TASK), summary: dataBlock('summary', 'x'), files: dataBlock('files', 'added a.ts'), types: '- `ui`: x' },
+      'proof-report': { task: taskBlock(TASK), criteria: criteriaBlock(TASK), classification: dataBlock('classification', '{}'), brief: '### screenshots', diff: dataBlock('diff', 'x') },
       investigate: { task: taskBlock(TASK) },
       overseer: { event: dataBlock('failure', '{}'), projects: 'fake', journal: '(in your session)' },
       ideation: {

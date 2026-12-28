@@ -29,14 +29,28 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const SKETCH_PLANS = ['none', 'single', 'options'] as const;
 export type SketchPlan = (typeof SKETCH_PLANS)[number];
 
+/** The types of a change (FACTORY_SPEC §7.6); a change has one or more. */
+export const CHANGE_TYPES = ['business-logic', 'fix', 'feature', 'non-functional', 'docs', 'ui', 'config', 'infra', 'model', 'api', 'integration', 'dependencies', 'other'] as const;
+export type ChangeType = (typeof CHANGE_TYPES)[number];
+/** The kinds of proof material (FACTORY_SPEC §7.6). */
+export const PROOF_KINDS = ['screenshots', 'load-test', 'spec-change', 'feature-docs'] as const;
+export type ProofKind = (typeof PROOF_KINDS)[number];
+/** The change type each proof kind belongs to (FACTORY_SPEC §7.6). */
+export const PROOF_KIND_TYPE: Readonly<Record<ProofKind, ChangeType>> = {
+  screenshots: 'ui',
+  'load-test': 'non-functional',
+  'spec-change': 'business-logic',
+  'feature-docs': 'feature',
+};
+
 /** The flows (FACTORY_SPEC §4.2): each is an ordered list of the step names it runs; `judge` picks one. */
 export const FLOW_NAMES = ['one-shot', 'solution', 'investigate', 'revision', 'config-change'] as const;
 export type FlowName = (typeof FLOW_NAMES)[number];
 export const FLOWS: Readonly<Record<FlowName, readonly string[]>> = {
-  'one-shot': ['judge', 'prepare', 'implement', 'gates', 'prove', 'review', 'open-pr', 'report'],
+  'one-shot': ['judge', 'prepare', 'implement', 'classify', 'gates', 'prove', 'proof-report', 'review', 'open-pr', 'report'],
   solution: [
     'judge', 'survey', 'ideation', 'intent-sign-off', 'plan', 'plan-sign-off', 'sketch', 'sketch-sign-off', 'prepare',
-    'implement', 'gates', 'prove', 'review', 'open-pr', 'report',
+    'implement', 'classify', 'gates', 'prove', 'proof-report', 'review', 'open-pr', 'report',
   ],
   investigate: ['judge', 'investigate'],
   revision: ['judge', 'pr-checkout', 'revise', 'revision-checks', 'push-revision'],
@@ -84,11 +98,11 @@ export function isMcpWorkflow(value: string): value is McpWorkflow {
   return (MCP_WORKFLOWS as readonly string[]).includes(value);
 }
 
-export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation'] as const;
+export const AGENT_STEPS = ['extract', 'judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'classify', 'proof-report', 'configure', 'revise', 'review', 'investigate', 'controller', 'session', 'factory-debug', 'product-debug', 'overseer', 'escalation'] as const;
 export type AgentStepName = (typeof AGENT_STEPS)[number];
 
 /** The task-pipeline agents: they get `escalate` in place of `abort` (FAC-57). */
-export const WORKER_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'configure', 'revise', 'review', 'investigate'];
+export const WORKER_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', 'plan', 'sketch', 'sign-off', 'implement', 'classify', 'proof-report', 'configure', 'revise', 'review', 'investigate'];
 
 /** The request types a controller follow-on may name (FACTORY_SPEC §4.2). */
 export const REQUEST_TYPES = ['change', 'question', 'controller', 'debug', 'product-debug', 'session'] as const;

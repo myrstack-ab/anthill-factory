@@ -125,4 +125,34 @@ the failing criteria and blocking findings as text.
   user id), when, the plan round or the option and sketch round, a link to
   their message, and their message quoted;
 - gate results (command, exit code) and the red/green result;
+- the change types (§7.6), as `- Change types: ui, feature`, or `unclassified`, and any proposed new types;
+- the proof and report (§7.6), under `## Proof and report` between the sign-off and the criteria, when proof is required;
 - the number of rewinds the run used, with their findings' first lines.
+
+The red/green proof of §7.3 is a different thing from the proof of §7.6 and stays the `prove` step.
+
+### 7.6 Change types, proof and report
+
+**Change types.** A change has a list of one or more types, not one: `business-logic` (expected behaviour changes; the spec changed), `fix` (the solution did not follow the spec and now does), `feature` (a new behaviour or scenario), `non-functional` (no spec or UI change: performance, refactoring), `docs` (prose or comments only), `ui` (a visual component: styling, components, composition or flow; copy alone does not count), `config` (non-code changes that affect what or how the application does), `infra` (infrastructure definitions: IaC, deployment templates, pipelines), `model` (domain, database or DTO models, or business concepts), `api` (the exposed programmatic or integration surface), `integration` (the application consumes another API differently), `dependencies` (adds or changes dependencies in the build tool) and `other` (an escape hatch; the classifier names the missing category in `proposedTypes`). A type outside this list is rejected. The task `type` (`bug | feature | tweak`, §5) describes the task and is unchanged.
+
+**`classify` (agent, model `models.classify`, default `haiku`).** Runs after `implement` in `one-shot` and `solution`. It reads the implementer's summary and the changed files (read-only, git read-only) and returns `changeTypes`, `proposedTypes` and a reason; the `classify` artifact is rewritten on every attempt. `config-change` has no `classify`: its change is always `['config']`.
+
+**`proof-report` (agent, model `models.proof-report`, default `sonnet`).** Runs after `prove`, so after `gates`. It is one step for what the task calls the proof step (the material) and the report step (its digest); `report` stays the Slack step. From the classification and the project's `proof` settings it works out the required kinds:
+
+| Kind | Change type | Material | Report |
+|---|---|---|---|
+| `screenshots` | `ui` | at least one image captured by a script that runs the project | `REPORT.md` |
+| `load-test` | `non-functional` | the load-test script and its results | `REPORT.md` |
+| `spec-change` | `business-logic` | the change to the spec | `REPORT.md` |
+| `feature-docs` | `feature` | documentation of the feature | `REPORT.md` |
+
+With no required kind, the step writes an empty artifact and makes no agent call: no proof means no report. Otherwise an agent that did not write the change runs the project, writes scripts and material, and writes `REPORT.md` (what shipped and what follows) into `<proof.dir>/<task-id>/<kind>/`. Its write tools reach only those directories and its git is read-only. For each kind it returns `produced`, `change-defect` (the work does not do what the task says) or `unable` (the environment failed). The harness then:
+
+- aborts with `proof agent changed files outside the proof directory` when any uncommitted path lies outside the material directories;
+- rewinds to `implement` on a `change-defect`, with findings starting `proof found a defect in the change`; the rewind counts against `limits.rewinds`, and the next attempt runs `classify`, `gates`, `prove` and `proof-report` again;
+- aborts with `proof material missing: <kind> (<type>): <what>` when a required kind has no material (for `screenshots` at least one image; for the others a file other than `REPORT.md`) or lacks a required `REPORT.md`. This is the build failing for a UI change with no screenshots;
+- otherwise commits the material as `proof: <task-id>` and records links at that commit (`https://github.com/<repo>/blob/<sha>/<path>?raw=true`) and each report, cut to 6000 characters. The commit comes after `gates`, so the build, lint and test commands do not check it and the size limits do not count it; `review` sees it in the diff.
+
+**Per-project config.** The optional `proof` block (§8) sets `dir` (default `.factory/proof`) and, per kind, `proof` and `report` (both default `true`). A kind with `proof: false` is not enforced and has no report, whatever its `report` says. With no block every kind is on.
+
+**Pull request body.** `## Proof and report` lists one `### <kind> (<type>)` per required kind: the inlined report, images as `![path](url)`, other files as links. It is omitted when no proof is required.
