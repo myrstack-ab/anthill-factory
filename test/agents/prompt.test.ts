@@ -393,6 +393,25 @@ describe('callAgent — AgentCall.model', () => {
   });
 });
 
+describe('callAgent — task stepTimeoutMinutes override (FAC-74)', () => {
+  it('sets the request timeout from the order override and leaves it unset otherwise', async () => {
+    const fx = await makeFixture('call-timeout');
+    try {
+      for (const [minutes, expected] of [[undefined, undefined], [90, 5_400_000]] as const) {
+        const ctx = await newRun(fx);
+        ctx.factory = factoryConfig(fx);
+        if (minutes !== undefined) ctx.order = { overrides: { stepTimeoutMinutes: minutes } } as typeof ctx.order;
+        const agents = scriptedAgents().queue('product-debug', okResult({ ok: true }));
+        ctx.agents = agents;
+        await callAgent(ctx, { step: 'product-debug', access: 'read', schema: z.object({ ok: z.boolean() }), vars: { project: 'p', stack: '', commands: '', tests: '', context: '', request: '', thread: '' } });
+        assert.equal(agents.calls[0]!.timeoutMs, expected);
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+});
+
 describe('mcpWorkflowOf and callAgent workflow (FAC-37)', () => {
   it('resolves the workflow of a call', () => {
     assert.equal(mcpWorkflowOf({ task: { ...TASK, flow: 'one-shot' } }), 'one-shot');
