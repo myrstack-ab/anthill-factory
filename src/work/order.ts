@@ -8,14 +8,16 @@ import type { WorkDir } from './workdir.js';
  * A run order (FACTORY_SPEC §4.2): what a person, through the `controller`, asked of the next run of
  * a task besides its start step. It is kept as `<home>/work/<ID>/order.json`, so it still holds when
  * the run suspends for a sign-off or is started again from the task's thread; the exit routine
- * deletes it when a run completes or discards the task, and a new order replaces it.
+ * deletes it when a run completes or discards the task, and a new order replaces it. A person's
+ * sign-off answer (a thread reply or a button click, approve or revise) supersedes the order's
+ * message and guidance: the gate then drops `request`, `guidance` and `refusal` and keeps the rest.
  */
 export interface RunOrder {
   /** The step the person asked for. */
   from: string;
   requestedBy: string;
-  /** The person's message, verbatim. */
-  request: string;
+  /** The person's message, verbatim; dropped when a sign-off answer supersedes it. */
+  request?: string;
   /** Extra instructions for the agents of the run. */
   guidance?: string;
   /** Why `judge` had turned the task down, when it had. */

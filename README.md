@@ -493,7 +493,7 @@ What to know:
 
 - Going past `judge` does not skip a missing or unapproved plan or mock-up. Say so if you want to do without one.
 - When `judge` refuses a task again, add something that answers its reason, or force the task. The same request is not judged over and over, and a task you forced stays forced when it runs again.
-- Instructions and changed limits stay with the task through sign-offs and later runs, until a run completes, the task is discarded or you give a new order.
+- Instructions and changed limits stay with the task through sign-offs and later runs, until a run completes, the task is discarded or you give a new order. Your answer to a sign-off (approve or revise) supersedes the order's message and guidance, so an older "go with option 1" does not override a later "go with 2".
 - Continuing from earlier code repeats the baseline and all checks. If that code conflicts with the current base branch the run aborts; ask for a fresh start then.
 - Only tasks that are `new`, `triaged`, `blocked`, `waiting` or `discarded` can be controlled, and an `in-progress` task whose run crashed. Closing also refuses `validation` and `done` tasks. A task with a run in flight cannot, and a run can only be started from the channel the task was filed in.
 

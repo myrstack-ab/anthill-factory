@@ -138,9 +138,10 @@ const GUIDED_STEPS: readonly AgentStepName[] = ['judge', 'survey', 'ideation', '
  */
 export function orderSection(order: RunContext['order']): string {
   if (order === undefined) return '';
-  const parts = [`The person's message:\n${order.request}`];
+  const parts = order.request !== undefined ? [`The person's message:\n${order.request}`] : [];
   if (order.guidance !== undefined) parts.push(`Guidance for this run:\n${order.guidance}`);
   if (order.refusal !== undefined) parts.push(`Why the \`judge\` step had turned the task down before:\n${order.refusal}`);
+  if (parts.length === 0) return '';
   return [
     '',
     '',
