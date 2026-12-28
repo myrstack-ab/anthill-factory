@@ -40,6 +40,8 @@ models:                # model per agent step
   review: sonnet
   implement: sonnet    # optional, default sonnet
   survey: haiku        # optional, default haiku (the survey before plan, §4.5)
+  classify: haiku      # optional, default haiku (the change-type classifier, §7.6)
+  proof-report: sonnet # optional, default sonnet (the proof and report agent, §7.6)
   plan: opus           # optional, default opus
   sketch: sonnet       # optional, default sonnet
   investigate: sonnet  # optional, default sonnet
@@ -206,6 +208,8 @@ handed to the workflow; `max-invocations` overrides the block's cap for that tri
 is off. Unknown keys are rejected.
 
 A run order can change the limits and the models for one task (§4.2).
+
+**`proof`** (projects/<name>.yml, optional, §7.6) sets the proof and report a change needs by type. `dir` (default `.factory/proof`) is where material goes, in `<dir>/<task-id>/<kind>/`. `kinds` has the keys `screenshots` (for `ui`), `load-test` (`non-functional`), `spec-change` (`business-logic`) and `feature-docs` (`feature`), each `{ proof: true, report: true }` by default. With `proof: false` a kind is not required and has no report; with `report: false` the material is required but no `REPORT.md`. Unknown keys are rejected. Without the block every kind is on.
 
 **`slack.triggers`** validation: `match` must compile with `new RegExp`; `workflow` must be a request
 type; `project` must be a value of `slack.channels`; `channel`, when given, must map to that project;

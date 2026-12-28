@@ -250,6 +250,34 @@ export async function commitAll(worktree: string, message: string): Promise<bool
   return true;
 }
 
+export interface PendingFile {
+  /** Path relative to the repository root, forward slashes. */
+  path: string;
+  status: ChangeStatus;
+}
+
+/** The uncommitted files of the worktree, untracked ones listed one by one; ignored files are not listed. */
+export async function pendingFiles(worktree: string): Promise<PendingFile[]> {
+  const output = await git(worktree, 'status --porcelain=v1 -uall -z');
+  const entries = output.split('\0').filter((entry) => entry !== '');
+  const files: PendingFile[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const xy = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (xy.includes('R') || xy.includes('C')) {
+      // The next entry is the source path of the rename or copy.
+      const from = entries[(i += 1)];
+      if (xy.includes('R') && from !== undefined) files.push({ path: from, status: 'deleted' });
+      files.push({ path, status: 'added' });
+      continue;
+    }
+    const status: ChangeStatus = xy.includes('D') ? 'deleted' : xy.includes('?') || xy.includes('A') ? 'added' : 'modified';
+    files.push({ path, status });
+  }
+  return files;
+}
+
 /**
  * Merges `branch` into the worktree's branch, after dropping what commands left uncommitted. Returns
  * false, with the worktree as it was, when the two conflict.

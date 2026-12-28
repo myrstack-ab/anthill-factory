@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { DEFAULT_PROOF } from './proof.js';
+import type { ProofSettings } from './proof.js';
 import { AGENT_STEPS, MCP_WORKFLOWS, REQUEST_TYPES } from './types.js';
 import type { AgentStepName, McpWorkflow } from './types.js';
 import { PR_REVIEW_RULES } from './pr-review/rules.js';
@@ -105,6 +107,10 @@ export const factoryConfigSchema = z
       extract: z.string().min(1),
       judge: z.string().min(1),
       review: z.string().min(1),
+      /** The `classify` step's model; default `DEFAULT_MODELS.classify`. */
+      classify: z.string().min(1).optional(),
+      /** The `proof-report` step's model; default `DEFAULT_MODELS['proof-report']`. */
+      'proof-report': z.string().min(1).optional(),
       /** The `implement` step's model; default `DEFAULT_MODELS.implement`. */
       implement: z.string().min(1).optional(),
       /** The `revise` step's model; default `DEFAULT_MODELS.revise`. */
@@ -345,6 +351,8 @@ export type TriggerRule = FactoryConfig['slack']['triggers'][number];
 /** The model of an agent step when `factory.yml` names none (FACTORY_SPEC §8). */
 export const DEFAULT_MODELS = {
   implement: 'sonnet',
+  classify: 'haiku',
+  'proof-report': 'sonnet',
   configure: 'sonnet',
   revise: 'sonnet',
   plan: 'opus',
@@ -433,6 +441,17 @@ export interface AutoMergeSettings {
   rules: PrReviewRule[];
 }
 export const DEFAULT_AUTO_MERGE: AutoMergeSettings = { mode: 'explicit_approve', rules: ['docs-only'] };
+
+/** One proof kind of the `proof` block: both settings default to on. */
+function proofKind(label: string) {
+  return z
+    .strictObject({
+      proof: z.boolean().default(true).describe('Whether this kind of proof material is required for a change of its type.'),
+      report: z.boolean().default(true).describe('Whether a report is required with the material; ignored when `proof` is false.'),
+    })
+    .default({ proof: true, report: true })
+    .describe(label);
+}
 
 const command = z.string().min(1).optional();
 const positiveInt = z.number().int().positive();
@@ -574,6 +593,21 @@ export const projectConfigSchema = z
       .optional()
       .describe('PR review settings; optional block, absent means the defaults. PR watching is configured under `pr-watch`, not here.'),
     mcp: projectMcpBlock(),
+    proof: z
+      .strictObject({
+        dir: z.string().min(1).default(DEFAULT_PROOF.dir).describe('Directory in the repository for proof material; material goes in `<dir>/<task-id>/<kind>/`.'),
+        kinds: z
+          .strictObject({
+            screenshots: proofKind('Screenshots, required for a `ui` change.'),
+            'load-test': proofKind('Load test, required for a `non-functional` change.'),
+            'spec-change': proofKind('Spec change, required for a `business-logic` change.'),
+            'feature-docs': proofKind('Feature documentation, required for a `feature` change.'),
+          })
+          .default(DEFAULT_PROOF.kinds)
+          .describe('Per kind (`screenshots` for ui, `load-test` for non-functional, `spec-change` for business-logic, `feature-docs` for feature): whether proof and report are expected. All on by default.'),
+      })
+      .optional()
+      .describe('Proof and report settings (FACTORY_SPEC §7.6); optional block, absent means every kind on.'),
     debug: z
       .strictObject({
         context: z.string().optional().describe('Free-form project-specific instructions for the debugger agent.'),
@@ -616,6 +650,7 @@ export const projectConfigSchema = z
             intervalMinutes: c['github-issues']['interval-minutes'],
           },
         }),
+    ...(c.proof === undefined ? {} : { proof: { dir: c.proof.dir, kinds: c.proof.kinds } as ProofSettings }),
     ...(c['pr-watch'] === undefined ? {} : { prWatch: prWatchSettings(c['pr-watch']) }),
     ...(c['pull-requests'] === undefined
       ? {}
@@ -652,6 +687,11 @@ export function revisionRoundsOf(project: ProjectConfig): number {
 /** A project's auto-merge settings (FAC-32); without the `pull-requests` block, the defaults. */
 export function autoMergeSettings(project: ProjectConfig): AutoMergeSettings {
   return project.pullRequests?.autoMerge ?? DEFAULT_AUTO_MERGE;
+}
+
+/** A project's proof settings (FACTORY_SPEC §7.6); without the `proof` block, every kind on. */
+export function proofSettings(project: ProjectConfig): ProofSettings {
+  return project.proof ?? DEFAULT_PROOF;
 }
 
 // ---- loading ----

@@ -6,7 +6,7 @@ import type { ReportInput, ReviewArtifact } from '../src/report.js';
 import type { TimelineEntry } from '../src/runs/rundir.js';
 import type { GateResult } from '../src/steps/gates.js';
 import type { BaselineArtifact } from '../src/steps/prepare.js';
-import type { Task } from '../src/types.js';
+import type { ChangeType, Task } from '../src/types.js';
 import type { SignoffRecord } from '../src/work/slots.js';
 
 const TASK: Task = {
@@ -464,5 +464,51 @@ describe('slackMessageLink — the link to one Slack message', () => {
     );
     assert.equal(slackMessageLink('C0123ABCD', '1734251000.001200', '1734251000.001200'), 'https://slack.com/archives/C0123ABCD/p1734251000001200');
     assert.equal(slackMessageLink('C0123ABCD', '1734251000.001200'), 'https://slack.com/archives/C0123ABCD/p1734251000001200');
+  });
+});
+
+describe('renderReport — change types and proof (FACTORY_SPEC §7.6)', () => {
+  const proofReport = {
+    changeTypes: ['ui', 'feature'] as ChangeType[],
+    proposedTypes: ['telemetry'],
+    kinds: [
+      {
+        kind: 'screenshots' as const,
+        changeType: 'ui' as const,
+        files: [{ path: '.factory/proof/FAC-12/screenshots/home.png', url: 'https://github.com/o/r/blob/abc/.factory/proof/FAC-12/screenshots/home.png?raw=true' }],
+        report: 'REPORT-TEXT: the page shows a button.',
+      },
+    ],
+    costUsd: 0,
+  };
+
+  it('lists the change types, or unclassified', () => {
+    assert.ok(renderReport(input({ changeTypes: ['ui', 'feature'] })).includes('- Change types: ui, feature'));
+    assert.ok(renderReport(input()).includes('- Change types: unclassified'));
+    assert.ok(renderReport(input({ changeTypes: [] })).includes('- Change types: unclassified'));
+  });
+
+  it('lists proposed types', () => {
+    assert.ok(renderReport(input({ changeTypes: ['other'], proofReport: { ...proofReport, kinds: [] } })).includes('- Proposed change types: telemetry'));
+  });
+
+  it('shows the proof section with the report and the screenshot, between the sign-off and the criteria', () => {
+    const report = renderReport(input({ changeTypes: ['ui', 'feature'], proofReport }));
+    assert.ok(report.includes('## Proof and report'));
+    assert.ok(report.includes('### Screenshots (ui)'));
+    assert.ok(report.includes('REPORT-TEXT: the page shows a button.'));
+    assert.ok(report.includes('![.factory/proof/FAC-12/screenshots/home.png](https://github.com/o/r/blob/abc/.factory/proof/FAC-12/screenshots/home.png?raw=true)'));
+    assert.ok(report.indexOf('## Proof and report') < report.indexOf('## Acceptance criteria'));
+  });
+
+  it('links a file that is not an image', () => {
+    const files = [{ path: 'd/usage.md', url: 'https://x/usage.md' }];
+    const report = renderReport(input({ proofReport: { ...proofReport, kinds: [{ ...proofReport.kinds[0]!, files, report: null }] } }));
+    assert.ok(report.includes('- [d/usage.md](https://x/usage.md)'));
+  });
+
+  it('omits the section when no proof is required', () => {
+    assert.ok(!renderReport(input({ proofReport: { ...proofReport, kinds: [] } })).includes('## Proof and report'));
+    assert.ok(!renderReport(input()).includes('## Proof and report'));
   });
 });

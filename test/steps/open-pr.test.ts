@@ -66,6 +66,13 @@ async function readyRun(title?: string): Promise<{ ctx: TaskRunContext; workspac
   await ctx.run.write('gates', GATES);
   await ctx.run.write('prove', PROVE);
   await ctx.run.write('review', REVIEW);
+  await ctx.run.write('classify', { changeTypes: ['ui', 'feature'], proposedTypes: [], reason: 'x', costUsd: 0 });
+  await ctx.run.write('proof-report', {
+    changeTypes: ['ui', 'feature'],
+    proposedTypes: [],
+    kinds: [{ kind: 'screenshots', changeType: 'ui', files: [{ path: '.factory/proof/x/screenshots/a.png', url: 'https://github.com/o/r/blob/abc/a.png?raw=true' }], report: 'SHOWN-REPORT' }],
+    costUsd: 0,
+  });
   return { ctx, workspace };
 }
 
@@ -320,6 +327,28 @@ describe('open-pr with dry-run — no push (spec §8 dry-run, §2 principle 2)',
     assert.equal(gitOut(workspace.path, ['rev-parse', 'HEAD']), head);
     assert.equal(gitOut(workspace.path, ['status', '--porcelain']), '');
     assert.equal(existsSync(join(workspace.path, 'report.md')), false, 'the report is not written into the worktree');
+  });
+});
+
+describe('open-pr — change types and proof (FACTORY_SPEC §7.6)', () => {
+  it('the report lists the change types and the screenshot section', async () => {
+    const { ctx } = await runOpenPr();
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.ok(report.includes('- Change types: ui, feature'), report);
+    assert.ok(report.includes('## Proof and report'), report);
+    assert.ok(report.includes('![.factory/proof/x/screenshots/a.png](https://github.com/o/r/blob/abc/a.png?raw=true)'), report);
+    assert.ok(report.includes('SHOWN-REPORT'), report);
+  });
+
+  it('config-change shows config and no proof section', async () => {
+    const ctx = await newRun(fx, { flow: 'config-change' });
+    await addWorkspace(fx, ctx);
+    await ctx.run.write('gates', GATES);
+    await ctx.run.write('review', REVIEW);
+    await openPrStep.run(ctx);
+    const report = await readFile(ctx.run.reportPath, 'utf8');
+    assert.ok(report.includes('- Change types: config'), report);
+    assert.ok(!report.includes('## Proof and report'), report);
   });
 });
 

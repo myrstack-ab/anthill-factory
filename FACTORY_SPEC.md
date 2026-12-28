@@ -26,6 +26,7 @@ The text lives in one file per section under `docs/spec/`; section numbers (`§4
 | 7.3 | Red/green proof (harness) | [07-verification.md](docs/spec/07-verification.md) | Proving tests fail without the change and pass with it |
 | 7.4 | Review (agent) | [07-verification.md](docs/spec/07-verification.md) | The fresh-context reviewer: input, verdicts, findings |
 | 7.5 | Verification report | [07-verification.md](docs/spec/07-verification.md) | `report.md`: the PR body and the task's evidence |
+| 7.6 | Change types, proof and report | [07-verification.md](docs/spec/07-verification.md) | Classifying a change with one or more types (`classify`), the proof material each type needs and its report (`proof-report`), per-project `proof` settings, and the `## Proof and report` section of the PR body |
 | 8 | Configuration | [08-configuration.md](docs/spec/08-configuration.md) | `factory.yml` (incl. `dispatch` limits, `slack.triggers` and remote `mcp` servers) and `projects/<name>.yml` (incl. `pr-watch` and per-workflow `mcp`): keys, defaults, validation |
 | 8.1 | Project config reference | [08.1-project-config-reference.md](docs/spec/08.1-project-config-reference.md) | Generated key list of `projects/<name>.yml` (keys, allowed values, defaults, descriptions) from `projectConfigSchema`; used by the `configure` agent; a test fails on drift |
 | 9 | Agents | [09-agents.md](docs/spec/09-agents.md) | Agent steps: access levels, structured outputs, reader agents, `AgentRunner` interface |

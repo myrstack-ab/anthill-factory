@@ -423,6 +423,10 @@ export function scriptedAgents(): ScriptedAgents {
       if (req.step === 'controller' && !queues.get('controller')?.length) return followOn('change', 'default') as AgentResult<T>;
       // Likewise an unqueued survey call writes `SURVEY_BRIEF`: tests that do not care about the brief stay as they are.
       if (req.step === 'survey' && !queues.get('survey')?.length) return surveyed() as AgentResult<T>;
+      // Likewise an unqueued classify call answers `fix`, a type that needs no proof material.
+      if (req.step === 'classify' && !queues.get('classify')?.length) {
+        return { kind: 'ok', output: { changeTypes: ['fix'], proposedTypes: [], reason: 'default' }, costUsd: 0 } as AgentResult<T>;
+      }
       calls.push(request);
       const next = queues.get(req.step)?.shift();
       if (next === undefined) throw new Error(`scripted agents: no result queued for step ${req.step}`);

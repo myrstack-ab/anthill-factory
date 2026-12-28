@@ -143,6 +143,7 @@ repositories of other owners use the machine's authentication. Details:
 | `models.session` | The model of an interactive session (below) when the launch message names none of `haiku`, `sonnet`, `opus`; optional, default `sonnet`. |
 | `models.revise` | The model of the `revise` step of the `revision` flow; optional, default `sonnet`. |
 | `models.survey` | The model of the `survey` step, which maps the code a task touches before `plan`; optional, default `haiku`. |
+| `models.classify`, `models.proof-report` | The model of the `classify` step (change types) and of the `proof-report` step (proof material and report); optional, default `haiku` and `sonnet`. |
 | `models.reader` | The model of the reader agents that `survey`, `plan`, `investigate` and `implement` (without a brief) delegate reading to; optional, default `haiku`. |
 | `models.overseer` | The model of the overseer (below); optional, default `sonnet`. |
 | `overseer.enabled` | `false` turns the overseer off; default `true`. |
@@ -164,6 +165,22 @@ To check the configuration without starting anything, run `npm run check-config`
 (models, the project file of each channel, trigger workflows, a project's `name` matching its file name). It
 prints one `<file>: <key>: <message>` line per problem and exits 2, or prints `ok <file>` and exits 0.
 The watch runs it when it verifies an update.
+
+## Change types, proof and report
+
+After `implement`, a cheap `classify` agent labels the change with one or more types: `business-logic`, `fix`, `feature`, `non-functional`, `docs`, `ui`, `config`, `infra`, `model`, `api`, `integration`, `dependencies` or `other` (with a proposal for the missing category). The pull request lists them. After the red/green `prove` step, `proof-report` has an agent that did not write the change produce proof material and a `REPORT.md` for each type that needs it: screenshots for `ui`, a load test for `non-functional`, a spec change for `business-logic`, feature documentation for `feature`. The harness commits the material under `.factory/proof/<task-id>/<kind>/` and the PR body gets a `## Proof and report` section with the reports and the screenshots. A run with a `ui` change and no screenshots fails. No proof required means no report. Set it per project in `projects/<name>.yml`; every kind is on by default:
+
+```yaml
+proof:
+  dir: .factory/proof
+  kinds:
+    screenshots:  { proof: true, report: true }   # ui
+    load-test:    { proof: false }                # non-functional: off
+    spec-change:  { proof: true, report: true }   # business-logic
+    feature-docs: { proof: true, report: true }   # feature
+```
+
+See `docs/spec/07-verification.md` §7.6.
 
 ## GitHub issues
 
@@ -324,7 +341,7 @@ and `plan` steps do not run.
 ## Flows
 
 A flow is the sequence of steps a task runs. `judge` picks one: `one-shot` (judge, prepare,
-implement, then the checks and the pull request) for very straightforward changes with no product
+implement, classify, then the checks, the proof and the pull request) for very straightforward changes with no product
 ambiguity, or `solution` (adds the survey, plan, sign-offs and mock-ups below) for new abstractions, core
 infrastructure, new dependencies, UX design, product ambiguity or matters of taste. `solution` allows
 larger changes (50 files, 5000 lines); `one-shot` allows at least 20 files and 400 lines. To choose yourself, add

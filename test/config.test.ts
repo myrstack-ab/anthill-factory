@@ -1,10 +1,11 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { requiredProof } from '../src/proof.js';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseConfig, projectConfigSchema, autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, overseerSettings, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
+import { proofSettings, parseConfig, projectConfigSchema, autoMergeSettings, ConfigError, DEFAULT_MODELS, DEFAULT_REVISION_ROUNDS, loadFactoryConfig, loadProjectConfig, productDebugModel, projectConfigPath, readerModel, overseerSettings, remoteMcpOf, revisionRoundsOf, cacheTtlOf, sessionStrategyOf, stepModel, warmMinutesOf } from '../src/config.js';
 import type { FactoryConfig } from '../src/config.js';
 import { fakeProject } from './fixture.js';
 import { makeTmpDir, removeTmpDir } from './tmp.js';
@@ -381,7 +382,7 @@ describe('stepModel — the model of an agent step (FACTORY_SPEC §8, §9)', () 
   });
 
   it('implement, plan, sketch and sign-off fall back to their defaults: sonnet, opus, sonnet, haiku', () => {
-    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet', overseer: 'sonnet', escalation: 'sonnet' });
+    assert.deepEqual(DEFAULT_MODELS, { implement: 'sonnet', classify: 'haiku', 'proof-report': 'sonnet', configure: 'sonnet', revise: 'sonnet', plan: 'opus', sketch: 'sonnet', investigate: 'sonnet', 'sign-off': 'haiku', controller: 'sonnet', session: 'sonnet', survey: 'haiku', ideation: 'sonnet', reader: 'haiku', 'factory-debug': 'opus', 'product-debug': 'sonnet', overseer: 'sonnet', escalation: 'sonnet' });
     assert.equal(stepModel(base, 'factory-debug'), 'opus');
     assert.equal(stepModel(base, 'implement'), 'sonnet');
     assert.equal(stepModel(base, 'plan'), 'opus');
@@ -513,6 +514,39 @@ describe('pr-watch (FAC-8)', () => {
     assert.equal((await load('pr-watch:\n  green:\n    enabled: true\n')).prWatch?.triggers.green?.workflow, 'notify');
     await assertInvalid(load('pr-watch:\n  conflict:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.conflict.workflow');
     await assertInvalid(load('pr-watch:\n  checks-failed:\n    enabled: true\n    workflow: pr-review\n'), 'pr-watch.checks-failed.workflow');
+  });
+});
+
+describe('proof (FAC-78)', () => {
+  const LIMITS = 'limits:\n  files: 10\n  lines: 400\n  rewinds: 2\n  step-timeout-minutes: 20\n';
+  const base = 'name: spark\nrepo: o/r\nbase: main\n';
+  const load = async (block: string) => loadProjectConfig(await writeConfig('spark.yml', `${base}${block}${LIMITS}`));
+
+  it('without the block every kind is on, with report', async () => {
+    const config = await load('');
+    assert.equal('proof' in config, false);
+    assert.equal(proofSettings(config).dir, '.factory/proof');
+    assert.deepEqual(proofSettings(config).kinds.screenshots, { proof: true, report: true });
+    assert.deepEqual(requiredProof(['ui'], proofSettings(config)).map((r) => r.kind), ['screenshots']);
+  });
+
+  it('a disabled kind is not required, and a kind with proof off has no report', async () => {
+    const config = await load('proof:\n  kinds:\n    load-test:\n      proof: false\n    screenshots:\n      report: false\n');
+    const settings = proofSettings(config);
+    assert.deepEqual(settings.kinds['load-test'], { proof: false, report: true });
+    assert.deepEqual(requiredProof(['non-functional'], settings), []);
+    assert.deepEqual(requiredProof(['ui'], settings), [{ kind: 'screenshots', changeType: 'ui', report: false }]);
+    assert.deepEqual(settings.kinds['spec-change'], { proof: true, report: true });
+  });
+
+  it('rejects an unknown kind and an unknown key', async () => {
+    await assertInvalid(load('proof:\n  kinds:\n    video:\n      proof: true\n'), 'proof.kinds');
+    await assertInvalid(load('proof:\n  kinds:\n    screenshots:\n      required: true\n'), 'proof.kinds.screenshots');
+  });
+
+  it('classify and proof-report fall back to haiku and sonnet', () => {
+    assert.equal(DEFAULT_MODELS.classify, 'haiku');
+    assert.equal(DEFAULT_MODELS['proof-report'], 'sonnet');
   });
 });
 
