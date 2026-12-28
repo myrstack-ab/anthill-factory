@@ -261,6 +261,9 @@ Every key, its allowed values and default are in the generated
 the file, so it is always current; print it with `npm run config-reference`. See also
 [PR watching](#pr-watching), [PR review and auto-merge](#pr-review-and-auto-merge) and [GitHub issues](#github-issues).
 
+A step times out after 60 minutes by default. Set `limits.step-timeout-minutes` in the project file to change it
+for the project; a task's `stepTimeoutMinutes` override (1-120) wins over both.
+
 Globs match forward-slash paths relative to the repository root and are anchored there: `go.sum`
 matches only the root file, `**/go.sum` matches it at any depth. An invalid config file stops the
 process and names the offending key.

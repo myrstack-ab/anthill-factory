@@ -393,6 +393,9 @@ export function watchSettings(config: FactoryConfig): WatchConfig {
 /** The default of a project's `limits.revision-rounds`. */
 export const DEFAULT_REVISION_ROUNDS = 3;
 
+/** Default minutes before a step times out when a project omits `limits.step-timeout-minutes`. */
+export const DEFAULT_STEP_TIMEOUT_MINUTES = 60;
+
 /** The default label of the GitHub issues sync (FAC-35). */
 export const DEFAULT_ISSUE_LABEL = 'READY';
 /** The default minutes between two polls of the GitHub issues sync (FAC-35). */
@@ -510,7 +513,11 @@ export const projectConfigSchema = z
         files: positiveInt.describe('Most files one change may touch.'),
         lines: positiveInt.describe('Most lines one change may add plus remove.'),
         rewinds: z.number().int().min(0).describe('Most rewinds of a pipeline run.'),
-        'step-timeout-minutes': z.number().positive().describe('Minutes before a step times out.'),
+        'step-timeout-minutes': z
+          .number()
+          .positive()
+          .default(DEFAULT_STEP_TIMEOUT_MINUTES)
+          .describe('Minutes before a step times out (default 60; a task may override it).'),
         'revision-rounds': positiveInt
           .default(DEFAULT_REVISION_ROUNDS)
           .describe("How many rounds a sign-off gate's subject may have before the gate gives up."),

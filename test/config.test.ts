@@ -233,9 +233,16 @@ describe('projects/<name>.yml (spec §8)', () => {
     await assertInvalid(loadProjectConfig(file), 'rewinds');
   });
 
-  it('fails naming step-timeout-minutes when it is missing', async () => {
+  it('defaults step-timeout-minutes to 60 when it is omitted', async () => {
     const file = await writeConfig('projects/spark.yml', PROJECT_YML.replace('  step-timeout-minutes: 20\n', ''));
-    await assertInvalid(loadProjectConfig(file), 'step-timeout-minutes');
+    assert.equal((await loadProjectConfig(file)).limits.stepTimeoutMinutes, 60);
+  });
+
+  it('loads a configured step-timeout-minutes and rejects a non-positive one', async () => {
+    const ok = await writeConfig('projects/spark.yml', PROJECT_YML.replace('step-timeout-minutes: 20', 'step-timeout-minutes: 90'));
+    assert.equal((await loadProjectConfig(ok)).limits.stepTimeoutMinutes, 90);
+    const bad = await writeConfig('projects/spark.yml', PROJECT_YML.replace('step-timeout-minutes: 20', 'step-timeout-minutes: 0'));
+    await assertInvalid(loadProjectConfig(bad), 'step-timeout-minutes');
   });
 
   it('fails naming repo when it is missing', async () => {

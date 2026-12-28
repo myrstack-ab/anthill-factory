@@ -148,7 +148,7 @@ limits:                       # files and lines are raised by the `solution` flo
   files: 10
   lines: 400
   rewinds: 2
-  step-timeout-minutes: 20
+  step-timeout-minutes: 60    # optional, default 60 (one hour): minutes before a step times out
   revision-rounds: 3          # optional, default 3: rounds per sign-off gate
 mcp:                          # optional: MCP servers per workflow; absent or a missing workflow means no MCP
   solution: [paper]           # names from factory.yml `mcp`; keys: the flows, question, debug, product-debug, session
