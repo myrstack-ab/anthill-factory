@@ -47,6 +47,9 @@ import {
   renderSpecSlot,
 } from '../../src/work/slots.js';
 import type { SketchesSlot, SpecDocument } from '../../src/work/slots.js';
+import { orderSection } from '../../src/agents/prompt.js';
+import { readOrder, writeOrder } from '../../src/work/order.js';
+import type { RunOrder } from '../../src/work/order.js';
 import { createWorkDir, readSuspended, writeSuspended } from '../../src/work/workdir.js';
 import {
   appendThread,
@@ -1263,5 +1266,52 @@ describe('intent-sign-off (FAC-39)', () => {
     );
     assert.deepEqual(res.result, { kind: 'rewind', to: 'ideation', findings: 'FOCUS-ADMINS', budget: false });
     assert.equal(await r.ctx.work!.filled('signoff-intent'), false);
+  });
+});
+
+describe("sketch-sign-off — a person's answer supersedes the standing order (FAC-77)", () => {
+  const standing = (): RunOrder => ({
+    from: 'sketch-sign-off',
+    requestedBy: 'U9',
+    request: 'resume, go with option 1',
+    guidance: 'Go with sketch option 1.',
+    overrides: { stepTimeoutMinutes: 40 },
+  });
+
+  async function run(answer: boolean): Promise<{ r: Rig; ctx: TaskRunContext; result: StepResult }> {
+    const { r, postedAt } = await postedThree();
+    await writeOrder(r.ctx.work!, standing());
+    const msgs: ThreadMessage[] = answer ? [{ ts: tsPlus(postedAt, 2), user: 'U2', text: `${r.taskId} go with 2` }] : [];
+    if (msgs.length > 0) await appendThread(fx, ...msgs);
+    const ctx = await newRun(fx, { taskId: r.taskId, project: r.project });
+    ctx.work = createWorkDir(fx.home, r.taskId);
+    ctx.factory = factoryConfig(fx);
+    ctx.channel = recordingChannel(fx.channel);
+    ctx.order = standing();
+    const agents = scriptedAgents();
+    if (answer) agents.queue('sign-off', decision({ decision: 'approve', option: 2, by: 'U2', quote: 'go with 2' }));
+    ctx.agents = agents;
+    const result = await sketchSignOffStep.run(ctx);
+    return { r, ctx, result };
+  }
+
+  it('an approving answer records option 2 and drops request, guidance and refusal', async () => {
+    const { ctx, result } = await run(true);
+    assert.deepEqual(result, { kind: 'continue' });
+    const record = parseSignoffSlot((await ctx.work!.read('signoff-sketches')) ?? '');
+    assert.equal(record?.option, 2);
+    const order = await readOrder(ctx.work!);
+    assert.deepEqual(order, { from: 'sketch-sign-off', requestedBy: 'U9', overrides: { stepTimeoutMinutes: 40 } });
+    assert.ok(!orderSection(ctx.order).includes('option 1'));
+    assert.equal(ctx.order?.guidance, undefined);
+    assert.equal(ctx.order?.request, undefined);
+    assert.ok(logTexts(await fx.tasks.read(ctx.task!.id)).some((l) => l.includes("the person's answer replaces the standing order's guidance")));
+  });
+
+  it('no answer: the order on disk and in the context is unchanged', async () => {
+    const { ctx, result } = await run(false);
+    assert.equal(result.kind, 'suspend');
+    assert.deepEqual(await readOrder(ctx.work!), standing());
+    assert.deepEqual(ctx.order, standing());
   });
 });

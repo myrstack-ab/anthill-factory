@@ -6,6 +6,7 @@ import { planButtons } from '../channel/buttons.js';
 import { fromPeople } from '../channel/channel.js';
 import type { Button, ThreadMessage } from '../channel/channel.js';
 import { revisionRoundsOf } from '../config.js';
+import { clearOrder, readOrder, writeOrder } from '../work/order.js';
 import { slackMessageLink } from '../report.js';
 import { taskKeysIn } from './mention.js';
 import type { CriterionMethod, RunContext, Step, StepResult, Task } from '../types.js';
@@ -381,6 +382,22 @@ export function createSignOffGate(gate: SignOffGate): Step {
       const quote = clicked !== undefined ? (clicked.decision === 'approve' ? 'Go button' : 'Abandon button') : (agent?.quote ?? '').trim() || message?.text.trim() || '';
       const by = clicked?.by ?? message?.user ?? agent?.by ?? 'unknown';
 
+      // A person's answer (thread reply or button click) supersedes the standing order's message and guidance.
+      const answered = clicked !== undefined || answers.length > 0;
+      const supersede = async (): Promise<void> => {
+        if (!answered || (acted.decision !== 'approve' && acted.decision !== 'revise')) return;
+        const standing = await readOrder(work);
+        if (standing === undefined) return;
+        const { request: _request, guidance: _guidance, refusal: _refusal, ...kept } = standing;
+        if (kept.overrides === undefined && kept.continueFrom === undefined) await clearOrder(work);
+        else await writeOrder(work, kept);
+        if (ctx.order !== undefined) {
+          const { request: _r, guidance: _g, refusal: _f, ...rest } = ctx.order;
+          ctx.order = rest;
+        }
+        ctx.task = await ctx.tasks.appendLog(task.id, `${gate.name}: the person's answer replaces the standing order's guidance`);
+      };
+
       switch (acted.decision) {
         case 'approve': {
           const approval: GateApproval = {
@@ -400,6 +417,7 @@ export function createSignOffGate(gate: SignOffGate): Step {
             ]);
           }
           ctx.task = await ctx.tasks.appendLog(task.id, approved.log);
+          await supersede();
           return { kind: 'continue' };
         }
         case 'revise': {
@@ -407,6 +425,7 @@ export function createSignOffGate(gate: SignOffGate): Step {
           const limit = revisionRoundsOf(ctx.project);
           if (round >= limit) return { kind: 'abort', reason: noSignoffReason(limit, roundNoun(gate.subject)), detail: feedback };
           ctx.task = await ctx.tasks.appendLog(task.id, `${gate.name}: round ${round} to revise — ${oneLine(feedback, 400)}`);
+          await supersede();
           return { kind: 'rewind', to: gate.revise, findings: feedback, budget: false };
         }
         case 'reject':
