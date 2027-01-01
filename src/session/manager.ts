@@ -2,7 +2,7 @@ import { THINKING_REACTION } from '../channel/status.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { callAgent, dataBlock, oneLine, projectVars } from '../agents/prompt.js';
-import type { Channel, ThreadRef } from '../channel/channel.js';
+import type { Channel, ChannelFile, ThreadRef } from '../channel/channel.js';
 import type { FactoryConfig, ProjectConfig } from '../config.js';
 import type { SubmitOutcome, TaskJob } from '../dispatch/dispatcher.js';
 import type { PullRequestStatusReader } from '../git/github.js';
@@ -16,6 +16,7 @@ import type { TaskStore } from '../tasks/store.js';
 import type { AgentRunner, RunContext } from '../types.js';
 import type { Timers } from '../watch/supervisor.js';
 import { clearShutdown, readShutdown } from '../work/order.js';
+import { checkAttachments } from './attachments.js';
 import { readSessionRecords, removeSessionRecord, writeSessionRecord } from './store.js';
 import type { RelayedMessage, SessionRecord } from './store.js';
 import { createSessionTools } from './tools.js';
@@ -103,6 +104,15 @@ export interface SessionManagerDeps {
 export const sessionSchema = z.object({
   reply: z.string().trim().min(1).describe('The message posted in the thread, short.'),
   close: z.boolean().describe('True only when someone asked to end this session.'),
+  attachments: z
+    .array(
+      z.object({
+        path: z.string().trim().min(1).describe('A local file: absolute, or relative to the checkout.'),
+        title: z.string().trim().min(1).optional().describe('Shown with the file; default its file name.'),
+      }),
+    )
+    .optional()
+    .describe('Local files to attach to the reply, for example screenshots. Only files in the checkout or the factory home.'),
 });
 
 export function launchMessage(model: string): string {
@@ -162,6 +172,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       await deps.channel.post(thread, text);
     } catch (err) {
       log(`session ${keyOf(thread)}: post failed — ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const postWithFiles = async (thread: ThreadRef, text: string, files: ChannelFile[]): Promise<void> => {
+    if (files.length === 0) {
+      await post(thread, text);
+      return;
+    }
+    try {
+      await deps.channel.postFiles(thread, text, files);
+    } catch (err) {
+      const why = oneLine(err instanceof Error ? err.message : String(err), 300);
+      log(`session ${keyOf(thread)}: upload failed — ${why}`);
+      await post(thread, `${text}\n- Files not attached: ${why}`);
     }
   };
 
@@ -280,11 +304,13 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     }
     record.turns += 1;
     const filed = await applyFile(ctx, session.files, last.user, last.ts);
-    const lines = [called.output.reply.trim(), ...session.updates.map((u) => `- Changed ${u}`)];
+    const checked = await checkAttachments(called.output.attachments ?? [], { cwd: deps.cwd, roots: [deps.cwd, home] });
+    const lines = [called.output.reply.trim(),...session.updates.map((u) => `- Changed ${u}`)];
     for (const f of filed) lines.push(`- Filed ${f.taskId}: ${f.title}`);
     for (const stop of session.stops.values()) lines.push(`- Stopping ${stop.taskId}`);
     for (const resume of session.resumes.values()) lines.push(`- Resuming ${resume.taskId} from ${resume.requested}`);
-    await post(thread, lines.join('\n'));
+    for (const s of checked.skipped) lines.push(`- Not attached ${s.path}: ${s.reason}`);
+    await postWithFiles(thread, lines.join('\n'), checked.files);
     await unthink(live, batch.map((m) => m.ts));
     for (const stop of session.stops.values()) await applyStop(ctx, stop);
     for (const resume of session.resumes.values()) {

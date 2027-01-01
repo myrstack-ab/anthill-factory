@@ -415,6 +415,8 @@ something non-standard. It has shell and file tools in the factory checkout and 
 (list, resume, stop, close tasks, ask for an update). The model is the one you name (`haiku`, `sonnet`,
 `opus`), else `sonnet` (`models.session`).
 
+The agent can attach files such as screenshots to its reply: it names local files in the checkout or the factory home, and the bot uploads them into the thread with the reply. A file that is missing, unreadable or outside those places is left out and the reply says so.
+
 From then on every message in the thread, mention or not, from anyone, goes to the agent with the sender's
 name, and its replies are posted in the thread. While a message waits for its reply, the harness shows :brain: on that message and removes it when the reply arrives (the agent never sets reactions). The session ends when someone asks to shut it down, after
 30 minutes without messages, or when someone reacts with :octagonal_sign: on the top-level message; the
