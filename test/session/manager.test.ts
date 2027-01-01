@@ -1,6 +1,7 @@
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { closedMessage, createSessionManager, launchMessage, RESUMED_MESSAGE, SESSION_IDLE_MS } from '../../src/session/manager.js';
@@ -509,5 +510,77 @@ describe('interactive sessions — thinking reaction (FAC-7)', () => {
     assert.equal(postTexts(r.fx).at(-1), 'still works');
     assert.ok(logs.some((l) => l.includes('could not add :brain:')));
     assert.ok(logs.some((l) => l.includes('could not remove :brain:')));
+  });
+});
+
+describe('interactive sessions — attachments (FAC-79)', () => {
+  const attach = (reply: string, attachments: { path: string; title?: string }[]) => okResult({ reply, close: false, attachments });
+
+  it('uploads the named files with the reply through postFiles', async () => {
+    const r = await rig('session-attach');
+    const dir = join(r.fx.home, 'work', 'FAC-72', 'sketches', 'round-1');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, '1.png'), 'png');
+    await writeFile(join(r.fx.root, 'shot.png'), 'png');
+    r.agents.queue('session', attach('here', [{ path: join(dir, '1.png'), title: 'One' }, { path: 'shot.png' }]));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.equal(r.fx.channel.filePosts.length, 1);
+    const call = r.fx.channel.filePosts[0]!;
+    assert.deepEqual(call.thread, THREAD);
+    assert.equal(call.text, 'here');
+    assert.deepEqual(call.files.map((f) => f.title), ['One', 'shot.png']);
+    assert.match(call.files[0]!.path, /1\.png$/);
+    assert.match(call.files[1]!.path, /shot\.png$/);
+  });
+
+  it('posts a reply without attachments as plain text, without postFiles', async () => {
+    const r = await rig('session-noattach');
+    r.agents.queue('session', answer('plain'), attach('empty', []));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'again' });
+    await r.manager.idle();
+    assert.deepEqual(postTexts(r.fx).slice(-2), ['plain', 'empty']);
+    assert.equal(r.fx.channel.filePosts.length, 0);
+  });
+
+  it('leaves out files that cannot be attached and notes them', async () => {
+    const r = await rig('session-skip');
+    const out = await mkdtemp(join(tmpdir(), 'fac79-out-'));
+    try {
+      await writeFile(join(out, 'x.png'), 'x');
+      await mkdir(join(r.fx.root, 'adir'), { recursive: true });
+      await writeFile(join(r.fx.root, 'ok.png'), 'ok');
+      r.agents.queue('session', attach('mixed', [{ path: 'missing.png' }, { path: 'adir' }, { path: join(out, 'x.png') }, { path: 'ok.png' }]), attach('none', [{ path: 'missing.png' }]));
+      await r.manager.launch(launchInput());
+      await r.manager.idle();
+      assert.equal(r.fx.channel.filePosts.length, 1);
+      const call = r.fx.channel.filePosts[0]!;
+      assert.equal(call.files.length, 1);
+      assert.match(call.text, /- Not attached missing\.png: not found/);
+      assert.match(call.text, /- Not attached adir: not a file/);
+      assert.match(call.text, /x\.png: outside/);
+      r.manager.relay({ thread: THREAD, ts: TS2, user: 'U1', text: 'again' });
+      await r.manager.idle();
+      assert.equal(r.fx.channel.filePosts.length, 1);
+      assert.equal(postTexts(r.fx).at(-1), 'none\n- Not attached missing.png: not found');
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to a text post and logs when the upload fails', async () => {
+    const logs: string[] = [];
+    const r = await rig('session-upfail', logs);
+    await writeFile(join(r.fx.root, 'ok.png'), 'ok');
+    r.fx.channel.postFiles = async () => {
+      throw new Error('upload boom');
+    };
+    r.agents.queue('session', attach('reply', [{ path: 'ok.png' }]));
+    await r.manager.launch(launchInput());
+    await r.manager.idle();
+    assert.equal(postTexts(r.fx).at(-1), 'reply\n- Files not attached: upload boom');
+    assert.ok(logs.some((l) => /upload failed/.test(l)));
   });
 });
