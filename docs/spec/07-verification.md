@@ -80,7 +80,10 @@ The proof holds when the `test` command exits non-zero (the new tests fail, or
 fail to compile, without the change); `gates` has already shown they pass
 with it. An exit 0 returns `rewind` to `implement` with findings
 `the new tests pass without the change`. A timeout proves nothing and aborts
-the run with reason `proof inconclusive: test command timed out`. A project
+the run with reason `proof inconclusive: test command timed out`. A task whose
+flow is `revision` skips the proof: the harness decides from the flow alone (never
+the judge or a criterion method), creates no second worktree, runs no command and
+writes `{ ran: false, reason: 'the flow skips prove' }`. A project
 with no `test` command skips the proof (`ran: false`). The second worktree is
 removed in every case. Writes the artifact `prove`:
 `{ ran, redExitCode, tail }`.

@@ -20,6 +20,11 @@ export interface ProveArtifact {
 /** The `reason` of a proof that does not apply: every changed file is a test file. */
 export const PROVE_TEST_ONLY = 'test-only change';
 
+/** The flows that skip prove: tweak-only flows expect no new failing test. Decided by the flow alone, never by the judge or a criterion. */
+export const PROVE_SKIPPING_FLOWS: readonly string[] = ['revision'];
+/** The `reason` of a proof skipped because its flow skips it. */
+export const PROVE_FLOW_SKIPPED = 'the flow skips prove';
+
 export const PROVE_FINDINGS = 'the new tests pass without the change';
 /** Abort reason prefix when the install command fails in the proof worktree; followed by `: <command>`. */
 export const PROOF_SETUP_FAILED = 'proof setup failed';
@@ -49,6 +54,11 @@ export const proveStep: Step = {
       return { kind: 'continue' };
     };
 
+    if (task.flow !== undefined && PROVE_SKIPPING_FLOWS.includes(task.flow)) {
+      const artifact: ProveArtifact = { ran: false, redExitCode: null, tail: `not applicable: ${PROVE_FLOW_SKIPPED} (${task.flow})`, reason: PROVE_FLOW_SKIPPED };
+      await ctx.run.write('prove', artifact);
+      return { kind: 'continue' };
+    }
     if (!task.acceptance.some((criterion) => criterion.method === 'test')) {
       return skip('not required: no criterion has method test');
     }
